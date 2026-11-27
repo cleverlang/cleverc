@@ -118,7 +118,7 @@ partial fun fileOfOffset(c: &Ctx, off: U64): U32 {
 
 // emit every instance on the worklist (instances found while emitting are appended)
 partial fun drainWorklist(c: &mut Ctx, e: &mut Em) {
-  while (e.regs[X_NEXTFI] < e.fiNode.len) {
+  while (e.regs[X_NEXTFI] < e.fiNode.len && c.regs[R_NERR] == 0u64) {
     val fi = e.regs[X_NEXTFI].truncU32()
     e.regs[X_NEXTFI] = e.regs[X_NEXTFI] + 1u64
     emitInstance(c, e, 100000u64, fi)

@@ -15,6 +15,13 @@ partial fun instFor(c: &mut Ctx, e: &mut Em, decl: U32, tl: U32): U32 {
   val s = c.intern(key, 0u64, key.len)
   val have = tabGet(e.symFi, s)
   if (have != NONE) { return have }
+  // polymorphic recursion (an instance that needs ever larger instances) has no end
+  if (e.fiNode.len >= 5000u64) {
+    if (c.regs[R_NERR] == 0u64) {
+      c.errorNode(decl, b"too many function instances: polymorphic recursion is not supported (instances must be finite)")
+    }
+    return 0u32
+  }
   val id = e.fiNode.len.truncU32()
   e.fiNode.push(decl)
   e.fiTargs.push(tl)

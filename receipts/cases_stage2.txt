@@ -1,0 +1,248 @@
+CFAIL adt_named: adt_named.clvr:62:72: unknown name `free`
+CFAIL adt_rec_list: adt_rec_list.clvr:82:16: ordering comparison of this type is not supported by cleverc
+CFAIL adt_variant_defaults: adt_variant_defaults.clvr:7:40: unknown name `r`
+CFAIL bn254_fixed_pairing: bn254_fixed_pairing.clvr:10:41: unknown type `BnPair`
+CFAIL bn254_sparse_cyclotomic: bn254_sparse_cyclotomic.clvr:20:3: unknown method `toMont` on <error>
+CFAIL carry_basic: carry_basic.clvr:9:32: unknown function `byteSwap`
+CFAIL chk_axioms: chk_axioms.clvr:91:34: `&mut` argument must be a variable, a parameter or a place inside one
+CFAIL chk_scale: chk_scale.clvr:11:47: type mismatch: expected Array<U64, 13>, found Buf<U64>
+CFAIL comptime_table: comptime_table.clvr:63:33: unknown method `scale` on <error>
+CFAIL conc_actors: conc_actors.clvr:15:11: unknown method `start` on <error>
+CFAIL conc_enumtree: conc_enumtree.clvr:17:18: unknown function `par`
+CFAIL conc_heapmsg: conc_heapmsg.clvr:20:43: unknown function `scope`
+CFAIL conc_heapread: conc_heapread.clvr:29:16: unknown function `par`
+CFAIL conc_nested: conc_nested.clvr:10:18: unknown function `par`
+CFAIL conc_parlet: conc_parlet.clvr:26:16: unknown function `par`
+CFAIL conc_tasks: conc_tasks.clvr:14:41: unknown function `scope`
+CFAIL conc_types: conc_types.clvr:13:30: unknown type `Acc`
+CFAIL conc_wide_result: conc_wide_result.clvr:5:34: unknown generic type `Vec`
+CFAIL derive_codec_heap: derive_codec_heap.clvr:23:16: unknown type `DecodeError`
+CFAIL derive_codec_rec: derive_codec_rec.clvr:21:16: unknown type `DecodeError`
+CFAIL derive_codec: derive_codec.clvr:38:16: unknown type `DecodeError`
+CFAIL derive_eq_ord: derive_eq_ord.clvr:34:7: ordering comparison of this type is not supported by cleverc
+CFAIL diverging: diverging.clvr:20:46: expected an integer argument
+CFAIL eff_caps: eff_caps.clvr:33:3: this capability member is not supported by cleverc
+CFAIL eff_extern_models: eff_extern_models.clvr:13:13: `hw_popcount` has no body (extern functions are not supported by cleverc)
+CFAIL eff_moves: eff_moves.clvr:29:31: unknown type `Budget`
+CFAIL eff_stf: eff_stf.clvr:30:29: unknown type `Storage`
+CFAIL eff_storage: eff_storage.clvr:70:26: unknown type `Storage`
+CFAIL extern: extern.clvr:6:13: `host_log` has no body (extern functions are not supported by cleverc)
+CFAIL field_shadow: field_shadow.clvr:245:11: unknown function `dequeOf`
+CFAIL flt_arith_32: flt_arith_32.clvr:5:39: arithmetic needs integers, found F32
+CFAIL flt_arith_64: flt_arith_64.clvr:5:39: arithmetic needs integers, found F64
+CFAIL flt_conv: flt_conv.clvr:5:33: unknown method `toF64` on F32
+CFAIL flt_fast: flt_fast.clvr:6:16: unknown type `FastF32`
+CFAIL flt_i32_signed: flt_i32_signed.clvr:6:11: unknown method `truncI32` on F64
+CFAIL flt_misc: flt_misc.clvr:6:4: floating point is not supported by cleverc
+CFAIL gen_constfun_calls: gen_constfun_calls.clvr:34:30: unknown name `M97`
+CFAIL gen_constfun: gen_constfun.clvr:50:40: unknown method `fromMont` on <error>
+CFAIL gen_functor_order: gen_functor_order.clvr:27:53: unknown method `twice` on <error>
+CFAIL gen_functor: gen_functor.clvr:49:70: unknown method `add` on <error>
+CFAIL gen_instances: gen_instances.clvr:33:44: unknown method `addMod` on <error>
+CFAIL gen_nested: gen_nested.clvr:38:21: unknown type `Pt`
+CFAIL gen_par_for: gen_par_for.clvr:52:16: unknown method `sub` on Array<U64, 4>
+CFAIL gen_par_rec: gen_par_rec.clvr:35:64: `&mut` argument must be a variable, a parameter or a place inside one
+CFAIL gen_safegcd: gen_safegcd.clvr:11:56: unknown method `inv` on <error>
+CFAIL gen_type_member: gen_type_member.clvr:54:43: unknown method `sum` on <error>
+CFAIL gpu_basic: gpu_basic.clvr:51:25: cleverc supports chunk loops over buffers and slices only
+CFAIL gpu_dp4a: gpu_dp4a.clvr:6:47: unknown function `dp4a`
+CFAIL gpu_fast: gpu_fast.clvr:9:13: unknown method `fast` on F32
+CFAIL gpu_flt_arith: gpu_flt_arith.clvr:11:47: arithmetic needs integers, found F32
+CFAIL gpu_flt: gpu_flt.clvr:57:13: expected `)`
+CFAIL gpu_half: gpu_half.clvr:7:47: unknown function `f16ToF32`
+CFAIL gpu_math: gpu_math.clvr:8:47: unknown method `exp` on F32
+CFAIL gpu_mem: gpu_mem.clvr:54:14: unknown method `loadLe32` on Array<U8, 8>
+CFAIL gpu_msm: gpu_msm.clvr:13:7: unknown method `mul` on <error>
+CFAIL gpu_poseidon2: gpu_poseidon2.clvr:10:51: unknown function `permute`
+CFAIL gpu_reduce: gpu_reduce.clvr:49:13: expected `)`
+CFAIL gpu_tile: gpu_tile.clvr:16:7: unknown function `gpuLoadTile`
+CFAIL gpu_warp: gpu_warp.clvr:11:9: unknown function `warpSumF32`
+CFAIL hashmap_slots_hidden: hashmap_slots_hidden.clvr:13:16: unknown generic type `HashMap`
+CFAIL heap_basic: heap_basic.clvr:86:11: unknown buffer method `toBuf`
+CFAIL heap_cow_facts: heap_cow_facts.clvr:120:22: function types are not supported by cleverc
+CFAIL heap_cow: heap_cow.clvr:41:12: `&mut` argument must be a variable, a parameter or a place inside one
+CFAIL heap_elem_records: heap_elem_records.clvr:62:11: unknown buffer method `copyRange`
+CFAIL heap_elem_strings: heap_elem_strings.clvr:51:11: unknown buffer method `copyRange`
+CFAIL heap_iter: heap_iter.clvr:97:7: ordering comparison of this type is not supported by cleverc
+CFAIL heap_records: heap_records.clvr:121:3: `val (..) =` needs a tuple
+CFAIL heap_sort_memory: heap_sort_memory.clvr:22:17: unknown buffer method `sortBy`
+CFAIL heap_string: heap_string.clvr:40:11: unknown function `String`
+CFAIL hw_aes: hw_aes.clvr:5:38: unknown generic type `Vec`
+CFAIL lean_type_groups: /private/var/folders/2s/7253qpxn3n325n68ccg16tc40000gn/T/cleverc.bHNJ7b/prog.c:25:81: error: unknown type name 'clv_t47'
+CFAIL macro_fields: macro_fields.clvr:40:40: unknown function `FpAdd`
+CFAIL method_names: method_names.clvr:23:20: cleverc supports chunk loops over buffers and slices only
+CFAIL par_capture: par_capture.clvr:25:31: expected a constant integer
+CFAIL par_chunks: par_chunks.clvr:12:31: expected a constant integer
+CFAIL par_vec: par_vec.clvr:5:11: this expression is not supported by cleverc
+CFAIL plain_sort: plain_sort.clvr:52:15: unknown function `isPlain`
+CFAIL poly_by: poly_by.clvr:32:11: unknown method `zero` on <error>
+CFAIL poly_eq_more: poly_eq_more.clvr:27:42: ordering comparison of this type is not supported by cleverc
+CFAIL poly_eq_values: poly_eq_values.clvr:26:3: ordering comparison of this type is not supported by cleverc
+CFAIL poly_operator: poly_operator.clvr:51:4: arithmetic needs integers, found M61
+CFAIL poly_stored: poly_stored.clvr:13:20: function types are not supported by cleverc
+CFAIL poly_template_once: poly_template_once.clvr:5:20: function types are not supported by cleverc
+CFAIL poly_template: poly_template.clvr:8:23: function types are not supported by cleverc
+CFAIL poly_trait_method_generic: poly_trait_method_generic.clvr:45:29: unknown type `T`
+CFAIL poly_trait_more: poly_trait_more.clvr:83:73: unknown name `Cell`
+CFAIL req_basic: req_basic.clvr:80:13: `hostLog` has no body (extern functions are not supported by cleverc)
+CFAIL sec_agg: sec_agg.clvr:51:64: unknown buffer method `copyFrom`
+CFAIL sec_fn_types: sec_fn_types.clvr:8:6: function types are not supported by cleverc
+CFAIL sec_hw: sec_hw.clvr:6:52: unknown generic type `Vec`
+CFAIL sec_tbl16: sec_tbl16.clvr:11:3: unknown method `storeLe` on <error>
+CFAIL shared_atomic: shared_atomic.clvr:5:11: unknown function `Atomic`
+CFAIL shared_locked_alias: shared_locked_alias.clvr:10:22: unknown type `Cell`
+CFAIL shared_locked: shared_locked.clvr:16:20: unknown type `Book`
+CFAIL sl_basic: sl_basic.clvr:21:36: type mismatch: expected Buf<U32>, found Array<U32, 5>
+CFAIL sl_chunks: sl_chunks.clvr:52:16: cleverc supports chunk loops over buffers and slices only
+CFAIL sl_loadstore: sl_loadstore.clvr:19:3: unknown method `loadLe64` on Array<U8, 16>
+CFAIL stack_overflow: stack_overflow.clvr:42:20: cleverc supports chunk loops over buffers and slices only
+CFAIL std_base64: std_base64.clvr:7:36: unknown function `base64Encode`
+CFAIL std_buf_moves: std_buf_moves.clvr:71:3: unknown buffer method `insertAt`
+CFAIL std_collections: std_collections.clvr:38:3: unknown buffer method `sort`
+CFAIL std_fixed: std_fixed.clvr:9:47: unknown method `toFixed` on <error>
+CFAIL std_hash: std_hash.clvr:17:33: unknown function `sipHash24`
+CFAIL std_hashmap_share: std_hashmap_share.clvr:6:11: unknown function `hashMapOf`
+CFAIL std_hashmap: std_hashmap.clvr:11:32: unknown function `foldMul`
+CFAIL std_heap_deque_model: std_heap_deque_model.clvr:36:14: unknown function `minHeapOf`
+CFAIL std_heap_deque: std_heap_deque.clvr:6:11: unknown function `dequeOf`
+CFAIL std_io_buf: std_io_buf.clvr:32:11: unknown function `memStream`
+CFAIL std_json: std_json.clvr:9:11: unknown function `parseJson`
+CFAIL std_log: std_log.clvr:11:11: unknown function `memDisk`
+CFAIL std_math: std_math.clvr:7:33: unknown method `exp` on F64
+CFAIL std_path: std_path.clvr:9:38: unknown function `pathNormalize`
+CFAIL std_strings: std_strings.clvr:8:26: unknown type `ParseError`
+CFAIL std_time: std_time.clvr:7:49: unknown method `toIso` on <error>
+CFAIL unsafe_buf: unsafe_buf.clvr:17:52: unknown function `unsafe`
+CFAIL unsafe_raw: unsafe_raw.clvr:7:19: unknown type `RawPtr`
+CFAIL unsafe_resize_uninit: unsafe_resize_uninit.clvr:13:3: unknown function `unsafe`
+CFAIL utf8_long: utf8_long.clvr:13:36: unknown function `String`
+CFAIL vec_arrays: vec_arrays.clvr:4:6: unknown generic type `Vec`
+CFAIL vec_clmul: vec_clmul.clvr:5:3: unknown method `storeLe` on <error>
+CFAIL vec_compress: vec_compress.clvr:6:16: unknown function `compressLanes`
+CFAIL vec_from: vec_from.clvr:5:3: unknown method `store` on <error>
+CFAIL vec_interleave: vec_interleave.clvr:6:19: unknown function `deinterleave3`
+CFAIL vec_lanemask_u64: vec_lanemask_u64.clvr:7:11: this expression is not supported by cleverc
+CFAIL vec_lookup: vec_lookup.clvr:6:11: this expression is not supported by cleverc
+CFAIL vec_maskbits: vec_maskbits.clvr:4:39: unknown function `maskBits`
+CFAIL vec_mem: vec_mem.clvr:6:11: this expression is not supported by cleverc
+CFAIL vec_minmax: vec_minmax.clvr:7:11: this expression is not supported by cleverc
+CFAIL vec_ops: vec_ops.clvr:7:23: unknown generic type `Vec`
+CFAIL vec_partial: vec_partial.clvr:7:3: unknown method `store` on <error>
+CFAIL vec_reduce: vec_reduce.clvr:9:11: this expression is not supported by cleverc
+CFAIL vec_split: vec_split.clvr:5:3: unknown method `storeLe` on <error>
+CFAIL vec_tbl16: vec_tbl16.clvr:6:3: unknown method `store` on <error>
+CFAIL view_alias: view_alias.clvr:24:11: `&mut` argument must be a variable, a parameter or a place inside one
+CFAIL view_records: view_records.clvr:8:29: unknown name `Rec`
+FAIL adt_boundary (1/55 wrong) feeOf Fee(Percent(200),5) 1000 => got [2000|] want [trap: invalid value at a boundary|]
+FAIL adt_rec_nil (2/18 wrong) fits 13109 => got [85916386|] want [trap: out of memory|]
+FAIL derive_show (3/14 wrong) generic true -3 => got ["Box(Box(true)) <Celsius(-3)> <-3> <Box(Point(1, 2))>"|] want ["Box(Box(true)) <-3C> <-3> <Box(Point(1, 2))>"|]
+FAIL heap_flow (6/27 wrong) nestedReturn 5 1400 0 => got [8400|] want [trap: out of memory|]
+FAIL macro_fields.gen (1/1 wrong)  => got [] want []
+FAIL mem_limit_heap_elem (5/16 wrong) cow 50 8 => got [60|] want [trap: out of memory|]
+FAIL mem_limit_small (14/43 wrong) pushes 513 => got [513|] want [trap: out of memory|]
+FAIL musttail_cycle (1/38 wrong) stuck 6 => got [] want [trap: recursion measure did not decrease|]
+FAIL poly_generic_rec (2/17 wrong) stuckU64 5 1 => got [] want [trap: recursion measure did not decrease|]
+FAIL poly_rec_measure (2/48 wrong) down 5 0 => got [] want [trap: recursion measure did not decrease|]
+PASS adt_copy (11 calls)
+PASS adt_enum (78 calls)
+PASS adt_ext (46 calls)
+PASS adt_heap_fields (8 calls)
+PASS adt_heap_opt (38 calls)
+PASS adt_narrow_logic (15 calls)
+PASS adt_option (57 calls)
+PASS adt_rec_deep (16 calls)
+PASS adt_rec_eq_optional (8 calls)
+PASS adt_rec_expr (19 calls)
+PASS adt_rec_laws (3 calls)
+PASS adt_rec_tree (13 calls)
+PASS adt_result (29 calls)
+PASS adt_sugar (42 calls)
+PASS adt_tagwidth (27 calls)
+PASS adt_value (43 calls)
+PASS adt_vc_facts (22 calls)
+PASS arith_checked (30 calls)
+PASS arith_wrap (28 calls)
+PASS arrays (40 calls)
+PASS bindings (15 calls)
+PASS bitcount (91 calls)
+PASS bitwise (24 calls)
+PASS borrows (25 calls)
+PASS buf_make_unique (5 calls)
+PASS bytes_eq_words (170 calls)
+PASS calls (32 calls)
+PASS casts (23 calls)
+PASS chk_loops (19 calls)
+PASS chk_paths (17 calls)
+PASS comments (24 calls)
+PASS compare (30 calls)
+PASS cond_temp_drop (21 calls)
+PASS consts (19 calls)
+PASS control (27 calls)
+PASS data_scaled (36 calls)
+PASS derive_eq_lawful (5 calls)
+PASS divrem (31 calls)
+PASS eff_infer (10 calls)
+PASS eff_partial (20 calls)
+PASS eff_partial_heap (4 calls)
+PASS evalorder (27 calls)
+PASS gen_trait_sub (11 calls)
+PASS gpu_control (28 calls)
+PASS gpu_elements (43 calls)
+PASS gpu_signed (19 calls)
+PASS gpu_traps (36 calls)
+PASS gpu_u128 (19 calls)
+PASS heap_append_value (5 calls)
+PASS heap_elem_deep (3 calls)
+PASS heap_elem_map (17 calls)
+PASS heap_field_write (6 calls)
+PASS heap_map (41 calls)
+PASS heap_map_bytes (11 calls)
+PASS heap_map_edges (27 calls)
+PASS heap_map_laws (20 calls)
+PASS heap_map_prefix_edges (9 calls)
+PASS heap_map_tree (32 calls)
+PASS heap_map_update (13 calls)
+PASS heap_self_copy (7 calls)
+PASS inl_basic (24 calls)
+PASS intrinsics (29 calls)
+PASS kernel_invariants (11 calls)
+PASS kernel_scripts (8 calls)
+PASS lanes_basic (16 calls)
+PASS lanes_dep (16 calls)
+PASS laws (4 calls)
+PASS layout_hints (53 calls)
+PASS lean_names_order (5 calls)
+PASS literals (12 calls)
+PASS logic (25 calls)
+PASS loop_break (50 calls)
+PASS loop_buf_len (15 calls)
+PASS loop_hints (24 calls)
+PASS loop_inv_cond_assign (13 calls)
+PASS loop_while (61 calls)
+PASS loops (23 calls)
+PASS narrow (21 calls)
+PASS opt_mutants (18 calls)
+PASS optimizer (43 calls)
+PASS par_exact (19 calls)
+PASS poly_defaults (24 calls)
+PASS poly_generic_adt (15 calls)
+PASS poly_generic_data (29 calls)
+PASS poly_generic_fun (31 calls)
+PASS poly_trait (17 calls)
+PASS rec_mut_fields (10 calls)
+PASS records (17 calls)
+PASS returns (24 calls)
+PASS sec_basic (184 calls)
+PASS sgn_arith_128 (2085 calls)
+PASS sgn_arith_16 (2327 calls)
+PASS sgn_arith_32 (2327 calls)
+PASS sgn_arith_64 (2327 calls)
+PASS sgn_arith_8 (2327 calls)
+PASS sgn_conv (1600 calls)
+PASS sgn_misc (54 calls)
+PASS shifts (41 calls)
+PASS tup_basic (49 calls)
+PASS tup_values (28 calls)
+PASS unary (12 calls)
+PASS view_readfirst (15 calls)
+PASS wasm_speculation (39 calls)

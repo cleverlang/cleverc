@@ -1,0 +1,12 @@
+load average at start: { 58.20 62.08 83.92 }
+machine: Apple M5 Max, 18 cores; cleverc source: 11658 lines in 21 files
+
+## 1. cleverc compiling itself
+  .clvr -> C (one unit)        cleverc 0.0630s   Lean clever 13.5298s   speedup 215x
+  .clvr -> C (split units)     cleverc 0.1037s
+  native exe, cold             cleverc 1.8661s   Lean clever 33.8603s   speedup 18.1x
+  native exe, no-op rebuild    cleverc 0.5001s   (every unit's .o from the content cache)
+  native exe, 1-line edit      cleverc 0.7943s   Lean clever 32.7999s   speedup 41.3x
+
+## 2. the differential test programs that pass (out/cases/results.txt)
+  110 programs .clvr -> C       cleverc 3.1758s   Lean clever 71.3159s   speedup 22x

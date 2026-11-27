@@ -1,0 +1,14 @@
+{ "version": 1, "lean": "4.34.0", "source": "src/laws.clvr", "source_sha256": "sha256:cf258dae8c411ac4c6967e37e5b208e501794572ea63035d537134047c16ba55",
+  "laws": [
+    { "name": "digit_is_ident_char", "kind": "law", "key": "sha256:6e30a10900d563881919bc6797f378fad1d9af36000d653b9e9242acd38d316f", "status": "proven (clever kernel)", "message": "bv" },
+    { "name": "digit_not_ident_start", "kind": "law", "key": "sha256:b830f64472bd29129bc6377cf1085f25ceec9f51d9309b402f71ed1081510676", "status": "proven (clever kernel)", "message": "bv" },
+    { "name": "hexval_range", "kind": "law", "key": "sha256:3ef4afd0e87be9b7b9fa440e8104d1ab8a85a953b0006b6d866e93ed7329985f", "status": "proven (clever kernel)", "message": "bv" },
+    { "name": "hexval_decimal", "kind": "law", "key": "sha256:9bedd101cbf669617a1a963c5871dffad2f24d3c8482fba280bbd9a09cdf0f12", "status": "proven (clever kernel)", "message": "bv" },
+    { "name": "quote_not_ident", "kind": "law", "key": "sha256:47173792d248fa81c64577fd4aa3cb20ecc58ba56110c3db950c380288b7d3f3", "status": "proven (clever kernel)", "message": "bv" },
+    { "name": "binprec_bounded", "kind": "law", "key": "sha256:9f00e580ea2a983a238d00a55e8ac3c68672e939936c40c63e8baa7d0723b845", "status": "proven (clever kernel)", "message": "bv" },
+    { "name": "assignop_binary", "kind": "law", "key": "sha256:b570a0be16e4fc92aa0aaf1fe1808c209339ac4a6a69278ece2b580ff77765e2", "status": "proven (clever kernel)", "message": "bv" },
+    { "name": "int_signed_or_unsigned", "kind": "law", "key": "sha256:82df9f36150547ba549ff29a3e6009a0372863f6643b94c6a5969847ec1a6748", "status": "proven (clever kernel)", "message": "bv" },
+    { "name": "signed_unsigned_disjoint", "kind": "law", "key": "sha256:ee5ffc493fca3533f54ccdc4e90ce4efd6f706215fb70145fba66099c46b0bf2", "status": "proven (clever kernel)", "message": "bv" },
+    { "name": "intbits_width", "kind": "law", "key": "sha256:75566a76447a2b5aaa007f04cb19a58263b2c34d1bb58baba500a11e11f211dc", "status": "proven (clever kernel)", "message": "bv" },
+    { "name": "suftype_int", "kind": "law", "key": "sha256:a983445b1bdbe832a22a4b716722054b0c43aa4e4391582c08f2a47e98b3e62e", "status": "proven (clever kernel)", "message": "bv" },
+    { "name": "arith_compare_disjoint", "kind": "law", "key": "sha256:f2e2577bf4e15682f56aaac6a77498912764c6401d55f01b8ff0466e1674b363", "status": "proven (clever kernel)", "message": "bv" } ] }

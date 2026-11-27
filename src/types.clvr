@@ -51,19 +51,22 @@ partial fun Em.tk(&this, t: U32): U8 = this.tyK[t.toU64()]
 partial fun Em.ta(&this, t: U32): U32 = this.tyA[t.toU64()]
 partial fun Em.tb(&this, t: U32): U32 = this.tyB[t.toU64()]
 
-partial fun isIntTy(t: U32): Bool = t >= TY_U8 && t <= TY_I128
-partial fun isSignedTy(t: U32): Bool = t >= TY_I8 && t <= TY_I128
-partial fun isUnsignedTy(t: U32): Bool = t >= TY_U8 && t <= TY_U128
+@noabort(strict)
+fun isIntTy(t: U32): Bool = t >= TY_U8 && t <= TY_I128
+@noabort(strict)
+fun isSignedTy(t: U32): Bool = t >= TY_I8 && t <= TY_I128
+@noabort(strict)
+fun isUnsignedTy(t: U32): Bool = t >= TY_U8 && t <= TY_U128
 partial fun isFloatTy(t: U32): Bool = t == TY_F32 || t == TY_F64
 
-partial fun intBits(t: U32): U64 {
-  if (t == TY_U8 || t == TY_I8) { return 8u64 }
-  if (t == TY_U16 || t == TY_I16) { return 16u64 }
-  if (t == TY_U32 || t == TY_I32) { return 32u64 }
-  if (t == TY_U64 || t == TY_I64) { return 64u64 }
-  if (t == TY_U128 || t == TY_I128) { return 128u64 }
-  0u64
-}
+@noabort(strict)
+fun intBits(t: U32): U64 =
+  if (t == TY_U8 || t == TY_I8) 8u64
+  else if (t == TY_U16 || t == TY_I16) 16u64
+  else if (t == TY_U32 || t == TY_I32) 32u64
+  else if (t == TY_U64 || t == TY_I64) 64u64
+  else if (t == TY_U128 || t == TY_I128) 128u64
+  else 0u64
 
 // the suffix name of an integer type: u8 .. i128
 partial fun appendIntName(out: &mut Buf<U8>, t: U32) {
@@ -71,19 +74,11 @@ partial fun appendIntName(out: &mut Buf<U8>, t: U32) {
   appendU64(out, intBits(t))
 }
 
-partial fun sufType(s: U32): U32 {
-  if (s == 1u32) { return TY_U8 }
-  if (s == 2u32) { return TY_U16 }
-  if (s == 3u32) { return TY_U32 }
-  if (s == 4u32) { return TY_U64 }
-  if (s == 5u32) { return TY_U128 }
-  if (s == 6u32) { return TY_I8 }
-  if (s == 7u32) { return TY_I16 }
-  if (s == 8u32) { return TY_I32 }
-  if (s == 9u32) { return TY_I64 }
-  if (s == 10u32) { return TY_I128 }
-  TY_ERR
-}
+@noabort(strict)
+fun sufType(s: U32): U32 =
+  if (s >= 1u32 && s <= 5u32) TY_U8 + (s - 1u32)
+  else if (s >= 6u32 && s <= 10u32) TY_I8 + (s - 6u32)
+  else TY_ERR
 
 partial fun Em.isBufLike(&this, t: U32): Bool =
   t == TY_BYTES || t == TY_STRING || this.tk(t) == K_BUF

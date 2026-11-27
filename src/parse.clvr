@@ -128,38 +128,38 @@ partial fun Ctx.expectCloseAngle(&mut this) {
   }
 }
 
-partial fun binPrec(k: U8): U64 {
-  if (k == TK_STAR || k == TK_SLASH || k == TK_PERCENT || k == TK_STARW) { return 10u64 }
-  if (k == TK_PLUS || k == TK_MINUS || k == TK_PLUSW || k == TK_MINUSW) { return 9u64 }
-  if (k == TK_SHL || k == TK_SHR) { return 8u64 }
-  if (k == TK_AMP) { return 7u64 }
-  if (k == TK_CARET) { return 6u64 }
-  if (k == TK_PIPE) { return 5u64 }
-  if (k == TK_LT || k == TK_LE || k == TK_GT || k == TK_GE) { return 4u64 }
-  if (k == TK_EQEQ || k == TK_NE) { return 3u64 }
-  if (k == TK_ANDAND) { return 2u64 }
-  if (k == TK_OROR) { return 1u64 }
-  0u64
-}
+@noabort(strict)
+fun binPrec(k: U8): U64 =
+  if (k == TK_STAR || k == TK_SLASH || k == TK_PERCENT || k == TK_STARW) 10u64
+  else if (k == TK_PLUS || k == TK_MINUS || k == TK_PLUSW || k == TK_MINUSW) 9u64
+  else if (k == TK_SHL || k == TK_SHR) 8u64
+  else if (k == TK_AMP) 7u64
+  else if (k == TK_CARET) 6u64
+  else if (k == TK_PIPE) 5u64
+  else if (k == TK_LT || k == TK_LE || k == TK_GT || k == TK_GE) 4u64
+  else if (k == TK_EQEQ || k == TK_NE) 3u64
+  else if (k == TK_ANDAND) 2u64
+  else if (k == TK_OROR) 1u64
+  else 0u64
 
 // `op=` token: the binary operator token, or 0 for plain `=`, or 255 for none
-partial fun assignOp(k: U8): U8 {
-  if (k == TK_ASSIGN) { return 0u8 }
-  if (k == TK_PLUSEQ) { return TK_PLUS }
-  if (k == TK_MINUSEQ) { return TK_MINUS }
-  if (k == TK_STAREQ) { return TK_STAR }
-  if (k == TK_SLASHEQ) { return TK_SLASH }
-  if (k == TK_PERCENTEQ) { return TK_PERCENT }
-  if (k == TK_PLUSWEQ) { return TK_PLUSW }
-  if (k == TK_MINUSWEQ) { return TK_MINUSW }
-  if (k == TK_STARWEQ) { return TK_STARW }
-  if (k == TK_AMPEQ) { return TK_AMP }
-  if (k == TK_PIPEEQ) { return TK_PIPE }
-  if (k == TK_CARETEQ) { return TK_CARET }
-  if (k == TK_SHLEQ) { return TK_SHL }
-  if (k == TK_SHREQ) { return TK_SHR }
-  255u8
-}
+@noabort(strict)
+fun assignOp(k: U8): U8 =
+  if (k == TK_ASSIGN) 0u8
+  else if (k == TK_PLUSEQ) TK_PLUS
+  else if (k == TK_MINUSEQ) TK_MINUS
+  else if (k == TK_STAREQ) TK_STAR
+  else if (k == TK_SLASHEQ) TK_SLASH
+  else if (k == TK_PERCENTEQ) TK_PERCENT
+  else if (k == TK_PLUSWEQ) TK_PLUSW
+  else if (k == TK_MINUSWEQ) TK_MINUSW
+  else if (k == TK_STARWEQ) TK_STARW
+  else if (k == TK_AMPEQ) TK_AMP
+  else if (k == TK_PIPEEQ) TK_PIPE
+  else if (k == TK_CARETEQ) TK_CARET
+  else if (k == TK_SHLEQ) TK_SHL
+  else if (k == TK_SHREQ) TK_SHR
+  else 255u8
 
 partial fun Ctx.canStartExpr(&this, j: U64): Bool {
   val k = this.tk(j)

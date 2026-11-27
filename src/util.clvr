@@ -1,18 +1,21 @@
 package cleverc
 
-partial fun isDigit(c: U8): Bool = c >= 48u8 && c <= 57u8
+@noabort(strict)
+fun isDigit(c: U8): Bool = c >= 48u8 && c <= 57u8
 
-partial fun isIdentStart(c: U8): Bool =
+@noabort(strict)
+fun isIdentStart(c: U8): Bool =
   (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || c == 95u8 || c >= 128u8
 
-partial fun isIdentChar(c: U8): Bool = isIdentStart(c) || isDigit(c)
+@noabort(strict)
+fun isIdentChar(c: U8): Bool = isIdentStart(c) || isDigit(c)
 
-partial fun hexVal(c: U8): U64 {
-  if (c >= 48u8 && c <= 57u8) { return (c - 48u8).toU64() }
-  if (c >= 97u8 && c <= 102u8) { return (c - 87u8).toU64() }
-  if (c >= 65u8 && c <= 70u8) { return (c - 55u8).toU64() }
-  99u64
-}
+@noabort(strict)
+fun hexVal(c: U8): U64 =
+  if (c >= 48u8 && c <= 57u8) (c - 48u8).toU64()
+  else if (c >= 97u8 && c <= 102u8) (c - 87u8).toU64()
+  else if (c >= 65u8 && c <= 70u8) (c - 55u8).toU64()
+  else 99u64
 
 // `x` in decimal
 partial fun appendU64(out: &mut Buf<U8>, x: U64) {

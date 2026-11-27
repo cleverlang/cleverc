@@ -9,6 +9,7 @@ cd "$here"
 RT=${CLEVER_RUNTIME:-/Users/betterclever/projects/cleverlang/runtime}
 CC=${CC:-clang}
 CFLAGS=${CFLAGS:--O2}
+CFLAGS="$CFLAGS -ffp-contract=off"
 rel() { printf '%s' "$1" | sed 's|^/||'; }
 srcs=""; for f in src/*.clvr; do srcs="$srcs $(rel "$here/$f")"; done
 stage() { # stage N using core $1

@@ -4,6 +4,13 @@
 #   cleverc build FILE... -o PROG      split units, compiled in parallel, .o cache by content
 #   cleverc harness FILE -o PROG       `clever run`-style test driver: PROG fn args...
 #   cleverc c|split|check|parse|lex FILE... [-o OUT]   the core's own commands
+#   cleverc prove FILE [-o PROOFS.json]   laws proven by the Lean 4 trust root (`clever prove`)
+#   cleverc verify FILE                   the trust root's full check: `clever check` (types,
+#                                         ownership, secrecy, effects), `clever prove`, and
+#                                         `clever c --require-noabort --tv=strict` (translation
+#                                         validation of its pipeline, @noabort(strict) bodies)
+#   exe|build|harness ... --verify-with-lean   run `verify` before the native build
+# Lean: CLEVER (the Lean `clever` binary).
 # Environment: CLEVERC_CORE (core binary), CLEVER_RUNTIME (runtime/ dir of cleverlang),
 #   CC (default clang), CFLAGS (default -O2), CLEVERC_CACHE (default ~/.cache/cleverc).
 set -e
@@ -12,7 +19,23 @@ CORE=${CLEVERC_CORE:-$here/out/stage1/cleverc-core}
 RT=${CLEVER_RUNTIME:-/Users/betterclever/projects/cleverlang/runtime}
 CC=${CC:-clang}
 CFLAGS=${CFLAGS:--O2}
+CFLAGS="$CFLAGS -ffp-contract=off"
+CLEVER=${CLEVER:-/Users/betterclever/projects/cleverlang/.lake/build/bin/clever}
+export PATH="$PATH:$HOME/.elan/toolchains/leanprover--lean4---v4.34.0/bin"
 cmd=$1; shift
+# the Lean 4 trust root: delegated verification
+lean_verify() {
+  for f in "$@"; do
+    "$CLEVER" check "$f" || return 1
+    "$CLEVER" prove "$f" -o "${TMPDIR:-/tmp}/cleverc-verify.proofs.json" || return 1
+    "$CLEVER" c "$f" --require-noabort --tv=strict -o "${TMPDIR:-/tmp}/cleverc-verify.c" || return 1
+  done
+}
+case "$cmd" in
+  prove) exec "$CLEVER" prove "$@";;
+  verify) lean_verify "$@" && echo "verified by the Lean 4 trust root: $*"; exit $?;;
+esac
+verify=""
 # the Fs capability is confined to the working directory: run the core from / with paths
 # relative to it
 # (physical paths: the runtime does not follow symbolic links)
@@ -21,16 +44,18 @@ rel() {
   if [ -d "$d" ]; then d=$(cd "$d" && pwd -P); fi
   printf '%s/%s' "$d" "$b" | sed 's|^/||; s|^/||'
 }
-files=""; out=""
+files=""; out=""; orig=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -o) out=$2; shift 2;;
-    *) files="$files $(rel "$1")"; shift;;
+    --verify-with-lean) verify=1; shift;;
+    *) files="$files $(rel "$1")"; orig="$orig $1"; shift;;
   esac
 done
 case "$cmd" in
   exe|harness|build)
     [ -n "$out" ] || { echo "cleverc: missing -o PROG" >&2; exit 2; }
+    if [ -n "$verify" ]; then lean_verify $orig || { echo "cleverc: Lean verification failed" >&2; exit 1; }; fi
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/cleverc.XXXXXX")
     tmp=$(cd "$tmp" && pwd -P)
     trap 'rm -rf "$tmp"' EXIT

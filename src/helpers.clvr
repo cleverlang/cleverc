@@ -383,6 +383,13 @@ partial fun showStmt(c: &mut Ctx, e: &mut Em, d: U64, out: &mut Buf<U8>, t: U32,
     out.append(b"} ")
     return
   }
+  if (isFloatTy(t)) {
+    if (t == TY_F32) { out.append(b"{ char b_[24]; int n_ = snprintf(b_, sizeof b_, \"f32:0x%08x\", (unsigned)clv_f32bits(") }
+    else { out.append(b"{ char b_[32]; int n_ = snprintf(b_, sizeof b_, \"f64:0x%016llx\", (unsigned long long)clv_f64bits(") }
+    out.append(v)
+    out.append(b")); clv_bytes_append(o, (const uint8_t *)b_, (uint64_t)n_); } ")
+    return
+  }
   if (isUnsignedTy(t)) {
     out.append(b"clv_bytes_append_u128(o, (clv_u128)")
     out.append(v)

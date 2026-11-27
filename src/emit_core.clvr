@@ -247,13 +247,11 @@ partial fun cIntConst(out: &mut Buf<U8>, t: U32, lo: U64, hi: U64, neg: Bool) {
   if (t == TY_U128 || t == TY_I128) {
     out.append(b"((")
     if (t == TY_U128) { out.append(b"clv_u128") } else { out.append(b"clv_i128") }
-    out.append(b")(((clv_u128)UINT64_C(")
+    if (neg) { out.append(b")((clv_u128)0 - (((clv_u128)UINT64_C(") } else { out.append(b")((((clv_u128)UINT64_C(") }
     appendU64(out, hi)
     out.append(b") << 64) | (clv_u128)UINT64_C(")
     appendU64(out, lo)
-    out.append(b"))")
-    if (neg) { out.append(b" * -1") }
-    out.append(b")")
+    out.append(b"))))")
     return
   }
   out.append(b"((")

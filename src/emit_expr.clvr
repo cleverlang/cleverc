@@ -68,6 +68,44 @@ partial fun xPtr(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut B
   var t = TY_ERR
   if (mutable) { t = xMutPlace(c, e, d - 1u64, n, code, pre) }
   else { t = xE(c, e, d - 1u64, n, want, code) }
+  if (!mutable && want != NONE && e.isBufLike(want) && e.tk(t) == K_ARRAY && e.ta(t) == e.bufElem(want)) {
+    // an array viewed as a (read-only) slice: a buffer holding a copy
+    val place = e.isPlace()
+    val k = e.newTmp()
+    ensureHeapHelpers(c, e, d - 1u64, want)
+    if (!place) {
+      e.cType(pre, t)
+      pre.append(b" ")
+      cTmp(pre, k)
+      pre.append(b"_a = ")
+      pre.append(code)
+      pre.append(b"; ")
+    }
+    pre.append(b"clv_buf *")
+    cTmp(pre, k)
+    pre.append(b" __attribute__((cleanup(")
+    helperName(pre, b"cl", want)
+    pre.append(b"))) = clv_buf_from(")
+    if (place) {
+      pre.append(b"(")
+      pre.append(code)
+      pre.append(b").a")
+    } else {
+      cTmp(pre, k)
+      pre.append(b"_a.a")
+    }
+    pre.append(b", ")
+    appendU64(pre, e.tb(t).toU64())
+    pre.append(b", sizeof(")
+    e.cType(pre, e.ta(t))
+    pre.append(b"), ")
+    elemDupFn(c, e, d - 1u64, pre, want)
+    pre.append(b"); ")
+    out.append(b"&")
+    cTmp(out, k)
+    e.setPlace(false)
+    return want
+  }
   if (e.isPlace()) {
     out.append(b"&(")
     out.append(code)
@@ -276,11 +314,7 @@ partial fun xE(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut Buf
   }
   if (k == E_BUFCONS) { return xBufCons(c, e, d - 1u64, n, out) }
   if (k == E_SAFE) { return xSafe(c, e, d - 1u64, n, want, out) }
-  if (k == E_FLOAT) {
-    c.errorNode(n, b"floating point is not supported by cleverc")
-    out.append(b"0")
-    return TY_ERR
-  }
+  if (k == E_FLOAT) { return xFloat(c, e, n, want, out) }
   c.errorNode(n, b"this expression is not supported by cleverc")
   out.append(b"0")
   TY_ERR
@@ -522,6 +556,12 @@ partial fun xUnary(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut
     var v = Bytes()
     val t = xE(c, e, d - 1u64, a, want, v)
     e.setPlace(false)
+    if (isFloatTy(t)) {
+      out.append(b"(-")
+      out.append(v)
+      out.append(b")")
+      return t
+    }
     if (isSignedTy(t)) {
       out.append(b"clv_neg_")
       appendIntName(out, t)
@@ -568,12 +608,14 @@ partial fun xUnary(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut
   t
 }
 
-partial fun isArith(op: U8): Bool =
+@noabort(strict)
+fun isArith(op: U8): Bool =
   op == TK_PLUS || op == TK_MINUS || op == TK_STAR || op == TK_SLASH || op == TK_PERCENT ||
     op == TK_PLUSW || op == TK_MINUSW || op == TK_STARW || op == TK_AMP || op == TK_PIPE ||
     op == TK_CARET || op == TK_SHL || op == TK_SHR
 
-partial fun isCompare(op: U8): Bool =
+@noabort(strict)
+fun isCompare(op: U8): Bool =
   op == TK_LT || op == TK_LE || op == TK_GT || op == TK_GE || op == TK_EQEQ || op == TK_NE
 
 // the C text of `a op b` for integers of type `t` (`a`, `b` already evaluated)
@@ -617,6 +659,7 @@ partial fun arithText(out: &mut Buf<U8>, e: &Em, op: U8, t: U32, a: &Bytes, b: &
   // wrapping and bitwise: computed in the unsigned type of the same width
   var ut = Bytes()
   if (intBits(t) == 128u64) { ut.append(b"clv_u128") }
+  else if (intBits(t) < 32u64) { ut.append(b"uint32_t") }
   else {
     ut.append(b"uint")
     appendU64(ut, intBits(t))
@@ -736,6 +779,20 @@ partial fun xBin(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut B
     e.setPlace(false)
     return TY_BOOL
   }
+  if (isFloatTy(ta) && (op == TK_PLUS || op == TK_MINUS || op == TK_STAR || op == TK_SLASH)) {
+    if (ta != tb) { mismatch(c, e, r, ta, tb) }
+    x.append(b"((")
+    e.cType(x, ta)
+    x.append(b")((")
+    x.append(a)
+    if (op == TK_PLUS) { x.append(b") + (") } else if (op == TK_MINUS) { x.append(b") - (") }
+    else if (op == TK_STAR) { x.append(b") * (") } else { x.append(b") / (") }
+    x.append(b)
+    x.append(b")))")
+    wrapPre(out, pre, x)
+    e.setPlace(false)
+    return ta
+  }
   if (isArith(op)) {
     if (!isIntTy(ta)) {
       var m = Bytes()
@@ -777,7 +834,7 @@ partial fun xBin(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut B
       if (op == TK_NE) { x.append(b"(!") }
       eqExpr(c, e, d - 1u64, x, tt, a, b)
       if (op == TK_NE) { x.append(b")") }
-    } else if (isIntTy(tt) || tt == TY_BOOL) {
+    } else if (isIntTy(tt) || tt == TY_BOOL || isFloatTy(tt)) {
       x.append(b"(")
       x.append(a)
       if (op == TK_LT) { x.append(b" < ") }
@@ -796,8 +853,12 @@ partial fun xBin(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut B
       else if (op == TK_GT) { x.append(b") > 0)") }
       else { x.append(b") >= 0)") }
     } else {
-      c.errorNode(n, b"ordering comparison of this type is not supported by cleverc")
-      x.append(b"0")
+      x.append(b"(")
+      cmpExpr(c, e, n, x, tt, a, b)
+      if (op == TK_LT) { x.append(b" < 0)") }
+      else if (op == TK_LE) { x.append(b" <= 0)") }
+      else if (op == TK_GT) { x.append(b" > 0)") }
+      else { x.append(b" >= 0)") }
     }
     rt = TY_BOOL
   } else {
@@ -972,4 +1033,39 @@ partial fun xStmtExpr(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &
   cTmp(out, k)
   out.append(b"; })")
   rt
+}
+
+// a float literal: its C spelling (rounded by the C compiler to nearest even)
+partial fun xFloat(c: &mut Ctx, e: &mut Em, n: U32, want: U32, out: &mut Buf<U8>): U32 {
+  val lid = c.a0(n)
+  val off = c.litOff[lid.toU64()].toU64()
+  val ln = c.litLen[lid.toU64()].toU64()
+  var t = TY_ERR
+  var txt = Bytes()
+  var dotOrExp = false
+  var i = 0u64
+  while (i < ln) {
+    val b = c.lit[off + i]
+    if (b == 102u8 && i + 3u64 == ln) {
+      // the suffix f32 / f64
+      if (c.lit[off + i + 1u64] == 51u8) { t = TY_F32 } else { t = TY_F64 }
+      i = ln
+    } else {
+      if (b == 46u8 || b == 101u8 || b == 69u8) { dotOrExp = true }
+      if (b != 95u8) { txt.push(b) }
+      i = i + 1u64
+    }
+  }
+  if (t == TY_ERR) {
+    if (want == TY_F32 || want == TY_F64) { t = want }
+    else if (want != NONE && e.tk(want) == K_OPT && isFloatTy(e.ta(want))) { t = e.ta(want) }
+    else { t = TY_F64 }
+  }
+  if (!dotOrExp) { txt.append(b".0") }
+  out.append(b"(")
+  out.append(txt)
+  if (t == TY_F32) { out.append(b"f") }
+  out.append(b")")
+  e.setPlace(false)
+  t
 }

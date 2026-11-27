@@ -24,7 +24,16 @@ for c in "$work"/call*; do
   k=${c##*/call}
   total=$((total + 1))
   set -- $(cat "$c")
-  timeout 10 "$work/prog" "$@" > "$work/got$k" 2>/dev/null
+  CLEVERC_HEAP_REPORT=1 timeout 60 "$work/prog" "$@" > "$work/got$k" 2>"$work/err$k"
+  if [ -n "$CHECK_HEAP" ]; then
+    # sanitizer reports, and memory still allocated after a call that returned
+    if grep -q "runtime error\|AddressSanitizer\|LeakSanitizer" "$work/err$k"; then
+      bad=$((bad + 1)); [ $bad -eq 1 ] && first="$(cat "$c") => SANITIZER $(grep -m1 "runtime error\|ERROR" "$work/err$k")"; continue
+    fi
+    if ! grep -q '^trap:' "$work/got$k" && ! grep -q '^clv_heap_used=0$' "$work/err$k"; then
+      bad=$((bad + 1)); [ $bad -eq 1 ] && first="$(cat "$c") => LEAK $(grep clv_heap_used "$work/err$k")"; continue
+    fi
+  fi
   if ! cmp -s "$work/got$k" "$work/exp$k"; then
     bad=$((bad + 1))
     [ $bad -eq 1 ] && first="$(cat "$c") => got [$(head -c 80 "$work/got$k" | tr '\n' '|')] want [$(head -c 80 "$work/exp$k" | tr '\n' '|')]"

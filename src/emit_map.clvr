@@ -3,9 +3,14 @@ package cleverc
 // Ordered `Map<K, V>` and `Set<K>` (SPEC-v3 §2.2): a buffer of entries (K, V) / keys kept
 // sorted by key, found by binary search; iteration is in ascending key order.
 
-// a C int expression: the sign of comparing keys `a` and `b` of type `t`
+// a C int expression: the sign of comparing `a` and `b` of type `t` (structural order:
+// fields in order, variants by declaration order, None before Some)
 partial fun cmpExpr(c: &mut Ctx, e: &mut Em, n: U32, out: &mut Buf<U8>, t: U32, a: &Bytes, b: &Bytes) {
-  if (isIntTy(t) || t == TY_BOOL) {
+  cmpFull(c, e, 64u64, n, out, t, a, b)
+}
+
+partial fun cmpFull(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>, t: U32, a: &Bytes, b: &Bytes) decreases (d) {
+  if (isIntTy(t) || t == TY_BOOL || isFloatTy(t)) {
     out.append(b"((")
     out.append(a)
     out.append(b") < (")
@@ -17,6 +22,10 @@ partial fun cmpExpr(c: &mut Ctx, e: &mut Em, n: U32, out: &mut Buf<U8>, t: U32, 
     out.append(b") ? 1 : 0)")
     return
   }
+  if (e.isVoid(t)) {
+    out.append(b"0")
+    return
+  }
   if (t == TY_BYTES || t == TY_STRING) {
     out.append(b"clv_bytes_cmp(")
     out.append(a)
@@ -25,8 +34,109 @@ partial fun cmpExpr(c: &mut Ctx, e: &mut Em, n: U32, out: &mut Buf<U8>, t: U32, 
     out.append(b")")
     return
   }
-  c.errorNode(n, b"cleverc orders map keys of integer, Bool, Bytes and String types only")
-  out.append(b"0")
+  val k = e.tk(t)
+  if (k != K_DATA && k != K_ENUM && k != K_TUPLE && k != K_ARRAY && k != K_OPT && k != K_BUF) {
+    c.errorNode(n, b"no ordering for this type in cleverc")
+    out.append(b"0")
+    return
+  }
+  ensureCmp(c, e, d - 1u64, n, t)
+  helperName(out, b"cmp", t)
+  out.append(b"(")
+  out.append(a)
+  out.append(b", ")
+  out.append(b)
+  out.append(b")")
+}
+
+partial fun ensureCmp(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32) decreases (d) {
+  if (e.hasHelp(t, 64u8)) { return }
+  e.setHelp(t, 64u8)
+  ensureType(c, e, d - 1u64, t)
+  val ct = e.cTypeBytes(t)
+  var args = Bytes()
+  args.append(ct)
+  args.append(b" a, ")
+  args.append(ct)
+  args.append(b" b")
+  var proto = Bytes()
+  e.helperHead(proto, b"int", b"cmp", t, args)
+  proto.append(b";\n")
+  e.cHelpP.append(proto)
+  var body = Bytes()
+  e.helperHead(body, b"int", b"cmp", t, args)
+  body.append(b" { int r; ")
+  val k = e.tk(t)
+  if (k == K_DATA) {
+    val fl = e.fieldsOf(c, t, 0u64)
+    for (i in 0u64 until c.listLen(fl)) {
+      val ft = fieldTy(c, e, d - 1u64, t, 0u64, i)
+      val pa = fieldPlace(c, e, t, 0u64, i, b"a")
+      val pb = fieldPlace(c, e, t, 0u64, i, b"b")
+      body.append(b"r = ")
+      cmpFull(c, e, d - 1u64, n, body, ft, pa, pb)
+      body.append(b"; if (r) return r; ")
+    }
+  } else if (k == K_TUPLE) {
+    val tl = e.ta(t)
+    for (i in 0u64 until e.tlLength(tl)) {
+      var pa = Bytes()
+      pa.append(b"a.f")
+      appendU64(pa, i)
+      var pb = Bytes()
+      pb.append(b"b.f")
+      appendU64(pb, i)
+      body.append(b"r = ")
+      cmpFull(c, e, d - 1u64, n, body, e.tlAt(tl, i), pa, pb)
+      body.append(b"; if (r) return r; ")
+    }
+  } else if (k == K_ARRAY) {
+    body.append(b"for (uint64_t i = 0; i < ")
+    appendU64(body, e.tb(t).toU64())
+    body.append(b"; i++) { r = ")
+    cmpFull(c, e, d - 1u64, n, body, e.ta(t), b"a.a[i]", b"b.a[i]")
+    body.append(b"; if (r) return r; } ")
+  } else if (k == K_BUF) {
+    val el = e.ta(t)
+    body.append(b"uint64_t na = clv_len(a), nb = clv_len(b); for (uint64_t i = 0; i < na && i < nb; i++) { r = ")
+    var x = Bytes()
+    x.append(b"((")
+    e.cType(x, el)
+    x.append(b" *)CLV_DATA(a))[i]")
+    var y = Bytes()
+    y.append(b"((")
+    e.cType(y, el)
+    y.append(b" *)CLV_DATA(b))[i]")
+    cmpFull(c, e, d - 1u64, n, body, el, x, y)
+    body.append(b"; if (r) return r; } if (na != nb) return na < nb ? -1 : 1; ")
+  } else if (k == K_OPT) {
+    body.append(b"if (a.some != b.some) return a.some ? 1 : -1; if (!a.some) return 0; return ")
+    cmpFull(c, e, d - 1u64, n, body, e.ta(t), b"a.v", b"b.v")
+    body.append(b"; ")
+  } else if (k == K_ENUM) {
+    val boxed = e.tyBox[t.toU64()] == 1u8
+    if (boxed) { body.append(b"if (a->tag != b->tag) return a->tag < b->tag ? -1 : 1; switch (a->tag) { ") }
+    else { body.append(b"if (a.tag != b.tag) return a.tag < b.tag ? -1 : 1; switch (a.tag) { ") }
+    val ed = e.ta(t)
+    for (vi in 0u64 until c.variantCount(ed)) {
+      body.append(b"case ")
+      appendU64(body, vi)
+      body.append(b": ")
+      val fl = e.fieldsOf(c, t, vi)
+      for (i in 0u64 until c.listLen(fl)) {
+        val ft = fieldTy(c, e, d - 1u64, t, vi, i)
+        val pa = fieldPlace(c, e, t, vi, i, b"a")
+        val pb = fieldPlace(c, e, t, vi, i, b"b")
+        body.append(b"r = ")
+        cmpFull(c, e, d - 1u64, n, body, ft, pa, pb)
+        body.append(b"; if (r) return r; ")
+      }
+      body.append(b"break; ")
+    }
+    body.append(b"default: break; } ")
+  }
+  body.append(b"(void)r; return 0; }\n")
+  e.cHelp.append(body)
 }
 
 // the entry place `i` of map / set `t` in buffer `m`, and its key

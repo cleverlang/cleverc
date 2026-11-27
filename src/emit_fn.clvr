@@ -189,7 +189,7 @@ partial fun exeEntry(c: &mut Ctx, e: &mut Em, out: &mut Buf<U8>) {
 
 // can a harness pass an argument of type `t` from the command line?
 partial fun harnessArgOk(e: &Em, t: U32): Bool =
-  t != TY_ERR && !e.isCap(t) && t != TY_F32 && t != TY_F64 && t != TY_NEVER && e.tk(t) != K_FN
+  t != TY_ERR && !e.isCap(t) && t != TY_NEVER && e.tk(t) != K_FN
 
 const H_PARSE: U8 = 16u8
 
@@ -211,6 +211,10 @@ partial fun parseInto(c: &mut Ctx, e: &mut Em, d: U64, out: &mut Buf<U8>, t: U32
     out.append(b")clv_rd_i(p); ")
   } else if (t == TY_BOOL) {
     out.append(b"clv_rd_bool(p); ")
+  } else if (t == TY_F32) {
+    out.append(b"(clv_rd_lit(p, \"f32:\"), clv_f32of((uint32_t)clv_rd_u(p))); ")
+  } else if (t == TY_F64) {
+    out.append(b"(clv_rd_lit(p, \"f64:\"), clv_f64of((uint64_t)clv_rd_u(p))); ")
   } else if (t == TY_BYTES) {
     out.append(b"clv_rd_bytes(p); ")
   } else if (t == TY_STRING) {

@@ -112,6 +112,15 @@ partial fun xMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mu
       e.setPlace(false)
       return TY_BYTES
     }
+    if ((tn == S_F32 || tn == S_F64) && c.symIs(m, b"fromBits") && na == 1u64) {
+      var v = Bytes()
+      xVal(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), if (tn == S_F32) TY_U32 else TY_U64, v)
+      if (tn == S_F32) { out.append(b"clv_f32of(") } else { out.append(b"clv_f64of(") }
+      out.append(v)
+      out.append(b")")
+      e.setPlace(false)
+      return if (tn == S_F32) TY_F32 else TY_F64
+    }
     if (tn == S_String && m == S_fromUtf8) {
       var v = Bytes()
       if (na == 1u64) { xVal(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), TY_BYTES, v) }
@@ -145,6 +154,9 @@ partial fun xMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mu
   if (e.isCap(rt0)) { return xCapCall(c, e, d - 1u64, n, rt0, out) }
   if (e.tk(rt0) == K_MAP || e.tk(rt0) == K_SET) { return xMapMethod(c, e, d - 1u64, n, rt0, want, out) }
   if (e.isBufLike(rt0)) { return xBufMethod(c, e, d - 1u64, n, rt0, want, out) }
+  if (isFloatTy(rt0) || ((isIntTy(rt0) || rt0 == TY_BOOL) && (c.symIs(m, b"toF32") || c.symIs(m, b"toF64")))) {
+    return xFloatMethod(c, e, d - 1u64, n, rt0, out)
+  }
   if (isIntTy(rt0) || rt0 == TY_BOOL) {
     var kind = 0u64
     val to = convTarget(c, m, kind)
@@ -1069,4 +1081,84 @@ partial fun wordMethod(c: &Ctx, m: U32, kind: &mut U64, be: &mut U64): U64 {
   }
   if (bits == 8u64 || bits == 16u64 || bits == 32u64 || bits == 64u64 || bits == 128u64) { return bits }
   0u64
+}
+
+// float methods (and integer -> float)
+partial fun xFloatMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  val m = c.a1(n)
+  val args = c.a2(n)
+  val na = c.listLen(args)
+  var pre = Bytes()
+  var v = Bytes()
+  xOperand(c, e, d - 1u64, c.a0(n), NONE, v, pre, na > 0u64)
+  var x = Bytes()
+  var rt = t
+  val f = if (t == TY_F32) b"f" else b""
+  if (c.symIs(m, b"toF32") || c.symIs(m, b"toF64")) {
+    rt = if (c.symIs(m, b"toF32")) TY_F32 else TY_F64
+    x.append(b"((")
+    e.cType(x, rt)
+    x.append(b")(")
+    x.append(v)
+    x.append(b"))")
+  } else if (c.symIs(m, b"toBits") && na == 0u64) {
+    if (t == TY_F32) { x.append(b"clv_f32bits(") } else { x.append(b"clv_f64bits(") }
+    rt = if (t == TY_F32) TY_U32 else TY_U64
+    x.append(v)
+    x.append(b")")
+  } else if ((c.symIs(m, b"exact") || c.symIs(m, b"fast")) && na == 0u64) {
+    x.append(v)
+  } else if ((c.symIs(m, b"sqrt") || c.symIs(m, b"abs")) && na == 0u64) {
+    if (c.symIs(m, b"sqrt")) { x.append(b"sqrt") } else { x.append(b"fabs") }
+    x.append(f)
+    x.append(b"(")
+    x.append(v)
+    x.append(b")")
+  } else if (c.symIs(m, b"fma") && na == 2u64) {
+    var b = Bytes()
+    var cc = Bytes()
+    xOperand(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), t, b, pre, true)
+    xOperand(c, e, d - 1u64, c.a1(c.listAt(args, 1u64)), t, cc, pre, true)
+    x.append(b"fma")
+    x.append(f)
+    x.append(b"(")
+    x.append(v)
+    x.append(b", ")
+    x.append(b)
+    x.append(b", ")
+    x.append(cc)
+    x.append(b")")
+  } else {
+    var kind = 0u64
+    val to = convTarget(c, m, kind)
+    if (to == NONE || na != 0u64) {
+      var msg = Bytes()
+      msg.append(b"unknown method `")
+      c.appendSym(msg, m)
+      msg.append(b"` on a float")
+      c.errorNode(n, msg)
+      out.append(b"0")
+      return TY_ERR
+    }
+    // truncation toward zero; out of range or NaN traps
+    rt = to
+    val bits = intBits(to)
+    x.append(b"((")
+    e.cType(x, to)
+    x.append(b")clv_ftrunc((double)(")
+    x.append(v)
+    if (isSignedTy(to)) {
+      x.append(b"), -ldexp(1.0, ")
+      appendU64(x, bits - 1u64)
+      x.append(b"), ldexp(1.0, ")
+      appendU64(x, bits - 1u64)
+    } else {
+      x.append(b"), 0.0, ldexp(1.0, ")
+      appendU64(x, bits)
+    }
+    x.append(b")))")
+  }
+  wrapPre(out, pre, x)
+  e.setPlace(false)
+  rt
 }

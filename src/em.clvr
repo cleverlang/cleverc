@@ -46,7 +46,8 @@ data Em(
   val castKind: Buf<U8>,
   val castVar: Buf<U32>,
   val castMark: Buf<U64>,
-  val unitFile: Buf<U32>
+  val unitFile: Buf<U32>,
+  val fiSelf: Buf<U32>
 )
 
 // emitter registers
@@ -60,6 +61,8 @@ const X_MODE: U64 = 6u64      // 0 check, 1 C
 const X_SELFTY: U64 = 7u64    // the receiver type `This` while emitting a member (NONE else)
 const X_HARNESS: U64 = 8u64
 const X_NERR0: U64 = 9u64
+const X_CSELF: U64 = 10u64    // the receiver type of a call of a trait's default method
+const X_STATICSELF: U64 = 11u64 // the type of a static call `T.m(..)`
 const X_COUNT: U64 = 16u64
 
 // local modes
@@ -77,7 +80,7 @@ partial fun newEm(): Em {
     Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Bytes(), Bytes(), Bytes(), Bytes(),
     Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(),
     Buf<U64>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(),
-    Buf<U64>(), Buf<U32>(), Buf<U32>(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U64>(), Buf<U32>())
+    Buf<U64>(), Buf<U32>(), Buf<U32>(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U64>(), Buf<U32>(), Buf<U32>())
 }
 
 // ---- symbol-indexed tables -------------------------------------------------------------------
@@ -125,14 +128,38 @@ partial fun Em.collect(&mut this, c: &mut Ctx, prog: U32) {
     } else if (k == D_IMPL) {
       // methods of an impl become members of the head type
       val ms = c.a2(dn)
-      val head = c.typeHead(c.a1(dn))
+      val headT = c.a1(dn)
+      val head = c.typeHead(headT)
       for (j in 0u64 until c.listLen(ms)) {
         val f = c.listAt(ms, j)
         if (c.a1(f) == NONE && head != NONE) {
-          val r = c.node(T_NAMED, c.tokOf(f), head, NONE, NONE)
-          c.n1[f.toU64()] = r
+          c.n1[f.toU64()] = headT
+          if (c.listLen(c.a5(f)) == 0u64) { c.n5[f.toU64()] = c.a5(dn) }
         }
         this.addFun(c, f)
+      }
+    }
+  }
+  // trait default methods: members of every head that implements the trait without them
+  for (i in 0u64 until c.listLen(prog)) {
+    val dn = c.listAt(prog, i)
+    if (c.kindOf(dn) == D_IMPL) {
+      val head = c.typeHead(c.a1(dn))
+      val tr = c.a0(dn)
+      var td = NONE
+      for (q in 0u64 until c.listLen(prog)) {
+        val x = c.listAt(prog, q)
+        if (c.kindOf(x) == D_TRAIT && c.a0(x) == tr) { td = x }
+      }
+      if (td != NONE && head != NONE) {
+        val tms = c.a1(td)
+        for (j in 0u64 until c.listLen(tms)) {
+          val f = c.listAt(tms, j)
+          if (c.a4(f) != NONE) {
+            val ms = c.memberSym(head, c.a0(f))
+            if (tabGet(this.symFun, ms) == NONE) { tabSet(this.symFun, ms, f) }
+          }
+        }
       }
     }
   }

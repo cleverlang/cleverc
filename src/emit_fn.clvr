@@ -59,6 +59,7 @@ partial fun emitInstance(c: &mut Ctx, e: &mut Em, d: U64, fi: U32) {
   val tl = e.fiTargs[fi.toU64()]
   e.regs[X_TMP] = 0u64
   e.regs[X_LOOP] = 0u64
+  e.regs[X_CSELF] = e.fiSelf[fi.toU64()].toU64()
   val savedSelf = e.regs[X_SELFTY]
   val mark = enterCallee(c, e, d - 1u64, decl, tl)
   val rt = retTy(c, e, d - 1u64, fi)
@@ -361,6 +362,7 @@ partial fun harnessEntry(c: &mut Ctx, e: &mut Em, d: U64, out: &mut Buf<U8>) {
           an.append(b"a")
           appendU64(an, i)
           parseInto(c, e, d - 1u64, body, pt, an)
+          checkInvariantWith(c, e, d - 1u64, pt, an, body, b"CLV_T_BOUNDARY")
           body.append(b"}\n")
           if (!e.isVoid(pt)) {
             if (i > 0u64 && call.len > 0u64 && call[call.len - 1u64] != 40u8) { call.append(b", ") }
@@ -404,7 +406,7 @@ partial fun harnessEntry(c: &mut Ctx, e: &mut Em, d: U64, out: &mut Buf<U8>) {
             an.append(b"a")
             appendU64(an, i)
             val pte = c.a2(p)
-            if (c.kindOf(pte) == T_APP && c.a0(pte) == S_Slice && e.isBufLike(pt)) {
+            if (e.isBufLike(pt)) {
               // a slice renders as an array
               val el = e.bufElem(pt)
               showLit(body, b"[")

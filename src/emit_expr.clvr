@@ -345,7 +345,13 @@ partial fun xStr(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>): U3
       var v = Bytes()
       val t = xOperand(c, e, d - 1u64, p, NONE, v, pre, false)
       var stmt = Bytes()
-      if (t == TY_STRING || t == TY_BYTES) {
+      if (t == TY_BYTES) {
+        stmt.append(b"clv_bytes_append_hex(&")
+        cTmp(stmt, k)
+        stmt.append(b", ")
+        stmt.append(v)
+        stmt.append(b");")
+      } else if (t == TY_STRING) {
         stmt.append(b"{ clv_buf *s_ = ")
         stmt.append(v)
         stmt.append(b"; clv_bytes_append(&")

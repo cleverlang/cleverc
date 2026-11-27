@@ -75,10 +75,27 @@ partial fun xMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mu
       if (m == S_fromDiscriminant) { return xFromDiscr(c, e, d - 1u64, n, ed, args, want, out) }
       if (c.variantIndex(ed, m) != NONE.toU64()) { return xVariant(c, e, d - 1u64, n, ed, m, args, want, out) }
     }
-    val ms = c.memberSym(tn, m)
+    // `V.m(..)` with V a type parameter: a member of the type it stands for
+    var stn = tn
+    var stt = NONE
+    val tpv = e.tpLookup(tn)
+    if (tpv != NONE) {
+      stt = tpv
+      val h = e.headSym(c, tpv)
+      if (h != NONE) { stn = h }
+    } else if (tabGet(e.symData, tn) != NONE && c.listLen(c.a5(tabGet(e.symData, tn))) == 0u64) {
+      stt = e.tyIntern(c, K_DATA, tabGet(e.symData, tn), NONE)
+    } else if (tabGet(e.symEnum, tn) != NONE && c.listLen(c.a5(tabGet(e.symEnum, tn))) == 0u64) {
+      stt = e.tyIntern(c, K_ENUM, tabGet(e.symEnum, tn), NONE)
+    }
+    val ms = c.memberSym(stn, m)
     val f = tabGet(e.symFun, ms)
     if (f != NONE && tabGet(e.symConst, tn) == NONE) {
-      return xUserCall(c, e, d - 1u64, n, f, NONE, args, NONE, want, out)
+      val savedSt = e.regs[X_STATICSELF]
+      e.regs[X_STATICSELF] = stt.toU64()
+      val r = xUserCall(c, e, d - 1u64, n, f, NONE, args, NONE, want, out)
+      e.regs[X_STATICSELF] = savedSt
+      return r
     }
     if (tn == S_Bytes && (m == S_zeros || m == S_withCapacity)) {
       var v = Bytes()
@@ -102,9 +119,9 @@ partial fun xMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mu
       ensureType(c, e, d - 1u64, ot)
       out.append(b"({ clv_buf *b_ = ")
       out.append(v)
-      out.append(b"; ((")
+      out.append(b"; bool ok_ = clv_utf8_valid(b_); if (!ok_) { clv_buf_release(b_, 0); b_ = 0; } ((")
       e.cType(out, ot)
-      out.append(b"){ .some = true, .v = b_ }); })")
+      out.append(b"){ .some = ok_, .v = b_ }); })")
       e.setPlace(false)
       return ot
     }
@@ -854,6 +871,18 @@ partial fun xBufMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, want: U3
     out.append(b", &r_); r_; })")
     e.setPlace(false)
     return el
+  }
+  if (c.symIs(m, b"isUtf8") && na == 0u64) {
+    var pre = Bytes()
+    var b = Bytes()
+    xOperand(c, e, d - 1u64, recv, NONE, b, pre, false)
+    var x = Bytes()
+    x.append(b"clv_utf8_valid(")
+    x.append(b)
+    x.append(b")")
+    wrapPre(out, pre, x)
+    e.setPlace(false)
+    return TY_BOOL
   }
   if (m == S_compareTo && na == 1u64 && (t == TY_BYTES || t == TY_STRING)) {
     var pre = Bytes()

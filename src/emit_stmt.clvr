@@ -817,7 +817,7 @@ partial fun xChunks(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>):
       cLocal(c, count, cid, name)
       count.append(b") / ")
       appendU64(count, nsz)
-      count.append(b" < n_) clv_trap(CLV_T_BOUNDS);\n")
+      count.append(b" != n_) clv_trap(CLV_T_BOUNDS);\n")
     }
   }
   out.append(decls)

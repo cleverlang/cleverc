@@ -126,6 +126,7 @@ partial fun xMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mu
   }
   if (m == S_copy) { return xCopy(c, e, d - 1u64, n, rt0, want, out) }
   if (e.isCap(rt0)) { return xCapCall(c, e, d - 1u64, n, rt0, out) }
+  if (e.tk(rt0) == K_MAP || e.tk(rt0) == K_SET) { return xMapMethod(c, e, d - 1u64, n, rt0, want, out) }
   if (e.isBufLike(rt0)) { return xBufMethod(c, e, d - 1u64, n, rt0, want, out) }
   if (isIntTy(rt0) || rt0 == TY_BOOL) {
     var kind = 0u64
@@ -161,16 +162,17 @@ partial fun xFromDiscr(c: &mut Ctx, e: &mut Em, d: U64, n: U32, ed: U32, args: U
   val t = e.tyIntern(c, K_ENUM, ed, NONE)
   val ot = e.mkOpt(c, t)
   ensureType(c, e, d - 1u64, ot)
-  var rt = TY_U32
+  var rt = discrTy(c, ed)
   if (c.a2(ed) != NONE) { rt = resolveType(c, e, d - 1u64, c.a2(ed)) }
   var v = Bytes()
-  if (c.listLen(args) == 1u64) { xVal(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), rt, v) }
+  if (c.listLen(args) == 1u64) {
+    val a0 = c.a1(c.listAt(args, 0u64))
+    xVal(c, e, d - 1u64, a0, if (c.isUntypedLit(a0)) rt else NONE, v)
+  }
   val k = e.newTmp()
-  out.append(b"({ ")
-  e.cType(out, rt)
-  out.append(b" x_ = ")
+  out.append(b"({ clv_u128 x_ = (clv_u128)(")
   out.append(v)
-  out.append(b"; ")
+  out.append(b"); (void)x_; ")
   e.cType(out, ot)
   out.push(32u8)
   cTmp(out, k)
@@ -288,6 +290,9 @@ partial fun xCopy(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, want: U32, ou
   out.append(rv)
   out.append(b"; ")
   out.append(assigns)
+  var tn = Bytes()
+  cTmp(tn, k)
+  checkInvariant(c, e, d - 1u64, t, tn, out)
   cTmp(out, k)
   out.append(b"; })")
   e.setPlace(false)
@@ -636,6 +641,236 @@ partial fun xBufMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, want: U3
     e.setPlace(false)
     return TY_UNIT
   }
+  // byte words: loadLe32(off), getBe64(off), storeLe16(off, v), pushLe32(v), ..
+  var wkind = 0u64
+  var wbe = 0u64
+  val wbits = wordMethod(c, m, wkind, wbe)
+  if (wbits != 0u64 && t != TY_ERR) {
+    val wt = if (wbits == 8u64) TY_U8 else if (wbits == 16u64) TY_U16 else if (wbits == 32u64) TY_U32 else if (wbits == 64u64) TY_U64 else TY_U128
+    var nb = Bytes()
+    appendU64(nb, wbits / 8u64)
+    nb.append(b", ")
+    appendU64(nb, wbe)
+    if (wkind == 1u64 || wkind == 2u64) {
+      var pre = Bytes()
+      var b = Bytes()
+      xOperand(c, e, d - 1u64, recv, NONE, b, pre, true)
+      var off = Bytes()
+      if (na >= 1u64) { xVal(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), TY_U64, off) }
+      var x = Bytes()
+      if (wkind == 1u64) {
+        x.append(b"((")
+        e.cType(x, wt)
+        x.append(b")clv_ldw(")
+        x.append(b)
+        x.append(b", ")
+        x.append(off)
+        x.append(b", ")
+        x.append(nb)
+        x.append(b"))")
+        wrapPre(out, pre, x)
+        e.setPlace(false)
+        return wt
+      }
+      val ot = e.mkOpt(c, wt)
+      ensureType(c, e, d - 1u64, ot)
+      x.append(b"({ clv_u128 w_ = 0; ")
+      e.cType(x, ot)
+      x.append(b" r_ = { .some = false }; if (clv_getw(")
+      x.append(b)
+      x.append(b", ")
+      x.append(off)
+      x.append(b", ")
+      x.append(nb)
+      x.append(b", &w_)) { r_.some = true; r_.v = (")
+      e.cType(x, wt)
+      x.append(b")w_; } r_; })")
+      wrapPre(out, pre, x)
+      e.setPlace(false)
+      return ot
+    }
+    // store / push
+    var off = Bytes()
+    var v = Bytes()
+    if (wkind == 3u64 && na == 2u64) {
+      xVal(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), TY_U64, off)
+      xVal(c, e, d - 1u64, c.a1(c.listAt(args, 1u64)), wt, v)
+    } else if (wkind == 4u64 && na == 1u64) {
+      xVal(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), wt, v)
+    }
+    var pre = Bytes()
+    var bp = Bytes()
+    xMutPlace(c, e, d - 1u64, recv, bp, pre)
+    out.append(b"({ ")
+    if (wkind == 3u64) {
+      out.append(b"uint64_t o_ = ")
+      out.append(off)
+      out.append(b"; ")
+    }
+    out.append(b"clv_u128 v_ = (clv_u128)(")
+    out.append(v)
+    out.append(b"); ")
+    out.append(pre)
+    if (wkind == 3u64) { out.append(b"clv_stw(&(") } else { out.append(b"clv_pushw(&(") }
+    out.append(bp)
+    if (wkind == 3u64) { out.append(b"), o_, ") } else { out.append(b"), ") }
+    out.append(nb)
+    out.append(b", v_); })")
+    e.setPlace(false)
+    return TY_UNIT
+  }
+  if ((c.symIs(m, b"swap") && na == 2u64) || (c.symIs(m, b"makeUnique") && na == 0u64)) {
+    var a0 = Bytes()
+    var a1 = Bytes()
+    if (na == 2u64) {
+      xVal(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), TY_U64, a0)
+      xVal(c, e, d - 1u64, c.a1(c.listAt(args, 1u64)), TY_U64, a1)
+    }
+    var pre = Bytes()
+    var bp = Bytes()
+    xMutPlace(c, e, d - 1u64, recv, bp, pre)
+    out.append(b"({ ")
+    if (na == 2u64) {
+      out.append(b"uint64_t i_ = ")
+      out.append(a0)
+      out.append(b"; uint64_t j_ = ")
+      out.append(a1)
+      out.append(b"; ")
+    }
+    out.append(pre)
+    if (na == 2u64) { out.append(b"clv_buf_swap(&(") } else { out.append(b"clv_buf_unique(&(") }
+    out.append(bp)
+    if (na == 2u64) { out.append(b"), i_, j_, sizeof(") } else { out.append(b"), sizeof(") }
+    e.cType(out, el)
+    out.append(b"), ")
+    elemDupFn(c, e, d - 1u64, out, t)
+    out.append(b"); })")
+    e.setPlace(false)
+    return TY_UNIT
+  }
+  if ((c.symIs(m, b"fill") && na == 1u64) || (c.symIs(m, b"resize") && na == 2u64) || (m == S_insert && na == 2u64)) {
+    // fill(v): every element; resize(n, v): to length n with copies of v; insert(i, v)
+    val isFill = c.symIs(m, b"fill")
+    val isInsert = m == S_insert
+    var nv = Bytes()
+    var v = Bytes()
+    if (isFill) { xVal(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), el, v) }
+    else {
+      xVal(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), TY_U64, nv)
+      xVal(c, e, d - 1u64, c.a1(c.listAt(args, 1u64)), el, v)
+    }
+    var pre = Bytes()
+    var bp = Bytes()
+    xMutPlace(c, e, d - 1u64, recv, bp, pre)
+    val heap = isHeap(c, e, d - 1u64, el)
+    out.append(b"({ ")
+    if (!isFill) {
+      out.append(b"uint64_t n_ = ")
+      out.append(nv)
+      out.append(b"; ")
+    }
+    e.cType(out, el)
+    out.append(b" v_ = ")
+    out.append(v)
+    out.append(b"; ")
+    out.append(pre)
+    out.append(b"clv_buf **p_ = &(")
+    out.append(bp)
+    out.append(b"); ")
+    var dupv = Bytes()
+    if (heap) {
+      ensureHeapHelpers(c, e, d - 1u64, el)
+      helperName(dupv, b"dup", el)
+      dupv.append(b"(v_)")
+    } else {
+      dupv.append(b"v_")
+    }
+    if (isInsert) {
+      out.append(b"*(")
+      e.cType(out, el)
+      out.append(b" *)clv_buf_insert_slot(p_, n_, sizeof(")
+      e.cType(out, el)
+      out.append(b"), ")
+      elemDupFn(c, e, d - 1u64, out, t)
+      out.append(b") = v_; })")
+      e.setPlace(false)
+      return TY_UNIT
+    }
+    if (isFill) {
+      out.append(b"clv_buf_unique(p_, sizeof(")
+      e.cType(out, el)
+      out.append(b"), ")
+      elemDupFn(c, e, d - 1u64, out, t)
+      out.append(b"); for (uint64_t i_ = 0; i_ < clv_len(*p_); i_++) { ")
+      var ep = Bytes()
+      ep.append(b"((")
+      e.cType(ep, el)
+      ep.append(b" *)CLV_DATA(*p_))[i_]")
+      dropStmt(c, e, d - 1u64, out, el, ep)
+      out.append(ep)
+      out.append(b" = ")
+      out.append(dupv)
+      out.append(b"; } ")
+    } else {
+      out.append(b"if (n_ < clv_len(*p_)) clv_buf_truncate(p_, n_, sizeof(")
+      e.cType(out, el)
+      out.append(b"), ")
+      elemDupFn(c, e, d - 1u64, out, t)
+      out.append(b", ")
+      if (heap) { helperName(out, b"dropp", el) } else { out.append(b"0") }
+      out.append(b"); while (clv_len(*p_) < n_) { *(")
+      e.cType(out, el)
+      out.append(b" *)clv_buf_push_slot(p_, sizeof(")
+      e.cType(out, el)
+      out.append(b"), ")
+      elemDupFn(c, e, d - 1u64, out, t)
+      out.append(b") = ")
+      out.append(dupv)
+      out.append(b"; } ")
+    }
+    dropStmt(c, e, d - 1u64, out, el, b"v_")
+    out.append(b"})")
+    e.setPlace(false)
+    return TY_UNIT
+  }
+  if ((m == S_removeAt || m == S_swapRemove) && na == 1u64) {
+    var iv = Bytes()
+    xVal(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), TY_U64, iv)
+    var pre = Bytes()
+    var bp = Bytes()
+    xMutPlace(c, e, d - 1u64, recv, bp, pre)
+    out.append(b"({ uint64_t i_ = ")
+    out.append(iv)
+    out.append(b"; ")
+    out.append(pre)
+    e.cType(out, el)
+    out.append(b" r_; ")
+    if (m == S_removeAt) { out.append(b"clv_buf_remove_at(&(") } else { out.append(b"clv_buf_swap_remove(&(") }
+    out.append(bp)
+    out.append(b"), i_, sizeof(")
+    e.cType(out, el)
+    out.append(b"), ")
+    elemDupFn(c, e, d - 1u64, out, t)
+    out.append(b", &r_); r_; })")
+    e.setPlace(false)
+    return el
+  }
+  if (m == S_compareTo && na == 1u64 && (t == TY_BYTES || t == TY_STRING)) {
+    var pre = Bytes()
+    var a = Bytes()
+    var b = Bytes()
+    xOperand(c, e, d - 1u64, recv, NONE, a, pre, true)
+    xOperand(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), t, b, pre, true)
+    var x = Bytes()
+    x.append(b"((int32_t)clv_bytes_cmp(")
+    x.append(a)
+    x.append(b", ")
+    x.append(b)
+    x.append(b"))")
+    wrapPre(out, pre, x)
+    e.setPlace(false)
+    return TY_I32
+  }
   var msg = Bytes()
   msg.append(b"unknown buffer method `")
   c.appendSym(msg, m)
@@ -719,6 +954,41 @@ partial fun xOptMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, want: U3
     e.setPlace(false)
     return inner
   }
+  if (e.tk(t) == K_RESULT && (m == S_Ok || c.symIs(m, b"ok") || c.symIs(m, b"err"))) {
+    val isOk = c.symIs(m, b"ok")
+    val inner = if (isOk) e.ta(t) else e.tb(t)
+    val ot = e.mkOpt(c, inner)
+    ensureType(c, e, d - 1u64, ot)
+    x.append(b"({ ")
+    e.cType(x, t)
+    x.append(b" r_ = ")
+    if (isHeap(c, e, d - 1u64, t)) {
+      ensureHeapHelpers(c, e, d - 1u64, t)
+      helperName(x, b"dup", t)
+      x.append(b"(")
+      x.append(v)
+      x.append(b")")
+    } else {
+      x.append(v)
+    }
+    x.append(b"; ")
+    e.cType(x, ot)
+    x.append(b" o_ = { .some = false }; if (")
+    if (isOk) { x.append(b"r_.ok) { o_.some = true; ") } else { x.append(b"!r_.ok) { o_.some = true; ") }
+    if (!e.isVoid(inner)) {
+      if (isOk) { x.append(b"o_.v = r_.v; ") } else { x.append(b"o_.v = r_.e; ") }
+    }
+    x.append(b"} else { ")
+    if (isOk) { dropStmt(c, e, d - 1u64, x, e.tb(t), b"r_.e") } else { dropStmt(c, e, d - 1u64, x, e.ta(t), b"r_.v") }
+    x.append(b"} o_; })")
+    wrapPre(out, pre, x)
+    e.setPlace(false)
+    return ot
+  }
+  if (m == S_unwrap && c.listLen(args) == 0u64) {
+    val un = c.node(E_UNWRAP, c.tokOf(n), recv, NONE, NONE)
+    return xE(c, e, d - 1u64, un, want, out)
+  }
   var msg = Bytes()
   msg.append(b"unknown method `")
   c.appendSym(msg, m)
@@ -727,4 +997,47 @@ partial fun xOptMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, want: U3
   out.append(b"0")
   e.setPlace(false)
   TY_ERR
+}
+
+// the default discriminant type of an enum: the narrowest unsigned type for its variants
+partial fun discrTy(c: &Ctx, ed: U32): U32 {
+  val n = c.variantCount(ed)
+  if (n <= 256u64) { return TY_U8 }
+  if (n <= 65536u64) { return TY_U16 }
+  TY_U32
+}
+
+// `loadLe32` & co: the word width in bits (0: not such a method); `kind` 1 load, 2 get, 3 store,
+// 4 push; `be` 1 for big-endian
+partial fun wordMethod(c: &Ctx, m: U32, kind: &mut U64, be: &mut U64): U64 {
+  val n = c.symLength(m)
+  var k = 0u64
+  if (n > 6u64 && c.symByte(m, 0u64) == 108u8 && c.symByte(m, 1u64) == 111u8 && c.symByte(m, 2u64) == 97u8 && c.symByte(m, 3u64) == 100u8) {
+    kind = 1u64
+    k = 4u64
+  } else if (n > 5u64 && c.symByte(m, 0u64) == 103u8 && c.symByte(m, 1u64) == 101u8 && c.symByte(m, 2u64) == 116u8) {
+    kind = 2u64
+    k = 3u64
+  } else if (n > 7u64 && c.symByte(m, 0u64) == 115u8 && c.symByte(m, 1u64) == 116u8 && c.symByte(m, 2u64) == 111u8 && c.symByte(m, 3u64) == 114u8 && c.symByte(m, 4u64) == 101u8) {
+    kind = 3u64
+    k = 5u64
+  } else if (n > 6u64 && c.symByte(m, 0u64) == 112u8 && c.symByte(m, 1u64) == 117u8 && c.symByte(m, 2u64) == 115u8 && c.symByte(m, 3u64) == 104u8) {
+    kind = 4u64
+    k = 4u64
+  } else {
+    return 0u64
+  }
+  val e0 = c.symByte(m, k)
+  val e1 = c.symByte(m, k + 1u64)
+  if (e0 == 76u8 && e1 == 101u8) { be = 0u64 }
+  else if (e0 == 66u8 && e1 == 101u8) { be = 1u64 }
+  else { return 0u64 }
+  var bits = 0u64
+  for (i in k + 2u64 until n) {
+    val b = c.symByte(m, i)
+    if (b < 48u8 || b > 57u8) { return 0u64 }
+    bits = bits * 10u64 + (b - 48u8).toU64()
+  }
+  if (bits == 8u64 || bits == 16u64 || bits == 32u64 || bits == 64u64 || bits == 128u64) { return bits }
+  0u64
 }

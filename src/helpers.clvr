@@ -169,7 +169,7 @@ partial fun ensureHeapHelpers(c: &mut Ctx, e: &mut Em, d: U64, t: U32) decreases
   // dup
   e.helperHead(body, ct, b"dup", t, argv)
   body.append(b" { ")
-  if (e.isBufLike(t)) {
+  if (e.isBufRepr(t)) {
     body.append(b"return clv_buf_dup(v); }\n")
   } else if (e.tk(t) == K_ENUM && e.tyBox[t.toU64()] == 1u8) {
     body.append(b"if (v) v->rc++; return v; }\n")
@@ -180,7 +180,7 @@ partial fun ensureHeapHelpers(c: &mut Ctx, e: &mut Em, d: U64, t: U32) decreases
   // drop
   e.helperHead(body, b"void", b"drop", t, argv)
   body.append(b" { ")
-  if (e.isBufLike(t)) {
+  if (e.isBufRepr(t)) {
     body.append(b"clv_buf_release(v, ")
     val el = e.bufElem(t)
     if (isHeap(c, e, d - 1u64, el)) {
@@ -279,7 +279,7 @@ partial fun ensureEq(c: &mut Ctx, e: &mut Em, d: U64, t: U32) decreases (d) {
   e.helperHead(body, b"bool", b"eq", t, args)
   body.append(b" { ")
   val k = e.tk(t)
-  if (k == K_BUF) {
+  if (k == K_BUF || k == K_MAP || k == K_SET) {
     val el = e.ta(t)
     body.append(b"uint64_t n = clv_len(a); if (n != clv_len(b)) return false; for (uint64_t i = 0; i < n; i++) { ")
     val ce = e.cTypeBytes(el)
@@ -365,7 +365,7 @@ partial fun ensureEq(c: &mut Ctx, e: &mut Em, d: U64, t: U32) decreases (d) {
 
 partial fun showLit(out: &mut Buf<U8>, s: &Bytes) {
   out.append(b"clv_bytes_append(o, (const uint8_t *)\"")
-  out.append(s)
+  cStringBody(out, s, 0u64, s.len)
   out.append(b"\", ")
   appendU64(out, s.len)
   out.append(b"); ")

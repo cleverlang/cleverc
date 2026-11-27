@@ -1,0 +1,33 @@
+#!/bin/sh
+# One differential case: compile CASE.clvr with cleverc's test harness and run every
+# `>>> fn args` call of CASE.expect (the Lean reference compiler's `clever run` output),
+# comparing stdout (traps print `trap: <reason>`). Prints "PASS name", "FAIL name ..." or
+# "CFAIL name: <first compile error>".
+#   scripts/case.sh /path/to/tests/cases/NAME.clvr OUTDIR
+src=$1; outdir=$2
+here=$(cd "$(dirname "$0")/.." && pwd)
+name=$(basename "$src" .clvr)
+exp="${src%.clvr}.expect"
+work="$outdir/$name"
+mkdir -p "$work"
+if ! "$here/bin/cleverc" harness "$src" -o "$work/prog" > "$work/compile.log" 2>&1; then
+  echo "CFAIL $name: $(grep -v '^$' "$work/compile.log" | head -1 | sed 's|.*/tests/cases/||')"
+  exit 0
+fi
+# split the expect file into calls and expected outputs
+awk -v dir="$work" '
+  /^>>> / { n++; sub(/^>>> /, ""); print > (dir "/call" n); close(dir "/call" n); printf "" > (dir "/exp" n); next }
+  { print >> (dir "/exp" n) }
+' "$exp"
+total=0; bad=0
+for c in "$work"/call*; do
+  k=${c##*/call}
+  total=$((total + 1))
+  set -- $(cat "$c")
+  timeout 10 "$work/prog" "$@" > "$work/got$k" 2>/dev/null
+  if ! cmp -s "$work/got$k" "$work/exp$k"; then
+    bad=$((bad + 1))
+    [ $bad -eq 1 ] && first="$(cat "$c") => got [$(head -c 80 "$work/got$k" | tr '\n' '|')] want [$(head -c 80 "$work/exp$k" | tr '\n' '|')]"
+  fi
+done
+if [ $bad -eq 0 ]; then echo "PASS $name ($total calls)"; rm -rf "$work"; else echo "FAIL $name ($bad/$total wrong) $first"; fi

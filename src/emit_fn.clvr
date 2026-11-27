@@ -83,6 +83,14 @@ partial fun emitInstance(c: &mut Ctx, e: &mut Em, d: U64, fi: U32) {
   body.append(sig)
   body.append(b" {\n")
   body.append(prologue)
+  val rq = c.reqs(decl)
+  for (i in 0u64 until c.listLen(rq)) {
+    var cv = Bytes()
+    xCond(c, e, d - 1u64, c.listAt(rq, i), cv)
+    body.append(b"if (!(")
+    body.append(cv)
+    body.append(b")) clv_trap(CLV_T_CONTRACT);\n")
+  }
   val b = c.a4(decl)
   if (b != NONE) {
     if (c.kindOf(b) == E_BLOCK) {
@@ -179,7 +187,137 @@ partial fun exeEntry(c: &mut Ctx, e: &mut Em, out: &mut Buf<U8>) {
 }
 
 // can a harness pass an argument of type `t` from the command line?
-partial fun harnessArgOk(t: U32): Bool = isIntTy(t) || t == TY_BOOL
+partial fun harnessArgOk(e: &Em, t: U32): Bool =
+  t != TY_ERR && !e.isCap(t) && t != TY_F32 && t != TY_F64 && t != TY_NEVER && e.tk(t) != K_FN
+
+const H_PARSE: U8 = 16u8
+
+// `x = clv_parse_t<id>(p);` for a value of type `t` into C place `x`
+partial fun parseInto(c: &mut Ctx, e: &mut Em, d: U64, out: &mut Buf<U8>, t: U32, x: &Bytes) decreases (d) {
+  if (e.isVoid(t)) {
+    out.append(b"clv_rd_lit(p, \"()\"); ")
+    return
+  }
+  out.append(x)
+  out.append(b" = ")
+  if (isUnsignedTy(t)) {
+    out.append(b"(")
+    e.cType(out, t)
+    out.append(b")clv_rd_u(p); ")
+  } else if (isSignedTy(t)) {
+    out.append(b"(")
+    e.cType(out, t)
+    out.append(b")clv_rd_i(p); ")
+  } else if (t == TY_BOOL) {
+    out.append(b"clv_rd_bool(p); ")
+  } else if (t == TY_BYTES) {
+    out.append(b"clv_rd_bytes(p); ")
+  } else if (t == TY_STRING) {
+    out.append(b"clv_rd_str(p); ")
+  } else {
+    ensureParse(c, e, d - 1u64, t)
+    helperName(out, b"parse", t)
+    out.append(b"(p); ")
+  }
+}
+
+partial fun ensureParse(c: &mut Ctx, e: &mut Em, d: U64, t: U32) decreases (d) {
+  if (e.hasHelp(t, H_PARSE)) { return }
+  e.setHelp(t, H_PARSE)
+  ensureType(c, e, d - 1u64, t)
+  val ct = e.cTypeBytes(t)
+  var proto = Bytes()
+  e.helperHead(proto, ct, b"parse", t, b"const char **p")
+  proto.append(b";\n")
+  e.cHelpP.append(proto)
+  var body = Bytes()
+  e.helperHead(body, ct, b"parse", t, b"const char **p")
+  body.append(b" { ")
+  body.append(ct)
+  body.append(b" v; memset(&v, 0, sizeof v); ")
+  val k = e.tk(t)
+  if (k == K_BUF) {
+    val el = e.ta(t)
+    body.append(b"clv_rd_lit(p, \"[\"); while (**p && **p != ']') { ")
+    e.cType(body, el)
+    body.append(b" x_; ")
+    parseInto(c, e, d - 1u64, body, el, b"x_")
+    body.append(b"*(")
+    e.cType(body, el)
+    body.append(b" *)clv_buf_push_slot(&v, sizeof(")
+    e.cType(body, el)
+    body.append(b"), 0) = x_; clv_rd_lit(p, \",\"); } clv_rd_lit(p, \"]\"); ")
+  } else if (k == K_ARRAY) {
+    body.append(b"clv_rd_lit(p, \"[\"); for (uint64_t i = 0; i < ")
+    appendU64(body, e.tb(t).toU64())
+    body.append(b"; i++) { ")
+    parseInto(c, e, d - 1u64, body, e.ta(t), b"v.a[i]")
+    body.append(b"clv_rd_lit(p, \",\"); } clv_rd_lit(p, \"]\"); ")
+  } else if (k == K_OPT) {
+    body.append(b"if (clv_rd_lit(p, \"Some(\")) { v.some = true; ")
+    parseInto(c, e, d - 1u64, body, e.ta(t), b"v.v")
+    body.append(b"clv_rd_lit(p, \")\"); } else if (!clv_rd_lit(p, \"None\")) { clv_rd_lit(p, \"null\"); } ")
+  } else if (k == K_RESULT) {
+    body.append(b"if (clv_rd_lit(p, \"Ok(\")) { v.ok = true; ")
+    parseInto(c, e, d - 1u64, body, e.ta(t), b"v.v")
+    body.append(b"} else { clv_rd_lit(p, \"Err(\"); ")
+    parseInto(c, e, d - 1u64, body, e.tb(t), b"v.e")
+    body.append(b"} clv_rd_lit(p, \")\"); ")
+  } else if (k == K_TUPLE) {
+    body.append(b"clv_rd_lit(p, \"(\"); ")
+    val tl = e.ta(t)
+    for (i in 0u64 until e.tlLength(tl)) {
+      var x = Bytes()
+      x.append(b"v.f")
+      appendU64(x, i)
+      parseInto(c, e, d - 1u64, body, e.tlAt(tl, i), x)
+      body.append(b"clv_rd_lit(p, \",\"); ")
+    }
+    body.append(b"clv_rd_lit(p, \")\"); ")
+  } else if (k == K_DATA) {
+    body.append(b"char nm[128]; clv_rd_name(p, nm, sizeof nm); clv_rd_lit(p, \"(\"); ")
+    val fl = e.fieldsOf(c, t, 0u64)
+    for (i in 0u64 until c.listLen(fl)) {
+      val ft = fieldTy(c, e, d - 1u64, t, 0u64, i)
+      val fp = fieldPlace(c, e, t, 0u64, i, b"v")
+      parseInto(c, e, d - 1u64, body, ft, fp)
+      body.append(b"clv_rd_lit(p, \",\"); ")
+    }
+    body.append(b"clv_rd_lit(p, \")\"); ")
+  } else if (k == K_ENUM) {
+    val ed = e.ta(t)
+    val boxed = e.tyBox[t.toU64()] == 1u8
+    body.append(b"char nm[128]; clv_rd_name(p, nm, sizeof nm); if (clv_rd_lit(p, \".\")) clv_rd_name(p, nm, sizeof nm); ")
+    if (boxed) {
+      body.append(b"v = (")
+      body.append(ct)
+      body.append(b")clv_alloc(sizeof(*v)); v->rc = 1; ")
+    }
+    for (vi in 0u64 until c.variantCount(ed)) {
+      if (vi > 0u64) { body.append(b"else ") }
+      body.append(b"if (!strcmp(nm, \"")
+      c.appendSym(body, c.a0(c.listAt(c.a1(ed), vi)))
+      body.append(b"\")) { ")
+      if (boxed) { body.append(b"v->tag = ") } else { body.append(b"v.tag = ") }
+      appendU64(body, vi)
+      body.append(b"; ")
+      val fl = e.fieldsOf(c, t, vi)
+      if (c.listLen(fl) > 0u64) {
+        body.append(b"clv_rd_lit(p, \"(\"); ")
+        for (i in 0u64 until c.listLen(fl)) {
+          val ft = fieldTy(c, e, d - 1u64, t, vi, i)
+          val fp = fieldPlace(c, e, t, vi, i, b"v")
+          parseInto(c, e, d - 1u64, body, ft, fp)
+          body.append(b"clv_rd_lit(p, \",\"); ")
+        }
+        body.append(b"clv_rd_lit(p, \")\"); ")
+      }
+      body.append(b"} ")
+    }
+  }
+  body.append(b"return v; }\n")
+  e.cHelp.append(body)
+}
 
 // the `main` of a test harness: `prog fn args...` calls `fn` and prints its result like
 // `clever run` (traps print `trap: ..` and exit 3)
@@ -195,7 +333,7 @@ partial fun harnessEntry(c: &mut Ctx, e: &mut Em, d: U64, out: &mut Buf<U8>) {
       var ok = true
       for (i in 0u64 until c.listLen(ps)) {
         val pt = paramTy(c, e, d - 1u64, decl, NONE, i)
-        if (!harnessArgOk(pt)) { ok = false }
+        if (!harnessArgOk(e, pt)) { ok = false }
       }
       if (ok) {
         body.append(b"  if (!strcmp(fn, \"")
@@ -209,33 +347,34 @@ partial fun harnessEntry(c: &mut Ctx, e: &mut Em, d: U64, out: &mut Buf<U8>) {
         for (i in 0u64 until c.listLen(ps)) {
           val p = c.listAt(ps, i)
           val pt = paramTy(c, e, d - 1u64, decl, NONE, i)
-          body.append(b"    ")
-          e.cType(body, pt)
-          body.append(b" a")
-          appendU64(body, i)
-          body.append(b" = ")
-          if (pt == TY_BOOL) {
-            body.append(b"!strcmp(argv[")
-            appendU64(body, i + 2u64)
-            body.append(b"], \"true\");\n")
-          } else {
-            body.append(b"(")
+          if (!e.isVoid(pt)) {
+            body.append(b"    ")
             e.cType(body, pt)
-            if (isSignedTy(pt)) { body.append(b")clv_parse_i128(argv[") } else { body.append(b")clv_parse_u128(argv[") }
-            appendU64(body, i + 2u64)
-            body.append(b"]);\n")
+            body.append(b" a")
+            appendU64(body, i)
+            body.append(b";\n")
           }
-          if (i > 0u64) { call.append(b", ") }
-          if (c.a1(p) != 0u32) { call.append(b"&") }
-          call.append(b"a")
-          appendU64(call, i)
+          body.append(b"    { const char *pp = argv[")
+          appendU64(body, i + 2u64)
+          body.append(b"]; const char **p = &pp; ")
+          var an = Bytes()
+          an.append(b"a")
+          appendU64(an, i)
+          parseInto(c, e, d - 1u64, body, pt, an)
+          body.append(b"}\n")
+          if (!e.isVoid(pt)) {
+            if (i > 0u64 && call.len > 0u64 && call[call.len - 1u64] != 40u8) { call.append(b", ") }
+            if (c.a1(p) != 0u32) { call.append(b"&") }
+            call.append(b"a")
+            appendU64(call, i)
+          }
         }
         call.append(b")")
         val rt = retTy(c, e, d - 1u64, fi)
         if (e.isVoid(rt)) {
           body.append(b"    ")
           body.append(call)
-          body.append(b";\n")
+          body.append(b";\n    clv_bytes_append(o, (const uint8_t *)\"()\", 2);\n")
         } else {
           body.append(b"    ")
           e.cType(body, rt)
@@ -243,12 +382,61 @@ partial fun harnessEntry(c: &mut Ctx, e: &mut Em, d: U64, out: &mut Buf<U8>) {
           body.append(call)
           body.append(b";\n    ")
           showStmt(c, e, d - 1u64, body, rt, b"r")
-          body.append(b"\n    fwrite(CLV_DATA(o_), 1, clv_len(o_), stdout); fputc('\\n', stdout);\n")
+          body.append(b"\n")
           if (isHeap(c, e, d - 1u64, rt)) {
             body.append(b"    ")
             dropStmt(c, e, d - 1u64, body, rt, b"r")
             body.append(b"\n")
           }
+        }
+        // the final values of `&mut` parameters
+        for (i in 0u64 until c.listLen(ps)) {
+          val p = c.listAt(ps, i)
+          if (c.a1(p) == 2u32) {
+            val pt = paramTy(c, e, d - 1u64, decl, NONE, i)
+            var nm = Bytes()
+            nm.push(10u8)
+            c.appendSym(nm, c.a0(p))
+            nm.append(b" = ")
+            body.append(b"    ")
+            showLit(body, nm)
+            var an = Bytes()
+            an.append(b"a")
+            appendU64(an, i)
+            val pte = c.a2(p)
+            if (c.kindOf(pte) == T_APP && c.a0(pte) == S_Slice && e.isBufLike(pt)) {
+              // a slice renders as an array
+              val el = e.bufElem(pt)
+              showLit(body, b"[")
+              body.append(b"for (uint64_t i_ = 0; i_ < clv_len(")
+              body.append(an)
+              body.append(b"); i_++) { if (i_) { ")
+              showLit(body, b", ")
+              body.append(b"} ")
+              var x = Bytes()
+              x.append(b"((")
+              e.cType(x, el)
+              x.append(b" *)CLV_DATA(")
+              x.append(an)
+              x.append(b"))[i_]")
+              showStmt(c, e, d - 1u64, body, el, x)
+              body.append(b"} ")
+              showLit(body, b"]")
+            } else {
+              showStmt(c, e, d - 1u64, body, pt, an)
+            }
+            body.append(b"\n")
+          }
+        }
+        body.append(b"    fwrite(CLV_DATA(o_), 1, clv_len(o_), stdout); fputc('\\n', stdout);\n")
+        for (i in 0u64 until c.listLen(ps)) {
+          val pt = paramTy(c, e, d - 1u64, decl, NONE, i)
+          var an = Bytes()
+          an.append(b"a")
+          appendU64(an, i)
+          body.append(b"    ")
+          dropStmt(c, e, d - 1u64, body, pt, an)
+          body.append(b"\n")
         }
         body.append(b"    clv_buf_release(o_, 0);\n    fflush(stdout);\n    if (getenv(\"CLEVERC_HEAP_REPORT\")) fprintf(stderr, \"clv_heap_used=%llu\\n\", (unsigned long long)clv_heap_live());\n    return 0;\n  }\n")
       }

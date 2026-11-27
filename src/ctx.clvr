@@ -42,6 +42,7 @@ data Ctx(
   val n5: Buf<U32>,
   val ntok: Buf<U32>,
   val nx: Buf<U32>,
+  val nreq: Buf<U32>,
   val lst: Buf<U32>
 )
 
@@ -68,7 +69,7 @@ partial fun newCtx(): Ctx {
   Ctx(regs, Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Bytes(), Bytes(), Buf<U32>(),
     Buf<U32>(), tab, Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U64>(), Buf<U64>(),
     Buf<U8>(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(),
-    Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>())
+    Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>())
 }
 
 // ---- symbols -------------------------------------------------------------------------------

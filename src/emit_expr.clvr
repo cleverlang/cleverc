@@ -393,6 +393,7 @@ partial fun xStr(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>): U3
   cTmp(body, k)
   body.append(b"; })")
   out.append(body)
+  e.setPlace(false)
   TY_STRING
 }
 
@@ -406,6 +407,47 @@ partial fun xIdent(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut
     val cid = e.lCid[li]
     if (e.isVoid(t)) {
       out.append(b"((void)0)")
+      return t
+    }
+    if (mode == LM_ELEM) {
+      out.append(b"CLV_AT(")
+      e.cType(out, t)
+      out.append(b", *")
+      cLocal(c, out, cid, s)
+      out.append(b", ")
+      cLocal(c, out, cid, s)
+      out.append(b"_o)")
+      e.setPlace(true)
+      return t
+    }
+    if (mode == LM_CHUNK) {
+      // a copy of the chunk as an array
+      ensureType(c, e, d - 1u64, t)
+      val el = e.ta(t)
+      out.append(b"({ ")
+      e.cType(out, t)
+      out.append(b" v_; for (uint64_t k_ = 0; k_ < ")
+      appendU64(out, e.tb(t).toU64())
+      out.append(b"; k_++) v_.a[k_] = ")
+      var at = Bytes()
+      at.append(b"CLV_AT(")
+      e.cType(at, el)
+      at.append(b", *")
+      cLocal(c, at, cid, s)
+      at.append(b", ")
+      cLocal(c, at, cid, s)
+      at.append(b"_o + k_)")
+      if (isHeap(c, e, d - 1u64, el)) {
+        ensureHeapHelpers(c, e, d - 1u64, el)
+        helperName(out, b"dup", el)
+        out.append(b"(")
+        out.append(at)
+        out.append(b")")
+      } else {
+        out.append(at)
+      }
+      out.append(b"; v_; })")
+      e.setPlace(false)
       return t
     }
     var p = Bytes()
@@ -426,6 +468,27 @@ partial fun xIdent(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut
     out.append(p)
     e.setPlace(true)
     return t
+  }
+  if (s == S_None) {
+    if (want != NONE && e.tk(want) == K_OPT) {
+      ensureType(c, e, d - 1u64, want)
+      out.append(b"((")
+      e.cType(out, want)
+      out.append(b"){ .some = false })")
+      return want
+    }
+    out.append(b"0")
+    return TY_NULLT
+  }
+  // a field of the receiver inside a member function: `x` is `this.x`
+  val ti = e.findLocal(S_this)
+  if (ti != NONE.toU64()) {
+    val tt = e.lTy[ti]
+    if (e.tk(tt) == K_DATA && c.fieldIndex(e.fieldsOf(c, tt, 0u64), s) != NONE.toU64()) {
+      val tn = c.node(E_IDENT, c.tokOf(n), S_this, NONE, NONE)
+      val fn = c.node(E_FIELD, c.tokOf(n), tn, s, NONE)
+      return xE(c, e, d - 1u64, fn, want, out)
+    }
   }
   val dc = tabGet(e.symConst, s)
   if (dc != NONE) {
@@ -646,6 +709,27 @@ partial fun xBin(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut B
     out.append(b"0")
     return if (isCompare(op)) TY_BOOL else TY_ERR
   }
+  if (ta == TY_NEVER || tb == TY_NEVER) {
+    // a diverging operand: evaluated for its effect
+    x.append(b"(")
+    x.append(a)
+    x.append(b", ")
+    x.append(b)
+    x.append(b", 0)")
+    wrapPre(out, pre, x)
+    e.setPlace(false)
+    return if (isCompare(op)) TY_BOOL else if (ta == TY_NEVER) tb else ta
+  }
+  if ((op == TK_AMP || op == TK_PIPE || op == TK_CARET) && ta == TY_BOOL && tb == TY_BOOL) {
+    x.append(b"((bool)((")
+    x.append(a)
+    if (op == TK_AMP) { x.append(b") & (") } else if (op == TK_PIPE) { x.append(b") | (") } else { x.append(b") ^ (") }
+    x.append(b)
+    x.append(b")))")
+    wrapPre(out, pre, x)
+    e.setPlace(false)
+    return TY_BOOL
+  }
   if (isArith(op)) {
     if (!isIntTy(ta)) {
       var m = Bytes()
@@ -722,6 +806,10 @@ partial fun xBin(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut B
 // push the smart casts implied by `cond` being `positive` (true) / false
 partial fun condCasts(c: &mut Ctx, e: &mut Em, d: U64, cond: U32, positive: Bool) decreases (d) {
   val k = c.kindOf(cond)
+  if (k == E_CALL && (c.a0(cond) == S_likely || c.a0(cond) == S_unlikely) && c.listLen(c.a1(cond)) == 1u64) {
+    condCasts(c, e, d - 1u64, c.a1(c.listAt(c.a1(cond), 0u64)), positive)
+    return
+  }
   if (k == E_UNARY && c.a0(cond) == TK_BANG.toU32()) {
     condCasts(c, e, d - 1u64, c.a1(cond), !positive)
     return

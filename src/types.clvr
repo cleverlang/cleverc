@@ -44,6 +44,8 @@ const K_ENUM: U8 = 35u8     // a decl node, b type-args tlist | NONE
 const K_TUPLE: U8 = 36u8    // a tlist
 const K_TPARAM: U8 = 37u8   // a sym
 const K_FN: U8 = 38u8       // a params tlist, b ret
+const K_MAP: U8 = 39u8      // a the entry tuple (K, V): a sorted buffer of entries
+const K_SET: U8 = 40u8      // a K: a sorted buffer of keys
 
 partial fun Em.tk(&this, t: U32): U8 = this.tyK[t.toU64()]
 partial fun Em.ta(&this, t: U32): U32 = this.tyA[t.toU64()]
@@ -88,11 +90,22 @@ partial fun Em.isBufLike(&this, t: U32): Bool =
 
 partial fun Em.isCap(&this, t: U32): Bool = t >= TY_IO && t <= TY_ARGS
 
-// the element type of a buffer type
+// the element type of a buffer type (an entry of a map, a key of a set)
 partial fun Em.bufElem(&this, t: U32): U32 {
   if (t == TY_BYTES || t == TY_STRING) { return TY_U8 }
   this.ta(t)
 }
+
+// is `t` represented as a `clv_buf *` (buffers, strings, maps, sets)?
+partial fun Em.isBufRepr(&this, t: U32): Bool =
+  this.isBufLike(t) || this.tk(t) == K_MAP || this.tk(t) == K_SET
+
+partial fun Em.mapKey(&this, t: U32): U32 {
+  if (this.tk(t) == K_SET) { return this.ta(t) }
+  this.tlAt(this.ta(this.ta(t)), 0u64)
+}
+
+partial fun Em.mapVal(&this, t: U32): U32 = this.tlAt(this.ta(this.ta(t)), 1u64)
 
 // intern (k, a, b): the type id
 partial fun Em.tyIntern(&mut this, c: &mut Ctx, k: U8, a: U32, b: U32): U32 {
@@ -151,6 +164,15 @@ partial fun Em.mkBuf(&mut this, c: &mut Ctx, elem: U32): U32 {
   this.tyIntern(c, K_BUF, elem, NONE)
 }
 partial fun Em.mkOpt(&mut this, c: &mut Ctx, inner: U32): U32 = this.tyIntern(c, K_OPT, inner, NONE)
+
+partial fun Em.mkMap(&mut this, c: &mut Ctx, k: U32, v: U32): U32 {
+  var ts = Buf<U32>()
+  ts.push(k)
+  ts.push(v)
+  val tl = this.tlIntern(c, ts)
+  val et = this.tyIntern(c, K_TUPLE, tl, NONE)
+  this.tyIntern(c, K_MAP, et, NONE)
+}
 partial fun Em.mkResult(&mut this, c: &mut Ctx, ok: U32, er: U32): U32 = this.tyIntern(c, K_RESULT, ok, er)
 partial fun Em.mkArray(&mut this, c: &mut Ctx, elem: U32, n: U32): U32 = this.tyIntern(c, K_ARRAY, elem, n)
 
@@ -195,8 +217,8 @@ partial fun Em.cType(&this, out: &mut Buf<U8>, t: U32) {
   else if (t == TY_RNG) { out.append(b"clv_cap_rng") }
   else if (t == TY_NET) { out.append(b"clv_cap_net") }
   else if (t == TY_ARGS) { out.append(b"clv_cap_args") }
-  else if (this.tk(t) == K_BUF) { out.append(b"clv_buf *") }
-  else if (this.tyBox[t.toU64()] != 0u8) {
+  else if (this.tk(t) == K_BUF || this.tk(t) == K_MAP || this.tk(t) == K_SET) { out.append(b"clv_buf *") }
+  else if (this.tyBox[t.toU64()] == 1u8) {
     out.append(b"struct clv_t")
     appendU64(out, t.toU64())
     out.append(b" *")

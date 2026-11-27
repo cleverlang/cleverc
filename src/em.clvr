@@ -67,6 +67,8 @@ const LM_VAL: U8 = 0u8       // an immutable local (C variable)
 const LM_VAR: U8 = 1u8       // a mutable local
 const LM_REF: U8 = 2u8       // a `&T` parameter (C pointer)
 const LM_MUT: U8 = 3u8       // a `&mut T` parameter (C pointer)
+const LM_CHUNK: U8 = 4u8     // a chunk view of a buffer (type Array<T, N>): C `clv_buf **` + offset
+const LM_ELEM: U8 = 5u8      // an element view of a buffer (type T): C `clv_buf **` + offset
 
 partial fun newEm(): Em {
   var regs = Buf<U64>()

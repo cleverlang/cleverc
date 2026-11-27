@@ -109,6 +109,7 @@ partial fun Ctx.node(&mut this, kind: U8, tok: U64, a: U32, b: U32, cc: U32): U3
   this.n4.push(NONE)
   this.n5.push(NONE)
   this.nx.push(0u32)
+  this.nreq.push(NONE)
   id
 }
 
@@ -118,6 +119,7 @@ partial fun Ctx.setN5(&mut this, n: U32, v: U32) { this.n5[n.toU64()] = v }
 partial fun Ctx.addFlags(&mut this, n: U32, f: U32) { this.nx[n.toU64()] = this.nx[n.toU64()] | f }
 
 partial fun Ctx.kindOf(&this, n: U32): U8 = this.nk[n.toU64()]
+partial fun Ctx.reqs(&this, n: U32): U32 = this.nreq[n.toU64()]
 partial fun Ctx.a0(&this, n: U32): U32 = this.n0[n.toU64()]
 partial fun Ctx.a1(&this, n: U32): U32 = this.n1[n.toU64()]
 partial fun Ctx.a2(&this, n: U32): U32 = this.n2[n.toU64()]

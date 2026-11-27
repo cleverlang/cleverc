@@ -126,6 +126,16 @@ partial fun typeName(c: &mut Ctx, e: &mut Em, d: U64, out: &mut Buf<U8>, t: U32)
       out.append(b"Buf<")
       typeName(c, e, d - 1u64, out, e.ta(t))
       out.append(b">")
+    } else if (k == K_MAP) {
+      out.append(b"Map<")
+      typeName(c, e, d - 1u64, out, e.mapKey(t))
+      out.append(b", ")
+      typeName(c, e, d - 1u64, out, e.mapVal(t))
+      out.append(b">")
+    } else if (k == K_SET) {
+      out.append(b"Set<")
+      typeName(c, e, d - 1u64, out, e.ta(t))
+      out.append(b">")
     } else if (k == K_OPT) {
       typeName(c, e, d - 1u64, out, e.ta(t))
       out.append(b"?")

@@ -31,6 +31,7 @@ partial fun xMutPlace(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>
     }
     return fieldOfPlace(c, e, d - 1u64, n, bt, b, out)
   }
+  if (k == E_INDEX && e.isChunkIdent(c, c.a0(n))) { return chunkIndex(c, e, d - 1u64, n, out) }
   if (k == E_INDEX) {
     var b = Bytes()
     val bt = xMutPlace(c, e, d - 1u64, c.a0(n), b, pre)
@@ -50,7 +51,11 @@ partial fun xMutPlace(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>
     if (e.isBufLike(bt)) {
       val el = e.bufElem(bt)
       ensureType(c, e, d - 1u64, el)
-      pre.append(b"clv_buf_unique(&(")
+      pre.append(b"clv_chk(")
+      pre.append(b)
+      pre.append(b", ")
+      cTmp(pre, ik)
+      pre.append(b"); clv_buf_unique(&(")
       pre.append(b)
       pre.append(b"), sizeof(")
       e.cType(pre, el)
@@ -68,6 +73,11 @@ partial fun xMutPlace(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>
       return el
     }
     if (e.tk(bt) == K_ARRAY) {
+      pre.append(b"clv_achk(")
+      cTmp(pre, ik)
+      pre.append(b", ")
+      appendU64(pre, e.tb(bt).toU64())
+      pre.append(b"); ")
       out.append(b)
       out.append(b".a[clv_achk(")
       cTmp(out, ik)
@@ -220,6 +230,21 @@ partial fun xField(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut
     val ed = tabGet(e.symEnum, bs)
     if (ed != NONE) { return xVariant(c, e, d - 1u64, n, ed, f, NONE, want, out) }
   }
+  if (c.symIs(f, b"value") && c.kindOf(base) == E_IDENT) {
+    val li = e.findLocal(c.a0(base))
+    if (li != NONE.toU64()) {
+      val ci = e.findCast(e.lCid[li])
+      if (ci != NONE.toU64() && e.castKind[ci] == CAST_SOME) { return xE(c, e, d - 1u64, base, want, out) }
+    }
+  }
+  if (e.isChunkIdent(c, base) && f == S_len) {
+    val li = e.findLocal(c.a0(base))
+    out.append(b"((uint64_t)")
+    appendU64(out, e.tb(e.lTy[li]).toU64())
+    out.append(b")")
+    e.setPlace(false)
+    return TY_U64
+  }
   var pre = Bytes()
   var b = Bytes()
   val bt = xOperand(c, e, d - 1u64, base, NONE, b, pre, false)
@@ -230,7 +255,7 @@ partial fun xField(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut
     e.setPlace(place && pre.len == 0u64)
     return bt
   }
-  if (e.isBufLike(bt) && f == S_len) {
+  if (e.isBufRepr(bt) && f == S_len) {
     var x = Bytes()
     x.append(b"clv_len(")
     x.append(b)
@@ -248,7 +273,7 @@ partial fun xField(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut
   }
   if (e.tk(bt) == K_ENUM && f == S_discriminant) {
     val ed = e.ta(bt)
-    var rt = TY_U32
+    var rt = discrTy(c, ed)
     if (c.a2(ed) != NONE) { rt = resolveType(c, e, d - 1u64, c.a2(ed)) }
     var x = Bytes()
     x.append(b"((")
@@ -291,10 +316,41 @@ partial fun xField(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut
   ft
 }
 
+// `c[k]` of a chunk view: a place in the underlying buffer
+partial fun chunkIndex(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  val base = c.a0(n)
+  val li = e.findLocal(c.a0(base))
+  val t = e.lTy[li]
+  val cid = e.lCid[li]
+  val s = c.a0(base)
+  var iv = Bytes()
+  xVal(c, e, d - 1u64, c.a1(n), if (c.isUntypedLit(c.a1(n))) TY_U64 else NONE, iv)
+  out.append(b"CLV_AT(")
+  e.cType(out, e.ta(t))
+  out.append(b", *")
+  cLocal(c, out, cid, s)
+  out.append(b", ")
+  cLocal(c, out, cid, s)
+  out.append(b"_o + clv_achk((uint64_t)(")
+  out.append(iv)
+  out.append(b"), ")
+  appendU64(out, e.tb(t).toU64())
+  out.append(b"))")
+  e.setPlace(true)
+  e.ta(t)
+}
+
+partial fun Em.isChunkIdent(&this, c: &Ctx, n: U32): Bool {
+  if (c.kindOf(n) != E_IDENT) { return false }
+  val li = this.findLocal(c.a0(n))
+  li != NONE.toU64() && this.lMode[li] == LM_CHUNK
+}
+
 // `b[i]` read
 partial fun xIndex(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>): U32 decreases (d) {
   val base = c.a0(n)
   val idx = c.a1(n)
+  if (e.isChunkIdent(c, base)) { return chunkIndex(c, e, d - 1u64, n, out) }
   val hoist = !c.isTrivial(base) && !c.isTrivial(idx)
   var pre = Bytes()
   var b = Bytes()

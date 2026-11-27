@@ -59,6 +59,7 @@ case "$cmd" in
       sub=c; extra=""
       [ "$cmd" = harness ] && { sub=harness; extra="-DCLV_TRAP_STDOUT"; }
       (cd / && "$CORE" $sub $files -o "$trel/prog.c") || exit $?
+      [ -n "$CLEVERC_KEEP_C" ] && { mkdir -p "$CLEVERC_KEEP_C"; cp "$tmp"/*.c "$tmp"/*.h "$CLEVERC_KEEP_C"/; }
       $CC $CFLAGS $extra -std=gnu11 -w -I"$RT" -I"$tmp" "$tmp/prog.c" "$tmp/clv_rt.c" -o "$out"
       [ -n "$CLEVERC_KEEP_C" ] && { mkdir -p "$CLEVERC_KEEP_C"; cp "$tmp"/*.c "$tmp"/*.h "$CLEVERC_KEEP_C"/; }
     fi

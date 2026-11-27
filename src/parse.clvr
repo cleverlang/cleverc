@@ -1092,11 +1092,12 @@ partial fun pWhile(c: &mut Ctx, d: U64): U32 decreases (d) {
   val j = c.bump()
   val cond = pCond(c, d - 1u64)
   var more = true
+  var measure = NONE
   while (more && c.regs[R_NERR] == 0u64) {
     val p = c.pastNl()
     if (c.tk(p) == TK_IDENT && c.tv(p) == S_decreases) {
       c.setPos(p + 1u64)
-      pCond(c, d - 1u64)
+      measure = pCond(c, d - 1u64)
     } else if (c.tk(p) == TK_IDENT && c.tv(p) == S_invariant) {
       pSkipInvariants(c, d - 1u64)
     } else {
@@ -1104,7 +1105,7 @@ partial fun pWhile(c: &mut Ctx, d: U64): U32 decreases (d) {
     }
   }
   val body = pLoopBody(c, d - 1u64)
-  c.node(S_WHILE, j, cond, body, NONE)
+  c.node(S_WHILE, j, cond, body, measure)
 }
 
 // ---- declarations ----------------------------------------------------------------------------
@@ -1234,6 +1235,7 @@ partial fun pFun(c: &mut Ctx, d: U64, flags: U32, recvName: U32): U32 {
     ret = pType(c, d - 1u64)
   }
   var fl = flags
+  var reqs = Buf<U32>()
   // `models g`, `decreases (..)`, `requires e`, `ensures e [proof by ..]`
   while (c.regs[R_NERR] == 0u64) {
     val p = c.pastNl()
@@ -1251,7 +1253,8 @@ partial fun pFun(c: &mut Ctx, d: U64, flags: U32, recvName: U32): U32 {
       c.skipNls()
       val oldT = c.regs[R_NOTRAIL]
       c.regs[R_NOTRAIL] = 1u64
-      pExpr(c, d - 1u64)
+      val ce = pExpr(c, d - 1u64)
+      if (pv == S_requires) { reqs.push(ce) }
       c.regs[R_NOTRAIL] = oldT
       val q = c.pastNl()
       if (c.tk(q) == TK_PROOF) { c.setPos(q + 1u64) }
@@ -1262,6 +1265,10 @@ partial fun pFun(c: &mut Ctx, d: U64, flags: U32, recvName: U32): U32 {
   val n = c.node(D_FUN, j, name, recv, params)
   c.setN3(n, ret)
   c.setN5(n, tps)
+  if (reqs.len > 0u64) {
+    val rl = c.makeList(reqs)
+    c.nreq[n.toU64()] = rl
+  }
   val b = c.pastNl()
   val bk = c.tk(b)
   if ((fl & FL_EXTERN) != 0u32) {
@@ -1378,13 +1385,14 @@ partial fun pValueClass(c: &mut Ctx, d: U64): U32 {
   c.bump()
   val name = c.expectIdent(b"a class name")
   val fields = pFieldList(c, d - 1u64)
+  var reqs = Buf<U32>()
   while (c.regs[R_NERR] == 0u64) {
     val p = c.pastNl()
     if (c.tk(p) == TK_IDENT && c.tv(p) == S_requires) {
       c.setPos(p + 1u64)
       val oldT = c.regs[R_NOTRAIL]
       c.regs[R_NOTRAIL] = 1u64
-      pExpr(c, d - 1u64)
+      reqs.push(pExpr(c, d - 1u64))
       c.regs[R_NOTRAIL] = oldT
     } else {
       break
@@ -1396,7 +1404,12 @@ partial fun pValueClass(c: &mut Ctx, d: U64): U32 {
     c.setPos(b)
     members = pMembers(c, d - 1u64, name)
   }
-  c.node(D_DATA, j, name, fields, members)
+  val n = c.node(D_DATA, j, name, fields, members)
+  if (reqs.len > 0u64) {
+    val rl = c.makeList(reqs)
+    c.nreq[n.toU64()] = rl
+  }
+  n
 }
 
 partial fun pEnum(c: &mut Ctx, d: U64): U32 {

@@ -304,6 +304,27 @@ partial fun xStmt(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U
     return TY_NEVER
   }
   if (k == S_WHILE) {
+    // `decreases (m)`: checked when an iteration starts after another one
+    val meas = c.a2(s)
+    val mk = e.newTmp()
+    var mt = TY_ERR
+    if (meas != NONE) {
+      var mv0 = Bytes()
+      val oldQ = c.regs[R_QUIET]
+      c.regs[R_QUIET] = 1u64
+      mt = xVal(c, e, d - 1u64, meas, NONE, mv0)
+      c.regs[R_QUIET] = oldQ
+    }
+    val hasM = meas != NONE && isIntTy(mt)
+    if (hasM) {
+      out.append(b"{ bool ")
+      cTmp(out, mk)
+      out.append(b"_f = false; ")
+      e.cType(out, mt)
+      out.push(32u8)
+      cTmp(out, mk)
+      out.append(b" = 0;\n")
+    }
     out.append(b"while (1) {\n")
     e.pushScope()
     var cv = Bytes()
@@ -312,11 +333,29 @@ partial fun xStmt(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U
     out.append(cv)
     out.append(b")) break;\n")
     condCasts(c, e, d - 1u64, c.a0(s), true)
+    if (hasM) {
+      var mv = Bytes()
+      xVal(c, e, d - 1u64, meas, mt, mv)
+      out.append(b"{ ")
+      e.cType(out, mt)
+      out.append(b" m_ = ")
+      out.append(mv)
+      out.append(b"; if (")
+      cTmp(out, mk)
+      out.append(b"_f && !(m_ < ")
+      cTmp(out, mk)
+      out.append(b")) clv_trap(CLV_T_MEASURE); ")
+      cTmp(out, mk)
+      out.append(b" = m_; ")
+      cTmp(out, mk)
+      out.append(b"_f = true; }\n")
+    }
     e.regs[X_LOOP] = e.regs[X_LOOP] + 1u64
     xBlockInto(c, e, d - 1u64, c.a1(s), NONE, SINK_NONE, out)
     e.regs[X_LOOP] = e.regs[X_LOOP] - 1u64
     e.popScope()
     out.append(b"}\n")
+    if (hasM) { out.append(b"}\n") }
     // `while (true)` without a `break` never ends
     if (c.kindOf(c.a0(s)) == E_BOOL && c.a0(c.a0(s)) == 1u32 && !hasBreak(c, c.a1(s), 64u64)) {
       return TY_NEVER
@@ -326,6 +365,7 @@ partial fun xStmt(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U
   if (k == S_FOR) { return xFor(c, e, d - 1u64, s, out) }
   if (k == S_FORIN) { return xForIn(c, e, d - 1u64, s, out) }
   if (k == S_VALTUP) { return xValTuple(c, e, d - 1u64, s, out) }
+  if (k == S_CHUNKS) { return xChunks(c, e, d - 1u64, s, out) }
   c.errorNode(s, b"this statement is not supported by cleverc")
   TY_UNIT
 }
@@ -424,15 +464,12 @@ partial fun xAssign(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>):
   out.append(b"{ ")
   // the value first, then the place
   if (op == 0u8) {
-    // find the target's type quietly to give the value its expected type
-    val oldQ = c.regs[R_QUIET]
-    c.regs[R_QUIET] = 1u64
-    var sp = Bytes()
-    var sc = Bytes()
-    val tt0 = xMutPlace(c, e, d - 1u64, target, sc, sp)
-    c.regs[R_QUIET] = oldQ
+    // the place first (buffers made unique, indexes evaluated and checked), then the value
+    val tt = xMutPlace(c, e, d - 1u64, target, place, pre)
+    if (!e.isPlace()) { c.errorNode(target, b"cannot assign to this expression") }
+    out.append(pre)
     var v = Bytes()
-    val vt = xVal(c, e, d - 1u64, value, if (tt0 == TY_ERR) NONE else tt0, v)
+    val vt = xVal(c, e, d - 1u64, value, if (tt == TY_ERR) NONE else tt, v)
     if (e.isVoid(vt)) {
       out.append(v)
       out.append(b"; }\n")
@@ -446,9 +483,6 @@ partial fun xAssign(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>):
     out.append(b" = ")
     out.append(v)
     out.append(b"; ")
-    val tt = xMutPlace(c, e, d - 1u64, target, place, pre)
-    if (!e.isPlace()) { c.errorNode(target, b"cannot assign to this expression") }
-    out.append(pre)
     if (isHeap(c, e, d - 1u64, tt)) {
       ensureHeapHelpers(c, e, d - 1u64, tt)
       helperName(out, b"drop", tt)
@@ -466,8 +500,8 @@ partial fun xAssign(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>):
   val tt = xMutPlace(c, e, d - 1u64, target, place, pre)
   out.append(pre)
   var v = Bytes()
-  val vt = xVal(c, e, d - 1u64, value, if (op == TK_SHL || op == TK_SHR) NONE else tt, v)
-  if (!isIntTy(tt)) { c.errorNode(s, b"compound assignment needs an integer") }
+  val vt = xVal(c, e, d - 1u64, value, if ((op == TK_SHL || op == TK_SHR) && !c.isUntypedLit(value)) NONE else tt, v)
+  if (!isIntTy(tt) && tt != TY_BOOL) { c.errorNode(s, b"compound assignment needs an integer") }
   val k = e.newTmp()
   out.append(b"__typeof__(")
   out.append(place)
@@ -542,24 +576,30 @@ partial fun xFor(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U3
   TY_UNIT
 }
 
-// `for (x in buffer)` / `for (x in array)`
+// `for (x in buffer)` / `for (x in array)` / `for ((k, v) in map)` / `for (k in set)`
 partial fun xForIn(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U32 decreases (d) {
   val vars = c.a0(s)
-  if (c.listLen(vars) != 1u64) {
-    c.errorNode(s, b"`for ((k, v) in map)` is not supported by cleverc")
-    return TY_UNIT
-  }
-  val name = c.listAt(vars, 0u64)
   out.append(b"{ ")
+  var srcN = c.a1(s)
+  // `m.range(lo, hi)`: the entries with lo <= key < hi
+  var lo = NONE
+  var hi = NONE
+  if (c.kindOf(srcN) == E_METHOD && c.symIs(c.a1(srcN), b"range") && c.listLen(c.a2(srcN)) == 2u64) {
+    lo = argAt(c, c.a2(srcN), 0u64)
+    hi = argAt(c, c.a2(srcN), 1u64)
+    srcN = c.a0(srcN)
+  }
   var pre = Bytes()
   var src = Bytes()
-  val st = xOperand(c, e, d - 1u64, c.a1(s), NONE, src, pre, true)
+  val st = xOperand(c, e, d - 1u64, srcN, NONE, src, pre, true)
   out.append(pre)
   var el = TY_ERR
   var len = Bytes()
   var at = Bytes()
   val ik = e.newTmp()
-  if (e.isBufLike(st)) {
+  var start = Bytes()
+  start.append(b"0")
+  if (e.isBufRepr(st)) {
     el = e.bufElem(st)
     len.append(b"clv_len(")
     len.append(src)
@@ -571,6 +611,31 @@ partial fun xForIn(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): 
     at.append(b"))[")
     cTmp(at, ik)
     at.append(b"]")
+    if (lo != NONE && (e.tk(st) == K_MAP || e.tk(st) == K_SET)) {
+      ensureMapFind(c, e, d - 1u64, s, st)
+      val kt = e.mapKey(st)
+      var lv = Bytes()
+      var hv = Bytes()
+      xVal(c, e, d - 1u64, lo, kt, lv)
+      xVal(c, e, d - 1u64, hi, kt, hv)
+      out.append(b"uint64_t lo_, hi_; ")
+      helperName(out, b"mfind", st)
+      out.append(b"(")
+      out.append(src)
+      out.append(b", ")
+      out.append(lv)
+      out.append(b", &lo_); ")
+      helperName(out, b"mfind", st)
+      out.append(b"(")
+      out.append(src)
+      out.append(b", ")
+      out.append(hv)
+      out.append(b", &hi_); if (hi_ < lo_) hi_ = lo_;\n")
+      start.clear()
+      start.append(b"lo_")
+      len.clear()
+      len.append(b"hi_")
+    }
   } else if (e.tk(st) == K_ARRAY) {
     el = e.ta(st)
     appendU64(len, e.tb(st).toU64())
@@ -579,13 +644,21 @@ partial fun xForIn(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): 
     cTmp(at, ik)
     at.append(b"]")
   } else {
-    c.errorNode(s, b"`for (x in e)` needs a buffer or an array")
+    c.errorNode(s, b"`for (x in e)` needs a buffer, an array, a map or a set")
+    out.append(b"}\n")
+    return TY_UNIT
+  }
+  val isMap = e.tk(st) == K_MAP
+  if (isMap != (c.listLen(vars) == 2u64)) {
+    c.errorNode(s, b"`for ((k, v) in m)` iterates a map; `for (x in e)` anything else")
     out.append(b"}\n")
     return TY_UNIT
   }
   out.append(b"for (uint64_t ")
   cTmp(out, ik)
-  out.append(b" = 0; ")
+  out.append(b" = ")
+  out.append(start)
+  out.append(b"; ")
   cTmp(out, ik)
   out.append(b" < ")
   out.append(len)
@@ -593,18 +666,31 @@ partial fun xForIn(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): 
   cTmp(out, ik)
   out.append(b"++) {\n")
   e.pushScope()
-  val cid = e.declLocal(name, el, LM_VAL)
-  declC(c, e, d - 1u64, out, el, cid, name)
-  out.append(b" = ")
-  if (isHeap(c, e, d - 1u64, el)) {
-    helperName(out, b"dup", el)
-    out.append(b"(")
-    out.append(at)
-    out.append(b")")
-  } else {
-    out.append(at)
+  for (vi in 0u64 until c.listLen(vars)) {
+    val name = c.listAt(vars, vi)
+    var vt = el
+    var src2 = Bytes()
+    src2.append(at)
+    if (isMap) {
+      vt = e.tlAt(e.ta(el), vi)
+      if (vi == 0u64) { src2.append(b".f0") } else { src2.append(b".f1") }
+    }
+    val cid = e.declLocal(name, vt, LM_VAL)
+    if (!e.isVoid(vt)) {
+      declC(c, e, d - 1u64, out, vt, cid, name)
+      out.append(b" = ")
+      if (isHeap(c, e, d - 1u64, vt)) {
+        ensureHeapHelpers(c, e, d - 1u64, vt)
+        helperName(out, b"dup", vt)
+        out.append(b"(")
+        out.append(src2)
+        out.append(b")")
+      } else {
+        out.append(src2)
+      }
+      out.append(b";\n")
+    }
   }
-  out.append(b";\n")
   e.regs[X_LOOP] = e.regs[X_LOOP] + 1u64
   xBlockInto(c, e, d - 1u64, c.a2(s), NONE, SINK_NONE, out)
   e.regs[X_LOOP] = e.regs[X_LOOP] - 1u64
@@ -662,4 +748,119 @@ partial fun xValTuple(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>
     }
   }
   TY_UNIT
+}
+
+// `for (i, c1 in X1.chunksExact(N1), x in X2.elements(), ..) body`: the sequential chunk loop
+partial fun xChunks(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  val idx = c.a0(s)
+  val srcs = c.a1(s)
+  out.append(b"{\n")
+  e.pushScope()
+  var count = Bytes()
+  var decls = Bytes()
+  var chunkCids = Buf<U32>()
+  var chunkN = Buf<U64>()
+  for (j in 0u64 until c.listLen(srcs)) {
+    val a = c.listAt(srcs, j)
+    val name = c.a0(a)
+    val src = c.a1(a)
+    if (c.kindOf(src) != E_METHOD) {
+      c.errorNode(src, b"a chunk source is written `X.chunksExact(N)` or `X.elements()`")
+      e.popScope()
+      out.append(b"}\n")
+      return TY_UNIT
+    }
+    val m = c.a1(src)
+    val isElems = c.symIs(m, b"elements")
+    var nsz = 1u64
+    if (!isElems) {
+      val margs = c.a2(src)
+      if (c.listLen(margs) == 1u64) { nsz = constInt(c, e, d - 1u64, c.a1(c.listAt(margs, 0u64))) }
+    }
+    if (nsz == 0u64) { nsz = 1u64 }
+    var pre = Bytes()
+    var bp = Bytes()
+    // a written source must be a place made unique: take it mutably when it can be
+    val bt = xPtr(c, e, d - 1u64, c.a0(src), NONE, bp, pre, mutablePlace(c, e, c.a0(src)))
+    decls.append(pre)
+    if (!e.isBufLike(bt)) {
+      c.errorNode(src, b"cleverc supports chunk loops over buffers and slices only")
+      e.popScope()
+      out.append(b"}\n")
+      return TY_UNIT
+    }
+    val el = e.bufElem(bt)
+    ensureType(c, e, d - 1u64, el)
+    val lt = if (isElems) el else e.mkArray(c, el, nsz.truncU32())
+    val cid = e.declLocal(name, lt, if (isElems) LM_ELEM else LM_CHUNK)
+    chunkCids.push(cid)
+    chunkN.push(nsz)
+    decls.append(b"clv_buf **")
+    cLocal(c, decls, cid, name)
+    decls.append(b" = ")
+    decls.append(bp)
+    decls.append(b"; clv_buf_unique(")
+    cLocal(c, decls, cid, name)
+    decls.append(b", sizeof(")
+    e.cType(decls, el)
+    decls.append(b"), ")
+    elemDupFn(c, e, d - 1u64, decls, bt)
+    decls.append(b");\n")
+    if (j == 0u64) {
+      count.append(b"uint64_t n_ = clv_len(*")
+      cLocal(c, count, cid, name)
+      count.append(b") / ")
+      appendU64(count, nsz)
+      count.append(b";\n")
+    } else {
+      count.append(b"if (clv_len(*")
+      cLocal(c, count, cid, name)
+      count.append(b") / ")
+      appendU64(count, nsz)
+      count.append(b" < n_) clv_trap(CLV_T_BOUNDS);\n")
+    }
+  }
+  out.append(decls)
+  out.append(count)
+  val icid = e.declLocal(idx, TY_U64, LM_VAL)
+  out.append(b"for (uint64_t ")
+  cLocal(c, out, icid, idx)
+  out.append(b" = 0; ")
+  cLocal(c, out, icid, idx)
+  out.append(b" < n_; ")
+  cLocal(c, out, icid, idx)
+  out.append(b"++) {\n")
+  for (j in 0u64 until chunkCids.len) {
+    val cid = chunkCids[j]
+    val name = c.a0(c.listAt(srcs, j))
+    out.append(b"uint64_t ")
+    cLocal(c, out, cid, name)
+    out.append(b"_o = ")
+    cLocal(c, out, icid, idx)
+    out.append(b" * ")
+    appendU64(out, chunkN[j])
+    out.append(b";\n")
+  }
+  e.regs[X_LOOP] = e.regs[X_LOOP] + 1u64
+  xBlockInto(c, e, d - 1u64, c.a2(s), NONE, SINK_NONE, out)
+  e.regs[X_LOOP] = e.regs[X_LOOP] - 1u64
+  out.append(b"}\n")
+  e.popScope()
+  out.append(b"}\n")
+  TY_UNIT
+}
+
+// can `n` be taken as a mutable place (a `var`, a `&mut` parameter, or inside one)?
+partial fun mutablePlace(c: &Ctx, e: &Em, n: U32): Bool {
+  var x = n
+  var steps = 0u64
+  while (steps < 64u64 && (c.kindOf(x) == E_FIELD || c.kindOf(x) == E_INDEX)) {
+    x = c.a0(x)
+    steps = steps + 1u64
+  }
+  if (c.kindOf(x) != E_IDENT) { return false }
+  val li = e.findLocal(c.a0(x))
+  if (li == NONE.toU64()) { return false }
+  val m = e.lMode[li]
+  m == LM_VAR || m == LM_MUT
 }

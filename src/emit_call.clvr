@@ -295,7 +295,14 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
   for (i in 0u64 until np) {
     if (slots[i] != NONE && !c.isTrivial(slots[i])) { nontrivial = nontrivial + 1u64 }
   }
-  val hoist = nontrivial >= 2u64
+  var hoist = nontrivial >= 2u64
+  // a default may use the earlier parameters: then every argument is bound to a local named
+  // like its parameter
+  var useLocals = false
+  for (i in 0u64 until np) {
+    if (slots[i] == NONE && c.a3(c.listAt(params, i)) != NONE) { useLocals = true }
+  }
+  if (useLocals) { e.pushScope() }
   var pre = Bytes()
   var argv = Bytes()
   var nargs = 0u64
@@ -319,7 +326,24 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
       if (nargs > 0u64) { argv.append(b", ") }
       nargs = nargs + 1u64
       val mode = c.a1(p)
-      if (mode != 0u32 || e.isCap(pt)) {
+      if (useLocals) {
+        val byPtr = mode != 0u32 || e.isCap(pt)
+        val cid = e.newTmp().truncU32()
+        var av = Bytes()
+        if (byPtr) { xPtr(c, e, d - 1u64, a, pt, av, pre, mode == 2u32) } else { xVal(c, e, d - 1u64, a, pt, av) }
+        ensureType(c, e, d - 1u64, pt)
+        e.cType(pre, pt)
+        if (byPtr) { pre.append(b" *") } else { pre.push(32u8) }
+        cLocal(c, pre, cid, c.a0(p))
+        pre.append(b" = ")
+        pre.append(av)
+        pre.append(b"; ")
+        cLocal(c, argv, cid, c.a0(p))
+        e.lSym.push(c.a0(p))
+        e.lTy.push(pt)
+        e.lMode.push(if (byPtr) (if (mode == 2u32) LM_MUT else LM_REF) else LM_VAL)
+        e.lCid.push(cid)
+      } else if (mode != 0u32 || e.isCap(pt)) {
         var pv = Bytes()
         xPtr(c, e, d - 1u64, a, pt, pv, pre, mode == 2u32)
         argv.append(pv)
@@ -342,6 +366,7 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
       }
     }
   }
+  if (useLocals) { e.popScope() }
   val rt = retTy(c, e, d - 1u64, fi)
   ensureType(c, e, d - 1u64, rt)
   var x = Bytes()
@@ -412,6 +437,37 @@ partial fun xRecord(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, args: U3
   var types = Buf<U32>()
   xValuesInOrder(c, e, d - 1u64, items, wants, pre, vals, types)
   var x = Bytes()
+  val rq = c.reqs(decl)
+  if (c.listLen(rq) > 0u64) {
+    // a value class: its `requires` over the new value's fields
+    val k = e.newTmp()
+    var y = Bytes()
+    y.append(b"({ ")
+    e.cType(y, t)
+    y.append(b" ")
+    cTmp(y, k)
+    y.append(b" = ((")
+    e.cType(y, t)
+    y.append(b"){ ")
+    for (i in 0u64 until c.listLen(fields)) {
+      if (!e.isVoid(wants[i])) {
+        y.push(46u8)
+        cFieldName(c, y, c.a0(c.listAt(fields, i)))
+        y.append(b" = ")
+        y.append(nthValue(vals, i))
+        y.append(b", ")
+      }
+    }
+    y.append(b"}); ")
+    var tn = Bytes()
+    cTmp(tn, k)
+    checkInvariant(c, e, d - 1u64, t, tn, y)
+    cTmp(y, k)
+    y.append(b"; })")
+    wrapPre(out, pre, y)
+    e.setPlace(false)
+    return t
+  }
   x.append(b"((")
   e.cType(x, t)
   x.append(b"){ ")
@@ -626,6 +682,9 @@ partial fun xCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut 
   val dd = tabGet(e.symData, s)
   if (dd != NONE) { return xRecord(c, e, d - 1u64, n, dd, args, want, out) }
   if (s == S_Some || s == S_Ok || s == S_Err) { return xWrapCtor(c, e, d - 1u64, n, s, args, want, out) }
+  if ((c.symIs(s, b"Map") || c.symIs(s, b"Set")) && c.listLen(args) == 0u64) {
+    return xMapCons(c, e, d - 1u64, n, c.symIs(s, b"Set"), want, out)
+  }
   if (s == S_Bytes || s == S_String) {
     if (c.listLen(args) == 0u64) {
       out.append(b"((clv_buf *)0)")
@@ -704,6 +763,71 @@ partial fun xIntrinsic(c: &mut Ctx, e: &mut Em, d: U64, n: U32, s: U32, args: U3
     e.setPlace(false)
     return types[1u64]
   }
+  if ((s == S_addCarry || s == S_subBorrow) && na == 3u64) {
+    var pre = Bytes()
+    var a = Bytes()
+    var b = Bytes()
+    var cy = Bytes()
+    val ta = xOperand(c, e, d - 1u64, items[0u64], NONE, a, pre, true)
+    xOperand(c, e, d - 1u64, items[1u64], ta, b, pre, true)
+    xOperand(c, e, d - 1u64, items[2u64], TY_BOOL, cy, pre, true)
+    if (!isUnsignedTy(ta)) {
+      c.errorNode(n, b"`addCarry` / `subBorrow` need unsigned integers")
+      return TY_ERR
+    }
+    var ts = Buf<U32>()
+    ts.push(ta)
+    ts.push(TY_BOOL)
+    val tl = e.tlIntern(c, ts)
+    val tt = e.tyIntern(c, K_TUPLE, tl, NONE)
+    ensureType(c, e, d - 1u64, tt)
+    var x = Bytes()
+    x.append(b"({ ")
+    e.cType(x, ta)
+    x.append(b" r1_, r2_; bool o1_ = ")
+    if (s == S_addCarry) { x.append(b"__builtin_add_overflow(") } else { x.append(b"__builtin_sub_overflow(") }
+    x.append(a)
+    x.append(b", ")
+    x.append(b)
+    x.append(b", &r1_); bool o2_ = ")
+    if (s == S_addCarry) { x.append(b"__builtin_add_overflow(r1_, (") } else { x.append(b"__builtin_sub_overflow(r1_, (") }
+    e.cType(x, ta)
+    x.append(b")(")
+    x.append(cy)
+    x.append(b"), &r2_); ((")
+    e.cType(x, tt)
+    x.append(b"){ r2_, o1_ || o2_ }); })")
+    wrapPre(out, pre, x)
+    e.setPlace(false)
+    return tt
+  }
+  if (s == S_mulWide && na == 2u64) {
+    var pre = Bytes()
+    var a = Bytes()
+    var b = Bytes()
+    val ta = xOperand(c, e, d - 1u64, items[0u64], NONE, a, pre, true)
+    xOperand(c, e, d - 1u64, items[1u64], ta, b, pre, true)
+    if (!isIntTy(ta) || intBits(ta) == 128u64) {
+      c.errorNode(n, b"`mulWide` needs integers of at most 64 bits")
+      return TY_ERR
+    }
+    val wt = ta + 1u32
+    var x = Bytes()
+    x.append(b"((")
+    e.cType(x, wt)
+    x.append(b")(")
+    e.cType(x, wt)
+    x.append(b")(")
+    x.append(a)
+    x.append(b") * (")
+    e.cType(x, wt)
+    x.append(b")(")
+    x.append(b)
+    x.append(b"))")
+    wrapPre(out, pre, x)
+    e.setPlace(false)
+    return wt
+  }
   val oneArg = s == S_clz || s == S_ctz || s == S_popcnt || s == S_uabs
   val twoArg = s == S_mulHi || s == S_rotl || s == S_rotr
   if (!oneArg && !twoArg) {
@@ -743,7 +867,17 @@ partial fun xIntrinsic(c: &mut Ctx, e: &mut Em, d: U64, n: U32, s: U32, args: U3
     appendU64(ut, bits)
     ut.append(b"_t")
   }
-  if (s == S_mulHi) {
+  if (s == S_mulHi && isSignedTy(ta)) {
+    x.append(b"((")
+    e.cType(x, ta)
+    x.append(b")(((clv_i128)(")
+    x.append(a)
+    x.append(b") * (clv_i128)(")
+    x.append(b)
+    x.append(b")) >> ")
+    appendU64(x, bits)
+    x.append(b"))")
+  } else if (s == S_mulHi) {
     if (bits == 128u64) {
       c.errorNode(n, b"`mulHi` of 128-bit values is not supported by cleverc")
     }
@@ -846,4 +980,41 @@ partial fun xIntrinsic(c: &mut Ctx, e: &mut Em, d: U64, n: U32, s: U32, args: U3
   wrapPre(out, pre, x)
   e.setPlace(false)
   rt
+}
+
+// `if (!(requires)) trap` for value-class type `t` held in C place `v` (fields bound by name)
+partial fun checkInvariant(c: &mut Ctx, e: &mut Em, d: U64, t: U32, v: &Bytes, out: &mut Buf<U8>) decreases (d) {
+  if (e.tk(t) != K_DATA) { return }
+  val decl = e.ta(t)
+  val rq = c.reqs(decl)
+  if (c.listLen(rq) == 0u64) { return }
+  val fl = c.a1(decl)
+  e.pushScope()
+  out.append(b"{ ")
+  for (i in 0u64 until c.listLen(fl)) {
+    val ft = fieldTy(c, e, d - 1u64, t, 0u64, i)
+    val s = c.a0(c.listAt(fl, i))
+    val cid = e.declLocal(s, ft, LM_REF)
+    if (!e.isVoid(ft)) {
+      e.cType(out, ft)
+      out.append(b" *")
+      cLocal(c, out, cid, s)
+      out.append(b" = &")
+      out.append(v)
+      out.push(46u8)
+      cFieldName(c, out, s)
+      out.append(b"; (void)")
+      cLocal(c, out, cid, s)
+      out.append(b"; ")
+    }
+  }
+  for (i in 0u64 until c.listLen(rq)) {
+    var cv = Bytes()
+    xCond(c, e, d - 1u64, c.listAt(rq, i), cv)
+    out.append(b"if (!(")
+    out.append(cv)
+    out.append(b")) clv_trap(CLV_T_CONTRACT); ")
+  }
+  out.append(b"} ")
+  e.popScope()
 }

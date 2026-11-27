@@ -28,6 +28,7 @@ csplit() { (cd / && "$CORE" split $srcs -o "$(rel "$B/split")/"); }
 mkdir -p "$B/split"
 lfront() { "$CLEVER" c src/main.clvr -o "$B/lean.c"; }
 lexe() { "$CLEVER" c src/main.clvr --exe -o "$B/lean-exe"; }
+ledit() { t=$(now); perl -pi -e "s/unterminated block comment[^\"]*\"/unterminated block comment $t\"/" src/lex.clvr; lexe; }
 cbuild() { CLEVERC_CORE=$CORE "$here/bin/cleverc" build src/*.clvr -o "$B/cleverc-exe"; }
 cbuild_cold() { rm -rf "$B/cache"; CLEVERC_CACHE=$B/cache cbuild; }
 cbuild_warm() { CLEVERC_CACHE=$B/cache cbuild; }
@@ -44,12 +45,12 @@ echo "  native exe, cold             cleverc ${a}s   Lean clever ${b}s   speedup
 cbuild_warm >/dev/null 2>&1
 a=$(best cbuild_warm)
 echo "  native exe, no-op rebuild    cleverc ${a}s   (every unit's .o from the content cache)"
-# a one-line edit in one file: only its unit recompiles
-cp src/util.clvr "$B/util.bak"
-edit() { printf '\n// bench edit %s\n' "$(now)" >> src/util.clvr; cbuild_warm; }
+# a one-line code edit in one file (an error message of the lexer): its unit recompiles
+cp src/lex.clvr "$B/lex.bak"
+edit() { t=$(now); perl -pi -e "s/unterminated block comment[^\"]*\"/unterminated block comment $t\"/" src/lex.clvr; cbuild_warm; }
 a=$(best edit)
-cp "$B/util.bak" src/util.clvr
-b=$(best lexe)
+b=$(best ledit)
+cp "$B/lex.bak" src/lex.clvr
 echo "  native exe, 1-line edit      cleverc ${a}s   Lean clever ${b}s   speedup $(perl -e "printf '%.1f', $b / $a")x"
 echo
 echo "## 2. the differential test programs that pass (out/cases/results.txt)"

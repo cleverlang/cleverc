@@ -1,0 +1,271 @@
+package cleverc
+
+// ---- function instances ------------------------------------------------------------------
+
+// the C signature of instance `fi` into `out` (declares the parameters as locals when `declare`)
+partial fun fnSignature(c: &mut Ctx, e: &mut Em, d: U64, fi: U32, out: &mut Buf<U8>, body: &mut Buf<U8>, declare: Bool) {
+  val decl = e.fiNode[fi.toU64()]
+  val rt = retTy(c, e, d - 1u64, fi)
+  ensureType(c, e, d - 1u64, rt)
+  e.cType(out, rt)
+  out.push(32u8)
+  cFunName(c, e, out, fi)
+  out.append(b"(")
+  val ps = c.a2(decl)
+  var np = 0u64
+  for (i in 0u64 until c.listLen(ps)) {
+    val p = c.listAt(ps, i)
+    val pt = resolveType(c, e, d - 1u64, c.a2(p))
+    val mode = c.a1(p)
+    val s = c.a0(p)
+    if (!e.isVoid(pt)) {
+      ensureType(c, e, d - 1u64, pt)
+      if (np > 0u64) { out.append(b", ") }
+      np = np + 1u64
+      if (mode != 0u32 || e.isCap(pt)) {
+        val lm = if (mode == 1u32) LM_REF else LM_MUT
+        val cid = if (declare) e.declLocal(s, pt, lm) else e.newTmp().truncU32()
+        e.cType(out, pt)
+        out.append(b" *")
+        cLocal(c, out, cid, s)
+      } else if (isHeap(c, e, d - 1u64, pt)) {
+        // an owned heap value: the callee drops it (a local with a cleanup)
+        val cid = if (declare) e.declLocal(s, pt, LM_VAL) else e.newTmp().truncU32()
+        e.cType(out, pt)
+        out.append(b" a_")
+        cLocal(c, out, cid, s)
+        if (declare) {
+          declC(c, e, d - 1u64, body, pt, cid, s)
+          body.append(b" = a_")
+          cLocal(c, body, cid, s)
+          body.append(b";\n")
+        }
+      } else {
+        val cid = if (declare) e.declLocal(s, pt, LM_VAL) else e.newTmp().truncU32()
+        e.cType(out, pt)
+        out.push(32u8)
+        cLocal(c, out, cid, s)
+      }
+    } else if (declare) {
+      e.declLocal(s, pt, LM_VAL)
+    }
+  }
+  if (np == 0u64) { out.append(b"void") }
+  out.append(b")")
+}
+
+partial fun emitInstance(c: &mut Ctx, e: &mut Em, d: U64, fi: U32) {
+  val decl = e.fiNode[fi.toU64()]
+  val tl = e.fiTargs[fi.toU64()]
+  e.regs[X_TMP] = 0u64
+  e.regs[X_LOOP] = 0u64
+  val savedSelf = e.regs[X_SELFTY]
+  val mark = enterCallee(c, e, d - 1u64, decl, tl)
+  val rt = retTy(c, e, d - 1u64, fi)
+  e.regs[X_RET] = rt.toU64()
+  e.regs[X_CURFI] = fi.toU64()
+  if ((c.flags(decl) & FL_EXTERN) != 0u32 || c.a4(decl) == NONE) {
+    var m = Bytes()
+    m.append(b"`")
+    c.appendSym(m, c.a0(decl))
+    m.append(b"` has no body (extern functions are not supported by cleverc)")
+    c.errorNode(decl, m)
+  }
+  e.pushScope()
+  var sig = Bytes()
+  var prologue = Bytes()
+  fnSignature(c, e, d - 1u64, fi, sig, prologue, true)
+  var proto = Bytes()
+  proto.append(sig)
+  proto.append(b";\n")
+  e.cProtos.append(proto)
+  var body = Bytes()
+  body.append(sig)
+  body.append(b" {\n")
+  body.append(prologue)
+  val b = c.a4(decl)
+  if (b != NONE) {
+    if (c.kindOf(b) == E_BLOCK) {
+      xBlockInto(c, e, d - 1u64, c.a0(b), rt, SINK_RET, body)
+    } else {
+      xInto(c, e, d - 1u64, b, rt, SINK_RET, body)
+    }
+  }
+  body.append(b"}\n\n")
+  e.popScope()
+  e.tpPop(mark)
+  e.regs[X_SELFTY] = savedSelf
+  e.fiStart[fi.toU64()] = e.cFuns.len
+  e.cFuns.append(body)
+  e.fiEnd[fi.toU64()] = e.cFuns.len
+  e.unitFile[fi.toU64()] = fileOfOffset(c, c.posOf(decl))
+}
+
+partial fun fileOfOffset(c: &Ctx, off: U64): U32 {
+  var f = 0u64
+  while (f + 1u64 < c.fStart.len && c.fStart[f + 1u64].toU64() <= off) { f = f + 1u64 }
+  f.truncU32()
+}
+
+// emit every instance on the worklist (instances found while emitting are appended)
+partial fun drainWorklist(c: &mut Ctx, e: &mut Em) {
+  while (e.regs[X_NEXTFI] < e.fiNode.len) {
+    val fi = e.regs[X_NEXTFI].truncU32()
+    e.regs[X_NEXTFI] = e.regs[X_NEXTFI] + 1u64
+    emitInstance(c, e, 100000u64, fi)
+  }
+}
+
+// is `decl` a free (non-member), non-generic function?
+partial fun Ctx.isPlainFun(&this, decl: U32): Bool =
+  this.kindOf(decl) == D_FUN && this.a1(decl) == NONE && this.listLen(this.a5(decl)) == 0u64 &&
+    (this.flags(decl) & FL_EXTERN) == 0u32
+
+// ---- compiling a program ------------------------------------------------------------------
+
+const MODE_CHECK: U64 = 0u64
+const MODE_EXE: U64 = 1u64
+const MODE_HARNESS: U64 = 2u64
+
+// type-check / emit the program; the roots depend on the mode
+partial fun compileProgram(c: &mut Ctx, e: &mut Em, mode: U64): Bool {
+  val prog = parseProgram(c)
+  if (c.regs[R_NERR] != 0u64) { return false }
+  e.initTypes(c)
+  e.collect(c, prog)
+  e.regs[X_HARNESS] = mode
+  if (mode == MODE_EXE) {
+    val mf = tabGet(e.symFun, S_main)
+    if (mf == NONE) {
+      c.errorAt(0u64, b"--exe: the program has no `main(io: Io)`")
+      return false
+    }
+    instFor(c, e, mf, NONE)
+  } else {
+    for (i in 0u64 until c.listLen(prog)) {
+      val dn = c.listAt(prog, i)
+      if (c.isPlainFun(dn) && c.a0(dn) != S_main) { instFor(c, e, dn, NONE) }
+      if (c.isPlainFun(dn) && c.a0(dn) == S_main && mode == MODE_CHECK) { instFor(c, e, dn, NONE) }
+      if (mode == MODE_CHECK && (c.kindOf(dn) == D_DATA || c.kindOf(dn) == D_ENUM) && c.listLen(c.a5(dn)) == 0u64) {
+        val ms = if (c.kindOf(dn) == D_DATA) c.a2(dn) else c.a3(dn)
+        for (j in 0u64 until c.listLen(ms)) {
+          val f = c.listAt(ms, j)
+          if (c.listLen(c.a5(f)) == 0u64) { instFor(c, e, f, NONE) }
+        }
+      }
+      if (mode == MODE_CHECK && c.kindOf(dn) == D_FUN && c.a1(dn) != NONE && c.listLen(c.a5(dn)) == 0u64) {
+        val h = c.typeHead(c.a1(dn))
+        if (h != NONE && (tabGet(e.symData, h) != NONE || tabGet(e.symEnum, h) != NONE)) {
+          val hd = if (tabGet(e.symData, h) != NONE) tabGet(e.symData, h) else tabGet(e.symEnum, h)
+          if (c.listLen(c.a5(hd)) == 0u64) { instFor(c, e, dn, NONE) }
+        }
+      }
+    }
+  }
+  drainWorklist(c, e)
+  c.regs[R_NERR] == 0u64
+}
+
+// the `main` of an executable: builds the run's `Io` and calls the program's `main`
+partial fun exeEntry(c: &mut Ctx, e: &mut Em, out: &mut Buf<U8>) {
+  val mf = tabGet(e.symFun, S_main)
+  val fi = instFor(c, e, mf, NONE)
+  val rt = e.fiKey[fi.toU64()]
+  out.append(b"int main(int argc, char **argv) {\n  clv_set_args(argc, argv);\n  clv_cap_io io;\n  memset(&io, 0, sizeof io);\n  io.out.w[0] = 1;\n  io.err.w[0] = 2;\n  int st = 0;\n  ")
+  if (rt != TY_UNIT && rt != TY_NEVER) { out.append(b"st = (int)") }
+  cFunName(c, e, out, fi)
+  if (c.listLen(c.a2(mf)) > 0u64) { out.append(b"(&io);\n") } else { out.append(b"();\n") }
+  out.append(b"  fflush(stdout);\n  if (getenv(\"CLEVERC_HEAP_REPORT\")) fprintf(stderr, \"clv_heap_used=%llu\\n\", (unsigned long long)clv_heap_live());\n  return st;\n}\n")
+}
+
+// can a harness pass an argument of type `t` from the command line?
+partial fun harnessArgOk(t: U32): Bool = isIntTy(t) || t == TY_BOOL
+
+// the `main` of a test harness: `prog fn args...` calls `fn` and prints its result like
+// `clever run` (traps print `trap: ..` and exit 3)
+partial fun harnessEntry(c: &mut Ctx, e: &mut Em, d: U64, out: &mut Buf<U8>) {
+  var body = Bytes()
+  body.append(b"int main(int argc, char **argv) {\n  clv_set_args(argc, argv);\n  if (argc < 2) return 2;\n  const char *fn = argv[1];\n  clv_buf *o_ = 0; clv_buf **o = &o_;\n  (void)o;\n")
+  val nfi = e.fiNode.len
+  for (fi64 in 0u64 until nfi) {
+    val fi = fi64.truncU32()
+    val decl = e.fiNode[fi64]
+    if (c.isPlainFun(decl) && c.a0(decl) != S_main) {
+      val ps = c.a2(decl)
+      var ok = true
+      for (i in 0u64 until c.listLen(ps)) {
+        val pt = paramTy(c, e, d - 1u64, decl, NONE, i)
+        if (!harnessArgOk(pt)) { ok = false }
+      }
+      if (ok) {
+        body.append(b"  if (!strcmp(fn, \"")
+        c.appendSym(body, c.a0(decl))
+        body.append(b"\")) {\n    if (argc != ")
+        appendU64(body, c.listLen(ps) + 2u64)
+        body.append(b") { fprintf(stderr, \"wrong argument count\\n\"); return 2; }\n")
+        var call = Bytes()
+        cFunName(c, e, call, fi)
+        call.append(b"(")
+        for (i in 0u64 until c.listLen(ps)) {
+          val p = c.listAt(ps, i)
+          val pt = paramTy(c, e, d - 1u64, decl, NONE, i)
+          body.append(b"    ")
+          e.cType(body, pt)
+          body.append(b" a")
+          appendU64(body, i)
+          body.append(b" = ")
+          if (pt == TY_BOOL) {
+            body.append(b"!strcmp(argv[")
+            appendU64(body, i + 2u64)
+            body.append(b"], \"true\");\n")
+          } else {
+            body.append(b"(")
+            e.cType(body, pt)
+            if (isSignedTy(pt)) { body.append(b")clv_parse_i128(argv[") } else { body.append(b")clv_parse_u128(argv[") }
+            appendU64(body, i + 2u64)
+            body.append(b"]);\n")
+          }
+          if (i > 0u64) { call.append(b", ") }
+          if (c.a1(p) != 0u32) { call.append(b"&") }
+          call.append(b"a")
+          appendU64(call, i)
+        }
+        call.append(b")")
+        val rt = retTy(c, e, d - 1u64, fi)
+        if (e.isVoid(rt)) {
+          body.append(b"    ")
+          body.append(call)
+          body.append(b";\n")
+        } else {
+          body.append(b"    ")
+          e.cType(body, rt)
+          body.append(b" r = ")
+          body.append(call)
+          body.append(b";\n    ")
+          showStmt(c, e, d - 1u64, body, rt, b"r")
+          body.append(b"\n    fwrite(CLV_DATA(o_), 1, clv_len(o_), stdout); fputc('\\n', stdout);\n")
+          if (isHeap(c, e, d - 1u64, rt)) {
+            body.append(b"    ")
+            dropStmt(c, e, d - 1u64, body, rt, b"r")
+            body.append(b"\n")
+          }
+        }
+        body.append(b"    clv_buf_release(o_, 0);\n    fflush(stdout);\n    if (getenv(\"CLEVERC_HEAP_REPORT\")) fprintf(stderr, \"clv_heap_used=%llu\\n\", (unsigned long long)clv_heap_live());\n    return 0;\n  }\n")
+      }
+    }
+  }
+  body.append(b"  fprintf(stderr, \"no function named %s\\n\", fn);\n  return 2;\n}\n")
+  out.append(body)
+}
+
+// the shared declarations: types, helper prototypes, function prototypes, helper bodies
+partial fun sharedDecls(e: &Em, out: &mut Buf<U8>) {
+  out.append(b"\n/* ---- types ---- */\n")
+  out.append(e.cTypes)
+  out.append(b"\n/* ---- helpers ---- */\n")
+  out.append(e.cHelpP)
+  out.append(b"\n/* ---- functions ---- */\n")
+  out.append(e.cProtos)
+  out.append(b"\n")
+  out.append(e.cHelp)
+}

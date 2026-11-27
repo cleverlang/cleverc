@@ -1,0 +1,757 @@
+package cleverc
+
+// ---- places ------------------------------------------------------------------------------
+
+// a mutable place for `n` (assignment target, `&mut` argument): buffers on the path are made
+// unique (copy-on-write) by statements appended to `pre`. X_PLACE is false if `n` is no place.
+partial fun xMutPlace(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>, pre: &mut Buf<U8>): U32 decreases (d) {
+  val k = c.kindOf(n)
+  if (k == E_IDENT) {
+    val s = c.a0(n)
+    val li = e.findLocal(s)
+    if (li == NONE.toU64()) {
+      return xE(c, e, d - 1u64, n, NONE, out)
+    }
+    val mode = e.lMode[li]
+    if (mode == LM_REF) {
+      var m = Bytes()
+      m.append(b"cannot change `")
+      c.appendSym(m, s)
+      m.append(b"`: it is a `&` parameter")
+      c.errorNode(n, m)
+    }
+    return xE(c, e, d - 1u64, n, NONE, out)
+  }
+  if (k == E_FIELD) {
+    var b = Bytes()
+    val bt = xMutPlace(c, e, d - 1u64, c.a0(n), b, pre)
+    if (!e.isPlace()) {
+      e.setPlace(false)
+      return xE(c, e, d - 1u64, n, NONE, out)
+    }
+    return fieldOfPlace(c, e, d - 1u64, n, bt, b, out)
+  }
+  if (k == E_INDEX) {
+    var b = Bytes()
+    val bt = xMutPlace(c, e, d - 1u64, c.a0(n), b, pre)
+    if (!e.isPlace()) {
+      e.setPlace(false)
+      return xE(c, e, d - 1u64, n, NONE, out)
+    }
+    var iv = Bytes()
+    val it = xVal(c, e, d - 1u64, c.a1(n), if (c.isUntypedLit(c.a1(n))) TY_U64 else NONE, iv)
+    if (!isIntTy(it) && it != TY_ERR) { c.errorNode(c.a1(n), b"an index must be an integer") }
+    val ik = e.newTmp()
+    pre.append(b"uint64_t ")
+    cTmp(pre, ik)
+    pre.append(b" = (uint64_t)(")
+    pre.append(iv)
+    pre.append(b"); ")
+    if (e.isBufLike(bt)) {
+      val el = e.bufElem(bt)
+      ensureType(c, e, d - 1u64, el)
+      pre.append(b"clv_buf_unique(&(")
+      pre.append(b)
+      pre.append(b"), sizeof(")
+      e.cType(pre, el)
+      pre.append(b"), ")
+      elemDupFn(c, e, d - 1u64, pre, bt)
+      pre.append(b"); ")
+      out.append(b"CLV_AT(")
+      e.cType(out, el)
+      out.append(b", ")
+      out.append(b)
+      out.append(b", ")
+      cTmp(out, ik)
+      out.append(b")")
+      e.setPlace(true)
+      return el
+    }
+    if (e.tk(bt) == K_ARRAY) {
+      out.append(b)
+      out.append(b".a[clv_achk(")
+      cTmp(out, ik)
+      out.append(b", ")
+      appendU64(out, e.tb(bt).toU64())
+      out.append(b")]")
+      e.setPlace(true)
+      return e.ta(bt)
+    }
+    c.errorNode(n, b"indexing needs a buffer or an array")
+    e.setPlace(false)
+    return TY_ERR
+  }
+  if (k == E_TUPFIELD) {
+    var b = Bytes()
+    val bt = xMutPlace(c, e, d - 1u64, c.a0(n), b, pre)
+    if (e.isPlace() && e.tk(bt) == K_TUPLE) {
+      out.append(b)
+      out.append(b".f")
+      appendU64(out, c.a1(n).toU64())
+      e.setPlace(true)
+      return e.tlAt(e.ta(bt), c.a1(n).toU64())
+    }
+  }
+  xE(c, e, d - 1u64, n, NONE, out)
+}
+
+// field `n` (an E_FIELD) of the place `b` of type `bt`: a place
+partial fun fieldOfPlace(c: &mut Ctx, e: &mut Em, d: U64, n: U32, bt: U32, b: &Bytes, out: &mut Buf<U8>): U32 {
+  val f = c.a1(n)
+  if (bt == TY_IO) {
+    out.append(b)
+    out.push(46u8)
+    if (f == S_out) { out.append(b"out"); e.setPlace(true); return TY_OUT }
+    if (f == S_err) { out.append(b"err"); e.setPlace(true); return TY_OUT }
+    if (f == S_inp) { out.append(b"inp"); e.setPlace(true); return TY_IN }
+    if (f == S_fs) { out.append(b"fs"); e.setPlace(true); return TY_FS }
+    if (f == S_args) { out.append(b"args"); e.setPlace(true); return TY_ARGS }
+    if (c.symIs(f, b"clock")) { out.append(b"clock"); e.setPlace(true); return TY_CLOCK }
+    if (c.symIs(f, b"rng")) { out.append(b"rng"); e.setPlace(true); return TY_RNG }
+    if (c.symIs(f, b"net")) { out.append(b"net"); e.setPlace(true); return TY_NET }
+    c.errorNode(n, b"unknown capability of `Io`")
+    e.setPlace(false)
+    return TY_ERR
+  }
+  if (e.tk(bt) == K_DATA) {
+    val fl = e.fieldsOf(c, bt, 0u64)
+    val i = c.fieldIndex(fl, f)
+    if (i == NONE.toU64()) {
+      var m = Bytes()
+      m.append(b"no field `")
+      c.appendSym(m, f)
+      m.append(b"` in ")
+      typeName(c, e, d - 1u64, m, bt)
+      c.errorNode(n, m)
+      e.setPlace(false)
+      return TY_ERR
+    }
+    val ft = fieldTy(c, e, d - 1u64, bt, 0u64, i)
+    if (e.isVoid(ft)) {
+      out.append(b"((void)0)")
+      e.setPlace(false)
+      return ft
+    }
+    out.append(b)
+    out.push(46u8)
+    cFieldName(c, out, f)
+    e.setPlace(true)
+    return ft
+  }
+  if (e.tk(bt) == K_ENUM) {
+    // a payload field of a smart-cast variant
+    val base = c.a0(n)
+    var vi = NONE.toU64()
+    if (c.kindOf(base) == E_IDENT) {
+      val li = e.findLocal(c.a0(base))
+      if (li != NONE.toU64()) {
+        val ci = e.findCast(e.lCid[li])
+        if (ci != NONE.toU64() && e.castKind[ci] == CAST_VARIANT) { vi = e.castVar[ci].toU64() }
+      }
+    }
+    if (vi == NONE.toU64()) {
+      // a field every variant... or a single-variant enum
+      if (c.variantCount(e.ta(bt)) == 1u64) { vi = 0u64 }
+    }
+    if (vi != NONE.toU64()) {
+      val fl = e.fieldsOf(c, bt, vi)
+      val i = c.fieldIndex(fl, f)
+      if (i != NONE.toU64()) {
+        val ft = fieldTy(c, e, d - 1u64, bt, vi, i)
+        out.append(b)
+        if (e.tyBox[bt.toU64()] == 1u8) { out.append(b"->u.v") } else { out.append(b".u.v") }
+        appendU64(out, vi)
+        out.push(46u8)
+        cFieldName(c, out, f)
+        e.setPlace(true)
+        return ft
+      }
+    }
+    var m = Bytes()
+    m.append(b"no field `")
+    c.appendSym(m, f)
+    m.append(b"` here (smart-cast the enum with `is` first)")
+    c.errorNode(n, m)
+    e.setPlace(false)
+    return TY_ERR
+  }
+  if (e.tk(bt) == K_OPT && (f == S_value || c.symIs(f, b"value"))) {
+    out.append(b)
+    out.append(b".v")
+    e.setPlace(true)
+    return e.ta(bt)
+  }
+  if (e.tk(bt) == K_RESULT) {
+    if (c.symIs(f, b"value")) {
+      out.append(b)
+      out.append(b".v")
+      e.setPlace(true)
+      return e.ta(bt)
+    }
+    if (c.symIs(f, b"error")) {
+      out.append(b)
+      out.append(b".e")
+      e.setPlace(true)
+      return e.tb(bt)
+    }
+  }
+  if (bt == TY_STRING && f == S_utf8) {
+    out.append(b)
+    e.setPlace(true)
+    return TY_BYTES
+  }
+  var m = Bytes()
+  m.append(b"no field `")
+  c.appendSym(m, f)
+  m.append(b"` in ")
+  typeName(c, e, d - 1u64, m, bt)
+  c.errorNode(n, m)
+  e.setPlace(false)
+  TY_ERR
+}
+
+// `x.f` read
+partial fun xField(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  val base = c.a0(n)
+  val f = c.a1(n)
+  // `E.V`: a unit variant
+  if (c.kindOf(base) == E_IDENT && e.findLocal(c.a0(base)) == NONE.toU64()) {
+    val bs = c.a0(base)
+    val ed = tabGet(e.symEnum, bs)
+    if (ed != NONE) { return xVariant(c, e, d - 1u64, n, ed, f, NONE, want, out) }
+  }
+  var pre = Bytes()
+  var b = Bytes()
+  val bt = xOperand(c, e, d - 1u64, base, NONE, b, pre, false)
+  val place = e.isPlace()
+  // a smart-cast optional's `.value`: the local itself
+  if (c.symIs(f, b"value") && c.kindOf(base) == E_IDENT && e.tk(bt) != K_OPT && e.tk(bt) != K_RESULT) {
+    wrapPre(out, pre, b)
+    e.setPlace(place && pre.len == 0u64)
+    return bt
+  }
+  if (e.isBufLike(bt) && f == S_len) {
+    var x = Bytes()
+    x.append(b"clv_len(")
+    x.append(b)
+    x.append(b")")
+    wrapPre(out, pre, x)
+    e.setPlace(false)
+    return TY_U64
+  }
+  if (e.tk(bt) == K_ARRAY && f == S_len) {
+    out.append(b"((uint64_t)")
+    appendU64(out, e.tb(bt).toU64())
+    out.append(b")")
+    e.setPlace(false)
+    return TY_U64
+  }
+  if (e.tk(bt) == K_ENUM && f == S_discriminant) {
+    val ed = e.ta(bt)
+    var rt = TY_U32
+    if (c.a2(ed) != NONE) { rt = resolveType(c, e, d - 1u64, c.a2(ed)) }
+    var x = Bytes()
+    x.append(b"((")
+    e.cType(x, rt)
+    x.append(b"[]){")
+    val vs = c.a1(ed)
+    var next = 0u64
+    for (i in 0u64 until c.listLen(vs)) {
+      val dv = c.a2(c.listAt(vs, i))
+      if (dv != NONE) { next = c.intLo[(dv & 0x7FFFFFFFu32).toU64()] }
+      if (i > 0u64) { x.append(b", ") }
+      appendU64(x, next)
+      next = next + 1u64
+    }
+    x.append(b"})[(")
+    x.append(b)
+    x.append(b").tag]")
+    wrapPre(out, pre, x)
+    e.setPlace(false)
+    return rt
+  }
+  var x = Bytes()
+  val ft = fieldOfPlace(c, e, d - 1u64, n, bt, b, x)
+  if (place) {
+    out.append(x)
+    return ft
+  }
+  // the field of a temporary: an owned copy, then the temporary is dropped
+  if (isHeap(c, e, d - 1u64, ft)) {
+    var y = Bytes()
+    helperName(y, b"dup", ft)
+    y.append(b"(")
+    y.append(x)
+    y.append(b")")
+    wrapPre(out, pre, y)
+  } else {
+    wrapPre(out, pre, x)
+  }
+  e.setPlace(false)
+  ft
+}
+
+// `b[i]` read
+partial fun xIndex(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  val base = c.a0(n)
+  val idx = c.a1(n)
+  val hoist = !c.isTrivial(base) && !c.isTrivial(idx)
+  var pre = Bytes()
+  var b = Bytes()
+  val bt = xOperand(c, e, d - 1u64, base, NONE, b, pre, hoist)
+  val place = e.isPlace()
+  var iv = Bytes()
+  val it = xOperand(c, e, d - 1u64, idx, if (c.isUntypedLit(idx)) TY_U64 else NONE, iv, pre, hoist)
+  if (!isIntTy(it) && it != TY_ERR) { c.errorNode(idx, b"an index must be an integer") }
+  var x = Bytes()
+  var el = TY_ERR
+  if (e.isBufLike(bt)) {
+    el = e.bufElem(bt)
+    ensureType(c, e, d - 1u64, el)
+    x.append(b"CLV_AT(")
+    e.cType(x, el)
+    x.append(b", ")
+    x.append(b)
+    x.append(b", (uint64_t)(")
+    x.append(iv)
+    x.append(b"))")
+  } else if (e.tk(bt) == K_ARRAY) {
+    el = e.ta(bt)
+    x.append(b)
+    x.append(b".a[clv_achk((uint64_t)(")
+    x.append(iv)
+    x.append(b"), ")
+    appendU64(x, e.tb(bt).toU64())
+    x.append(b")]")
+  } else {
+    if (bt != TY_ERR) { c.errorNode(n, b"indexing needs a buffer or an array") }
+    out.append(b"0")
+    e.setPlace(false)
+    return TY_ERR
+  }
+  if (place && pre.len == 0u64) {
+    out.append(x)
+    e.setPlace(true)
+    return el
+  }
+  if (isHeap(c, e, d - 1u64, el)) {
+    var y = Bytes()
+    helperName(y, b"dup", el)
+    y.append(b"(")
+    y.append(x)
+    y.append(b")")
+    wrapPre(out, pre, y)
+  } else {
+    wrapPre(out, pre, x)
+  }
+  e.setPlace(false)
+  el
+}
+
+// ---- optional / result operators ------------------------------------------------------------
+
+// the value inside an optional or a Result held in temporary `k`
+partial fun optSomeTest(e: &Em, t: U32, k: U64, out: &mut Buf<U8>) {
+  cTmp(out, k)
+  if (e.tk(t) == K_RESULT) { out.append(b".ok") } else { out.append(b".some") }
+}
+
+// `l ?: r`
+partial fun xElvis(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  var lw = NONE
+  if (want != NONE && e.tk(want) != K_OPT) { lw = e.mkOpt(c, want) }
+  if (want != NONE && e.tk(want) == K_OPT) { lw = want }
+  var lv = Bytes()
+  val lt = xVal(c, e, d - 1u64, c.a0(n), NONE, lv)
+  if (e.tk(lt) != K_OPT && e.tk(lt) != K_RESULT) {
+    if (lt != TY_ERR) { c.errorNode(n, b"`?:` needs an optional value on the left") }
+    out.append(lv)
+    return lt
+  }
+  val inner = e.ta(lt)
+  // the result: the inner type, unless the right side is itself optional and `want` says so
+  var rt = inner
+  if (want != NONE && want == lt) { rt = lt }
+  val k = e.newTmp()
+  val r = e.newTmp()
+  ensureType(c, e, d - 1u64, lt)
+  ensureType(c, e, d - 1u64, rt)
+  var body = Bytes()
+  e.cType(body, lt)
+  body.push(32u8)
+  cTmp(body, k)
+  body.append(b" = ")
+  body.append(lv)
+  body.append(b"; ")
+  if (!e.isVoid(rt)) {
+    e.cType(body, rt)
+    body.push(32u8)
+    cTmp(body, r)
+    body.append(b"; ")
+  }
+  body.append(b"if (")
+  optSomeTest(e, lt, k, body)
+  body.append(b") { ")
+  if (!e.isVoid(rt)) {
+    cTmp(body, r)
+    body.append(b" = ")
+    if (rt == lt) {
+      cTmp(body, k)
+    } else {
+      cTmp(body, k)
+      body.append(b".v")
+    }
+    body.append(b"; ")
+  }
+  body.append(b"} else {\n")
+  if (e.isVoid(rt)) {
+    xInto(c, e, d - 1u64, c.a1(n), rt, SINK_NONE, body)
+  } else {
+    // drop the empty left value (a Result's error), then the right side
+    if (e.tk(lt) == K_RESULT && isHeap(c, e, d - 1u64, e.tb(lt))) {
+      ensureHeapHelpers(c, e, d - 1u64, e.tb(lt))
+      helperName(body, b"drop", e.tb(lt))
+      body.append(b"(")
+      cTmp(body, k)
+      body.append(b".e); ")
+    }
+    xInto(c, e, d - 1u64, c.a1(n), rt, r.truncU32(), body)
+  }
+  body.append(b"}\n")
+  out.append(b"({ ")
+  out.append(body)
+  if (!e.isVoid(rt)) {
+    cTmp(out, r)
+    out.append(b";")
+  }
+  out.append(b" })")
+  e.setPlace(false)
+  rt
+}
+
+// `e?`: propagate null / Err to the caller
+partial fun xTry(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  var v = Bytes()
+  val t = xVal(c, e, d - 1u64, c.a0(n), NONE, v)
+  val ret = e.regs[X_RET].truncU32()
+  if (e.tk(t) != K_OPT && e.tk(t) != K_RESULT) {
+    if (t != TY_ERR) { c.errorNode(n, b"`?` needs an optional value or a Result") }
+    out.append(v)
+    return TY_ERR
+  }
+  val k = e.newTmp()
+  ensureType(c, e, d - 1u64, t)
+  ensureType(c, e, d - 1u64, ret)
+  out.append(b"({ ")
+  e.cType(out, t)
+  out.push(32u8)
+  cTmp(out, k)
+  out.append(b" = ")
+  out.append(v)
+  out.append(b"; if (!")
+  optSomeTest(e, t, k, out)
+  out.append(b") { ")
+  if (e.tk(t) == K_OPT) {
+    if (e.tk(ret) != K_OPT) { c.errorNode(n, b"`?` on an optional value needs a function returning an optional") }
+    out.append(b"return ((")
+    e.cType(out, ret)
+    out.append(b"){ .some = false }); } ")
+  } else {
+    if (e.tk(ret) != K_RESULT) { c.errorNode(n, b"`?` on a Result needs a function returning a Result") }
+    out.append(b"return ((")
+    e.cType(out, ret)
+    out.append(b"){ .ok = false")
+    if (!e.isVoid(e.tb(ret))) {
+      out.append(b", .e = ")
+      cTmp(out, k)
+      out.append(b".e")
+    }
+    out.append(b" }); } ")
+  }
+  val inner = e.ta(t)
+  if (!e.isVoid(inner)) {
+    cTmp(out, k)
+    out.append(b".v; })")
+  } else {
+    out.append(b"})")
+  }
+  e.setPlace(false)
+  inner
+}
+
+// `e!!`
+partial fun xUnwrap(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  var v = Bytes()
+  val t = xVal(c, e, d - 1u64, c.a0(n), NONE, v)
+  if (e.tk(t) != K_OPT && e.tk(t) != K_RESULT) {
+    if (t != TY_ERR) { c.errorNode(n, b"`!!` needs an optional value or a Result") }
+    out.append(v)
+    return TY_ERR
+  }
+  val k = e.newTmp()
+  ensureType(c, e, d - 1u64, t)
+  out.append(b"({ ")
+  e.cType(out, t)
+  out.push(32u8)
+  cTmp(out, k)
+  out.append(b" = ")
+  out.append(v)
+  out.append(b"; if (!")
+  optSomeTest(e, t, k, out)
+  out.append(b") clv_trap(CLV_T_UNWRAP); ")
+  val inner = e.ta(t)
+  if (!e.isVoid(inner)) {
+    cTmp(out, k)
+    out.append(b".v; })")
+  } else {
+    out.append(b"})")
+  }
+  e.setPlace(false)
+  inner
+}
+
+// `x?.f` / `x?.m(args)`
+partial fun xSafe(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  var v = Bytes()
+  val t = xVal(c, e, d - 1u64, c.a0(n), NONE, v)
+  if (e.tk(t) != K_OPT) {
+    if (t != TY_ERR) { c.errorNode(n, b"`?.` needs an optional value") }
+    return TY_ERR
+  }
+  val k = e.newTmp()
+  ensureType(c, e, d - 1u64, t)
+  // the member applied to a hidden local holding the value
+  e.pushScope()
+  val hs = c.internLit(b"clv safe")
+  val cid = e.declLocal(hs, e.ta(t), LM_VAL)
+  val recv = c.node(E_IDENT, c.tokOf(n), hs, NONE, NONE)
+  var mem = NONE
+  if (c.a2(n) == NONE) { mem = c.node(E_FIELD, c.tokOf(n), recv, c.a1(n), NONE) }
+  else { mem = c.node(E_METHOD, c.tokOf(n), recv, c.a1(n), c.a2(n)) }
+  var mv = Bytes()
+  val mt = xVal(c, e, d - 1u64, mem, NONE, mv)
+  e.popScope()
+  // the result is optional (not doubly so)
+  var rt = mt
+  if (e.tk(mt) != K_OPT) { rt = e.mkOpt(c, mt) }
+  ensureType(c, e, d - 1u64, rt)
+  val r = e.newTmp()
+  out.append(b"({ ")
+  e.cType(out, t)
+  out.push(32u8)
+  cTmp(out, k)
+  out.append(b" = ")
+  out.append(v)
+  out.append(b"; ")
+  e.cType(out, rt)
+  out.push(32u8)
+  cTmp(out, r)
+  out.append(b"; if (")
+  cTmp(out, k)
+  out.append(b".some) { ")
+  val inner = e.ta(t)
+  declC(c, e, d - 1u64, out, inner, cid, hs)
+  out.append(b" = ")
+  cTmp(out, k)
+  out.append(b".v; ")
+  if (rt == mt) {
+    cTmp(out, r)
+    out.append(b" = ")
+    out.append(mv)
+    out.append(b"; ")
+  } else {
+    cTmp(out, r)
+    out.append(b".some = true; ")
+    if (!e.isVoid(mt)) {
+      cTmp(out, r)
+      out.append(b".v = ")
+      out.append(mv)
+      out.append(b"; ")
+    } else {
+      out.append(mv)
+      out.append(b"; ")
+    }
+  }
+  out.append(b"} else { ")
+  cTmp(out, r)
+  out.append(b".some = false; } ")
+  cTmp(out, r)
+  out.append(b"; })")
+  e.setPlace(false)
+  rt
+}
+
+// ---- aggregates -------------------------------------------------------------------------------
+
+// emit the owned values of `items` (wanting `want` each) in order: temporaries in `pre`, their
+// names (or the values themselves) in `vals`, joined by ", "
+partial fun xValuesInOrder(c: &mut Ctx, e: &mut Em, d: U64, items: &Buf<U32>, wants: &Buf<U32>, pre: &mut Buf<U8>, vals: &mut Buf<U8>, types: &mut Buf<U32>) decreases (d) {
+  var nontrivial = 0u64
+  for (i in 0u64 until items.len) {
+    if (!c.isTrivial(items[i])) { nontrivial = nontrivial + 1u64 }
+  }
+  val hoist = nontrivial >= 2u64
+  for (i in 0u64 until items.len) {
+    var v = Bytes()
+    val t = xVal(c, e, d - 1u64, items[i], wants[i], v)
+    types.push(t)
+    if (i > 0u64) { vals.append(b", ") }
+    if (hoist && !c.isTrivial(items[i]) && !e.isVoid(t)) {
+      val k = e.newTmp()
+      ensureType(c, e, d - 1u64, t)
+      e.cType(pre, t)
+      pre.push(32u8)
+      cTmp(pre, k)
+      pre.append(b" = ")
+      pre.append(v)
+      pre.append(b"; ")
+      cTmp(vals, k)
+    } else if (e.isVoid(t)) {
+      pre.append(v)
+      pre.append(b"; ")
+      vals.append(b"0")
+    } else {
+      vals.append(v)
+    }
+  }
+}
+
+partial fun xArray(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  val l = c.a0(n)
+  val cnt = c.listLen(l)
+  var ew = NONE
+  if (want != NONE && e.tk(want) == K_ARRAY) { ew = e.ta(want) }
+  var items = Buf<U32>()
+  var wants = Buf<U32>()
+  for (i in 0u64 until cnt) {
+    items.push(c.listAt(l, i))
+    wants.push(ew)
+  }
+  if (ew == NONE && cnt > 0u64) {
+    // the element type from the first element that is not an untyped literal
+    var first = 0u64
+    while (first < cnt && c.isUntypedLit(items[first])) { first = first + 1u64 }
+    if (first < cnt) {
+      val oldQ = c.regs[R_QUIET]
+      c.regs[R_QUIET] = 1u64
+      var scratch = Bytes()
+      ew = xVal(c, e, d - 1u64, items[first], NONE, scratch)
+      c.regs[R_QUIET] = oldQ
+      for (i in 0u64 until cnt) { wants[i] = ew }
+    }
+  }
+  var pre = Bytes()
+  var vals = Bytes()
+  var types = Buf<U32>()
+  xValuesInOrder(c, e, d - 1u64, items, wants, pre, vals, types)
+  var el = ew
+  if (el == NONE && types.len > 0u64) { el = types[0u64] }
+  if (el == NONE) {
+    c.errorNode(n, b"cannot infer the type of an empty array literal")
+    return TY_ERR
+  }
+  val at = e.mkArray(c, el, cnt.truncU32())
+  ensureType(c, e, d - 1u64, at)
+  var x = Bytes()
+  x.append(b"((")
+  e.cType(x, at)
+  x.append(b"){ .a = { ")
+  x.append(vals)
+  x.append(b" } })")
+  wrapPre(out, pre, x)
+  e.setPlace(false)
+  at
+}
+
+partial fun xRepeat(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  var ew = NONE
+  if (want != NONE && e.tk(want) == K_ARRAY) { ew = e.ta(want) }
+  var v = Bytes()
+  val el = xVal(c, e, d - 1u64, c.a0(n), ew, v)
+  val cnt = constInt(c, e, d - 1u64, c.a1(n))
+  val at = e.mkArray(c, el, cnt.truncU32())
+  ensureType(c, e, d - 1u64, at)
+  val k = e.newTmp()
+  val x = e.newTmp()
+  out.append(b"({ ")
+  e.cType(out, at)
+  out.push(32u8)
+  cTmp(out, k)
+  out.append(b"; ")
+  e.cType(out, el)
+  out.push(32u8)
+  cTmp(out, x)
+  out.append(b" = ")
+  out.append(v)
+  out.append(b"; for (uint64_t i = 0; i < ")
+  appendU64(out, cnt)
+  out.append(b"; i++) ")
+  cTmp(out, k)
+  out.append(b".a[i] = ")
+  if (isHeap(c, e, d - 1u64, el)) {
+    ensureHeapHelpers(c, e, d - 1u64, el)
+    out.append(b"i == 0 ? ")
+    cTmp(out, x)
+    out.append(b" : ")
+    helperName(out, b"dup", el)
+    out.append(b"(")
+    cTmp(out, x)
+    out.append(b")")
+  } else {
+    cTmp(out, x)
+  }
+  out.append(b"; ")
+  cTmp(out, k)
+  out.append(b"; })")
+  e.setPlace(false)
+  at
+}
+
+partial fun xTuple(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  val l = c.a0(n)
+  var items = Buf<U32>()
+  var wants = Buf<U32>()
+  for (i in 0u64 until c.listLen(l)) {
+    items.push(c.listAt(l, i))
+    if (want != NONE && e.tk(want) == K_TUPLE && i < e.tlLength(e.ta(want))) { wants.push(e.tlAt(e.ta(want), i)) }
+    else { wants.push(NONE) }
+  }
+  var pre = Bytes()
+  var vals = Bytes()
+  var types = Buf<U32>()
+  xValuesInOrder(c, e, d - 1u64, items, wants, pre, vals, types)
+  val tl = e.tlIntern(c, types)
+  val tt = e.tyIntern(c, K_TUPLE, tl, NONE)
+  ensureType(c, e, d - 1u64, tt)
+  var x = Bytes()
+  x.append(b"((")
+  e.cType(x, tt)
+  x.append(b"){ ")
+  x.append(vals)
+  x.append(b" })")
+  wrapPre(out, pre, x)
+  e.setPlace(false)
+  tt
+}
+
+// `Buf<T>()` / `Buf<T>.withCapacity(n)`
+partial fun xBufCons(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  val el = resolveType(c, e, d - 1u64, c.a0(n))
+  val bt = e.mkBuf(c, el)
+  ensureType(c, e, d - 1u64, bt)
+  val m = c.a1(n)
+  val args = c.a2(n)
+  if (m == NONE || c.listLen(args) == 0u64) {
+    out.append(b"((clv_buf *)0)")
+    e.setPlace(false)
+    return bt
+  }
+  // `withCapacity(n)` and the like: the argument is evaluated, the buffer starts empty
+  var v = Bytes()
+  xVal(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), TY_U64, v)
+  out.append(b"((void)(")
+  out.append(v)
+  out.append(b"), (clv_buf *)0)")
+  e.setPlace(false)
+  bt
+}

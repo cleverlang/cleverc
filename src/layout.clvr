@@ -1,0 +1,418 @@
+package cleverc
+
+// ---- resolving type expressions ------------------------------------------------------------
+
+partial fun Ctx.isUpperSym(&this, s: U32): Bool {
+  val b = this.symByte(s, 0u64)
+  b >= 65u8 && b <= 90u8
+}
+
+// the value of a constant integer expression (an array length): literal or `const` name
+partial fun constInt(c: &mut Ctx, e: &mut Em, d: U64, n: U32): U64 decreases (d) {
+  if (n == NONE) { return 0u64 }
+  val k = c.kindOf(n)
+  if (k == E_INT) { return c.intLo[c.a0(n).toU64()] }
+  if (k == E_IDENT) {
+    val dc = tabGet(e.symConst, c.a0(n))
+    if (dc != NONE) { return constInt(c, e, d - 1u64, c.a2(dc)) }
+  }
+  if (k == E_BIN) {
+    val a = constInt(c, e, d - 1u64, c.a1(n))
+    val b = constInt(c, e, d - 1u64, c.a2(n))
+    val op = c.a0(n).truncU8()
+    if (op == TK_PLUS || op == TK_PLUSW) { return a +% b }
+    if (op == TK_MINUS || op == TK_MINUSW) { return a -% b }
+    if (op == TK_STAR || op == TK_STARW) { return a *% b }
+    if (op == TK_SLASH && b != 0u64) { return a / b }
+    if (op == TK_SHL && b < 64u64) { return a << b }
+  }
+  if (k == E_METHOD) { return constInt(c, e, d - 1u64, c.a0(n)) }
+  c.errorNode(n, b"expected a constant integer")
+  0u64
+}
+
+partial fun resolveType(c: &mut Ctx, e: &mut Em, d: U64, n: U32): U32 decreases (d) {
+  if (n == NONE) { return TY_UNIT }
+  val k = c.kindOf(n)
+  if (k == T_NAMED) {
+    val s = c.a0(n)
+    val tp = e.tpLookup(s)
+    if (tp != NONE) { return tp }
+    if (s == S_Bool) { return TY_BOOL }
+    if (s == S_U8) { return TY_U8 }
+    if (s == S_U16) { return TY_U16 }
+    if (s == S_U32) { return TY_U32 }
+    if (s == S_U64) { return TY_U64 }
+    if (s == S_U128) { return TY_U128 }
+    if (s == S_I8) { return TY_I8 }
+    if (s == S_I16) { return TY_I16 }
+    if (s == S_I32) { return TY_I32 }
+    if (s == S_I64) { return TY_I64 }
+    if (s == S_I128) { return TY_I128 }
+    if (s == S_Unit) { return TY_UNIT }
+    if (s == S_Bytes) { return TY_BYTES }
+    if (s == S_String) { return TY_STRING }
+    if (s == S_F32) { return TY_F32 }
+    if (s == S_F64) { return TY_F64 }
+    if (s == S_Io) { return TY_IO }
+    if (s == S_Out) { return TY_OUT }
+    if (s == S_In) { return TY_IN }
+    if (s == S_Fs) { return TY_FS }
+    if (s == S_Clock) { return TY_CLOCK }
+    if (s == S_Rng) { return TY_RNG }
+    if (s == S_Net) { return TY_NET }
+    if (s == S_Args) { return TY_ARGS }
+    if (s == S_This) {
+      val st = e.regs[X_SELFTY]
+      if (st != NONE.toU64()) { return st.truncU32() }
+    }
+    val al = tabGet(e.symAlias, s)
+    if (al != NONE) { return resolveType(c, e, d - 1u64, c.a1(al)) }
+    val dd = tabGet(e.symData, s)
+    if (dd != NONE) {
+      if (c.a5(dd) != NONE && c.listLen(c.a5(dd)) > 0u64) {
+        c.errorNode(n, b"generic type used without type arguments")
+        return TY_ERR
+      }
+      return e.tyIntern(c, K_DATA, dd, NONE)
+    }
+    val de = tabGet(e.symEnum, s)
+    if (de != NONE) {
+      if (c.a5(de) != NONE && c.listLen(c.a5(de)) > 0u64) {
+        c.errorNode(n, b"generic type used without type arguments")
+        return TY_ERR
+      }
+      return e.tyIntern(c, K_ENUM, de, NONE)
+    }
+    var m = Bytes()
+    m.append(b"unknown type `")
+    c.appendSym(m, s)
+    m.append(b"`")
+    c.errorNode(n, m)
+    return TY_ERR
+  }
+  if (k == T_OPT) {
+    val inner = resolveType(c, e, d - 1u64, c.a0(n))
+    return e.mkOpt(c, inner)
+  }
+  if (k == T_ARRAY) {
+    val el = resolveType(c, e, d - 1u64, c.a0(n))
+    val len = constInt(c, e, d - 1u64, c.a1(n))
+    return e.mkArray(c, el, len.truncU32())
+  }
+  if (k == T_TUPLE) {
+    var ts = Buf<U32>()
+    val l = c.a0(n)
+    for (i in 0u64 until c.listLen(l)) { ts.push(resolveType(c, e, d - 1u64, c.listAt(l, i))) }
+    val tl = e.tlIntern(c, ts)
+    return e.tyIntern(c, K_TUPLE, tl, NONE)
+  }
+  if (k == T_APP) {
+    val s = c.a0(n)
+    val args = c.a1(n)
+    var ts = Buf<U32>()
+    for (i in 0u64 until c.listLen(args)) {
+      val an = c.listAt(args, i)
+      if (c.kindOf(an) == T_INTARG) { ts.push(c.intLo[c.a0(an).toU64()].truncU32()) }
+      else { ts.push(resolveType(c, e, d - 1u64, an)) }
+    }
+    if ((s == S_Buf || s == S_Slice) && ts.len == 1u64) { return e.mkBuf(c, ts[0u64]) }
+    if (s == S_Option && ts.len == 1u64) { return e.mkOpt(c, ts[0u64]) }
+    if (s == S_Result && ts.len == 2u64) { return e.mkResult(c, ts[0u64], ts[1u64]) }
+    val tl = e.tlIntern(c, ts)
+    val dd = tabGet(e.symData, s)
+    if (dd != NONE) { return e.tyIntern(c, K_DATA, dd, tl) }
+    val de = tabGet(e.symEnum, s)
+    if (de != NONE) { return e.tyIntern(c, K_ENUM, de, tl) }
+    var m = Bytes()
+    m.append(b"unknown generic type `")
+    c.appendSym(m, s)
+    m.append(b"`")
+    c.errorNode(n, m)
+    return TY_ERR
+  }
+  if (k == T_FN) {
+    c.errorNode(n, b"function types are not supported by cleverc")
+    return TY_ERR
+  }
+  c.errorNode(n, b"unsupported type")
+  TY_ERR
+}
+
+// ---- fields and variants -----------------------------------------------------------------
+
+// the field list (F_FIELD nodes) of record type `t`, or of variant `v` of enum type `t`
+partial fun Em.fieldsOf(&this, c: &Ctx, t: U32, v: U64): U32 {
+  if (this.tk(t) == K_DATA) { return c.a1(this.ta(t)) }
+  if (this.tk(t) == K_ENUM) {
+    val vs = c.a1(this.ta(t))
+    if (v < c.listLen(vs)) { return c.a1(c.listAt(vs, v)) }
+  }
+  NONE
+}
+
+// the type of field `i` of record `t` (or of variant `v` of enum `t`)
+partial fun fieldTy(c: &mut Ctx, e: &mut Em, d: U64, t: U32, v: U64, i: U64): U32 {
+  val fl = e.fieldsOf(c, t, v)
+  val f = c.listAt(fl, i)
+  val decl = e.ta(t)
+  val mark = e.tpPush(c, c.a5(decl), e.tb(t))
+  val saved = e.regs[X_SELFTY]
+  e.regs[X_SELFTY] = t.toU64()
+  val r = resolveType(c, e, d - 1u64, c.a1(f))
+  e.regs[X_SELFTY] = saved
+  e.tpPop(mark)
+  r
+}
+
+// the index of field `s` in field list `fl`, or NONE
+partial fun Ctx.fieldIndex(&this, fl: U32, s: U32): U64 {
+  for (i in 0u64 until this.listLen(fl)) {
+    if (this.a0(this.listAt(fl, i)) == s) { return i }
+  }
+  NONE.toU64()
+}
+
+// the index of variant `s` of enum decl `ed`, or NONE
+partial fun Ctx.variantIndex(&this, ed: U32, s: U32): U64 {
+  val vs = this.a1(ed)
+  for (i in 0u64 until this.listLen(vs)) {
+    if (this.a0(this.listAt(vs, i)) == s) { return i }
+  }
+  NONE.toU64()
+}
+
+partial fun Ctx.variantCount(&this, ed: U32): U64 = this.listLen(this.a1(ed))
+
+// ---- heap-ness -------------------------------------------------------------------------------
+
+// does a value of `t` own heap memory (so it is dup'ed / dropped)?
+partial fun isHeap(c: &mut Ctx, e: &mut Em, d: U64, t: U32): Bool decreases (d) {
+  if (t.toU64() >= e.tyHeap.len) { return false }
+  val h = e.tyHeap[t.toU64()]
+  if (h == 1u8 || h == 3u8) { return false }
+  if (h == 2u8) { return true }
+  e.tyHeap[t.toU64()] = 3u8
+  var r = false
+  val k = e.tk(t)
+  if (k == K_BUF) { r = true }
+  else if (k == K_OPT || k == K_ARRAY) { r = isHeap(c, e, d - 1u64, e.ta(t)) }
+  else if (k == K_RESULT) { r = isHeap(c, e, d - 1u64, e.ta(t)) || isHeap(c, e, d - 1u64, e.tb(t)) }
+  else if (k == K_TUPLE) {
+    val tl = e.ta(t)
+    for (i in 0u64 until e.tlLength(tl)) {
+      if (isHeap(c, e, d - 1u64, e.tlAt(tl, i))) { r = true }
+    }
+  } else if (k == K_DATA) {
+    val fl = e.fieldsOf(c, t, 0u64)
+    for (i in 0u64 until c.listLen(fl)) {
+      val ft = fieldTy(c, e, d - 1u64, t, 0u64, i)
+      if (isHeap(c, e, d - 1u64, ft)) { r = true }
+    }
+  } else if (k == K_ENUM) {
+    if (isBoxedEnum(c, e, d - 1u64, t)) { r = true }
+    else {
+      val ed = e.ta(t)
+      for (v in 0u64 until c.variantCount(ed)) {
+        val fl = e.fieldsOf(c, t, v)
+        for (i in 0u64 until c.listLen(fl)) {
+          val ft = fieldTy(c, e, d - 1u64, t, v, i)
+          if (isHeap(c, e, d - 1u64, ft)) { r = true }
+        }
+      }
+    }
+  }
+  e.tyHeap[t.toU64()] = if (r) 2u8 else 1u8
+  r
+}
+
+// does a value of `t` contain a value of `target` inline (not behind a buffer)?
+partial fun containsByValue(c: &mut Ctx, e: &mut Em, d: U64, t: U32, target: U32, depth: U64): Bool decreases (d) {
+  if (depth > 12u64) { return false }
+  if (t == target) { return true }
+  val k = e.tk(t)
+  if (k == K_OPT || k == K_ARRAY) { return containsByValue(c, e, d - 1u64, e.ta(t), target, depth + 1u64) }
+  if (k == K_RESULT) {
+    return containsByValue(c, e, d - 1u64, e.ta(t), target, depth + 1u64) ||
+      containsByValue(c, e, d - 1u64, e.tb(t), target, depth + 1u64)
+  }
+  if (k == K_TUPLE) {
+    val tl = e.ta(t)
+    for (i in 0u64 until e.tlLength(tl)) {
+      if (containsByValue(c, e, d - 1u64, e.tlAt(tl, i), target, depth + 1u64)) { return true }
+    }
+    return false
+  }
+  if (k == K_DATA || k == K_ENUM) {
+    if (k == K_ENUM && e.tyBox[t.toU64()] == 1u8) { return false }
+    val ed = e.ta(t)
+    val nv = if (k == K_ENUM) c.variantCount(ed) else 1u64
+    for (v in 0u64 until nv) {
+      val fl = e.fieldsOf(c, t, v)
+      for (i in 0u64 until c.listLen(fl)) {
+        val ft = fieldTy(c, e, d - 1u64, t, v, i)
+        if (containsByValue(c, e, d - 1u64, ft, target, depth + 1u64)) { return true }
+      }
+    }
+  }
+  false
+}
+
+// is enum `t` recursive (so it is boxed: a pointer to a refcounted block)? tyBox: 0 unknown,
+// 1 boxed, 2 not boxed, 3 deciding
+partial fun isBoxedEnum(c: &mut Ctx, e: &mut Em, d: U64, t: U32): Bool {
+  if (e.tk(t) != K_ENUM) { return false }
+  val b = e.tyBox[t.toU64()]
+  if (b == 1u8) { return true }
+  if (b == 2u8 || b == 3u8) { return false }
+  e.tyBox[t.toU64()] = 3u8
+  var r = false
+  val ed = e.ta(t)
+  for (v in 0u64 until c.variantCount(ed)) {
+    val fl = e.fieldsOf(c, t, v)
+    for (i in 0u64 until c.listLen(fl)) {
+      val ft = fieldTy(c, e, d - 1u64, t, v, i)
+      if (containsByValue(c, e, d - 1u64, ft, t, 0u64)) { r = true }
+    }
+  }
+  e.tyBox[t.toU64()] = if (r) 1u8 else 2u8
+  r
+}
+
+// ---- C declarations of types -----------------------------------------------------------------
+
+partial fun cFieldName(c: &Ctx, out: &mut Buf<U8>, s: U32) {
+  out.append(b"f_")
+  c.appendSym(out, s)
+}
+
+// emit the C typedef of `t` (and of what it contains) once
+partial fun ensureType(c: &mut Ctx, e: &mut Em, d: U64, t: U32) decreases (d) {
+  if (t.toU64() >= e.tyDone.len || e.tyDone[t.toU64()] != 0u8) { return }
+  e.tyDone[t.toU64()] = 1u8
+  val k = e.tk(t)
+  var td = Bytes()
+  if (k == K_BUF) {
+    ensureType(c, e, d - 1u64, e.ta(t))
+  } else if (k == K_ARRAY) {
+    val el = e.ta(t)
+    ensureType(c, e, d - 1u64, el)
+    td.append(b"typedef struct { ")
+    if (e.isVoid(el)) { td.append(b"uint8_t") } else { e.cType(td, el) }
+    td.append(b" a[")
+    val n = e.tb(t).toU64()
+    appendU64(td, if (n == 0u64) 1u64 else n)
+    td.append(b"]; } ")
+    e.cType(td, t)
+    td.append(b";\n")
+  } else if (k == K_OPT) {
+    val inner = e.ta(t)
+    ensureType(c, e, d - 1u64, inner)
+    td.append(b"typedef struct { bool some; ")
+    if (!e.isVoid(inner)) {
+      e.cType(td, inner)
+      td.append(b" v; ")
+    }
+    td.append(b"} ")
+    e.cType(td, t)
+    td.append(b";\n")
+  } else if (k == K_RESULT) {
+    ensureType(c, e, d - 1u64, e.ta(t))
+    ensureType(c, e, d - 1u64, e.tb(t))
+    td.append(b"typedef struct { bool ok; ")
+    if (!e.isVoid(e.ta(t))) {
+      e.cType(td, e.ta(t))
+      td.append(b" v; ")
+    }
+    if (!e.isVoid(e.tb(t))) {
+      e.cType(td, e.tb(t))
+      td.append(b" e; ")
+    }
+    td.append(b"} ")
+    e.cType(td, t)
+    td.append(b";\n")
+  } else if (k == K_TUPLE) {
+    val tl = e.ta(t)
+    for (i in 0u64 until e.tlLength(tl)) { ensureType(c, e, d - 1u64, e.tlAt(tl, i)) }
+    td.append(b"typedef struct { ")
+    for (i in 0u64 until e.tlLength(tl)) {
+      if (!e.isVoid(e.tlAt(tl, i))) {
+        e.cType(td, e.tlAt(tl, i))
+        td.append(b" f")
+        appendU64(td, i)
+        td.append(b"; ")
+      }
+    }
+    td.append(b"uint8_t clv_pad; } ")
+    e.cType(td, t)
+    td.append(b";\n")
+  } else if (k == K_DATA) {
+    val fl = e.fieldsOf(c, t, 0u64)
+    for (i in 0u64 until c.listLen(fl)) {
+      val ft = fieldTy(c, e, d - 1u64, t, 0u64, i)
+      ensureType(c, e, d - 1u64, ft)
+    }
+    td.append(b"typedef struct { ")
+    for (i in 0u64 until c.listLen(fl)) {
+      val ft = fieldTy(c, e, d - 1u64, t, 0u64, i)
+      if (!e.isVoid(ft)) {
+        e.cType(td, ft)
+        td.push(32u8)
+        cFieldName(c, td, c.a0(c.listAt(fl, i)))
+        td.append(b"; ")
+      }
+    }
+    td.append(b"uint8_t clv_pad; } ")
+    e.cType(td, t)
+    td.append(b";\n")
+  } else if (k == K_ENUM) {
+    val boxed = isBoxedEnum(c, e, d - 1u64, t)
+    if (boxed) {
+      // forward declaration first: the payload may refer to the type itself
+      var fwd = Bytes()
+      fwd.append(b"struct clv_t")
+      appendU64(fwd, t.toU64())
+      fwd.append(b";\n")
+      e.cTypes.append(fwd)
+    }
+    val ed = e.ta(t)
+    for (v in 0u64 until c.variantCount(ed)) {
+      val fl = e.fieldsOf(c, t, v)
+      for (i in 0u64 until c.listLen(fl)) {
+        val ft = fieldTy(c, e, d - 1u64, t, v, i)
+        ensureType(c, e, d - 1u64, ft)
+      }
+    }
+    if (boxed) {
+      td.append(b"struct clv_t")
+      appendU64(td, t.toU64())
+      td.append(b" { int64_t rc; ")
+    } else {
+      td.append(b"typedef struct { ")
+    }
+    td.append(b"uint32_t tag; union { ")
+    for (v in 0u64 until c.variantCount(ed)) {
+      val fl = e.fieldsOf(c, t, v)
+      td.append(b"struct { ")
+      for (i in 0u64 until c.listLen(fl)) {
+        val ft = fieldTy(c, e, d - 1u64, t, v, i)
+        if (!e.isVoid(ft)) {
+          e.cType(td, ft)
+          td.push(32u8)
+          cFieldName(c, td, c.a0(c.listAt(fl, i)))
+          td.append(b"; ")
+        }
+      }
+      td.append(b"uint8_t clv_pad; } v")
+      appendU64(td, v)
+      td.append(b"; ")
+    }
+    td.append(b"} u; }")
+    if (!boxed) {
+      td.push(32u8)
+      e.cType(td, t)
+    }
+    td.append(b";\n")
+  }
+  e.cTypes.append(td)
+}

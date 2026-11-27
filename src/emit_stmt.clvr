@@ -1,0 +1,665 @@
+package cleverc
+
+// ---- sinks: where the value of a block / branch goes --------------------------------------
+
+// emit `n` as statements whose value goes to `sink` (SINK_NONE: discarded, SINK_RET: returned,
+// otherwise the temporary `_t<sink>`): its type
+partial fun xInto(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, sink: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  val k = c.kindOf(n)
+  if (k == E_BLOCK) { return xBlockInto(c, e, d - 1u64, c.a0(n), want, sink, out) }
+  if (k == E_IF) { return xIfInto(c, e, d - 1u64, n, want, sink, out) }
+  if (k == E_WHEN) { return xWhenInto(c, e, d - 1u64, n, want, sink, out) }
+  if (k == E_WHENS) { return xWhenSInto(c, e, d - 1u64, n, want, sink, out) }
+  sinkValue(c, e, d - 1u64, n, want, sink, out)
+}
+
+partial fun sinkValue(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, sink: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  if (sink == SINK_NONE) {
+    var v = Bytes()
+    val t = xE(c, e, d - 1u64, n, want, v)
+    val place = e.isPlace()
+    if (!place && isHeap(c, e, d - 1u64, t)) {
+      ensureHeapHelpers(c, e, d - 1u64, t)
+      helperName(out, b"drop", t)
+      out.append(b"(")
+      out.append(v)
+      out.append(b");\n")
+    } else if (place) {
+      out.append(b"(void)(")
+      out.append(v)
+      out.append(b");\n")
+    } else {
+      out.append(v)
+      out.append(b";\n")
+    }
+    return t
+  }
+  if (sink == SINK_RET) {
+    val rt = e.regs[X_RET].truncU32()
+    var v = Bytes()
+    val t = xVal(c, e, d - 1u64, n, if (e.isVoid(rt)) NONE else rt, v)
+    if (e.isVoid(rt) || t == TY_NEVER) {
+      out.append(v)
+      if (t != TY_NEVER) { out.append(b"; return;\n") } else { out.append(b";\n") }
+    } else {
+      out.append(b"return ")
+      out.append(v)
+      out.append(b";\n")
+    }
+    return t
+  }
+  var v = Bytes()
+  val t = xVal(c, e, d - 1u64, n, want, v)
+  if (e.isVoid(t) || t == TY_NULLT && want == NONE || t == TY_ERR) {
+    out.append(v)
+    out.append(b";\n")
+    return t
+  }
+  cTmp(out, sink.toU64())
+  out.append(b" = ")
+  out.append(v)
+  out.append(b";\n")
+  t
+}
+
+// a block's statements; the last one's value (if an expression) goes to `sink`
+partial fun xBlockInto(c: &mut Ctx, e: &mut Em, d: U64, l: U32, want: U32, sink: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  e.pushScope()
+  out.append(b"{\n")
+  val n = c.listLen(l)
+  var t = TY_UNIT
+  var diverged = false
+  for (i in 0u64 until n) {
+    val s = c.listAt(l, i)
+    if (i + 1u64 == n && c.kindOf(s) == S_EXPR) {
+      t = xInto(c, e, d - 1u64, c.a0(s), want, sink, out)
+    } else {
+      val st = xStmt(c, e, d - 1u64, s, out)
+      if (st == TY_NEVER) { diverged = true }
+      if (i + 1u64 == n) {
+        if (diverged) { t = TY_NEVER } else { t = TY_UNIT }
+        if (sink == SINK_RET && !diverged && !e.isVoid(e.regs[X_RET].truncU32())) {
+          c.errorNode(s, b"the function's body must end with its result")
+        }
+      }
+    }
+  }
+  if (diverged) { t = TY_NEVER }
+  if (n == 0u64 && sink == SINK_RET && !e.isVoid(e.regs[X_RET].truncU32())) {
+    c.errorAt(c.src.len, b"empty body of a function with a result")
+  }
+  out.append(b"}\n")
+  e.popScope()
+  t
+}
+
+partial fun xCond(c: &mut Ctx, e: &mut Em, d: U64, cond: U32, out: &mut Buf<U8>) decreases (d) {
+  val t = xE(c, e, d - 1u64, cond, TY_BOOL, out)
+  if (t != TY_BOOL && t != TY_ERR) { mismatch(c, e, cond, TY_BOOL, t) }
+  e.setPlace(false)
+}
+
+partial fun xIfInto(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, sink: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  val cond = c.a0(n)
+  val thenB = c.a1(n)
+  val elseB = c.a2(n)
+  out.append(b"if (")
+  xCond(c, e, d - 1u64, cond, out)
+  out.append(b") {\n")
+  e.pushScope()
+  condCasts(c, e, d - 1u64, cond, true)
+  val tt = xInto(c, e, d - 1u64, thenB, want, if (elseB == NONE) SINK_NONE else sink, out)
+  e.popScope()
+  out.append(b"}")
+  var te = TY_UNIT
+  if (elseB != NONE) {
+    out.append(b" else {\n")
+    e.pushScope()
+    condCasts(c, e, d - 1u64, cond, false)
+    var w2 = want
+    if (w2 == NONE && tt != TY_NEVER && tt != TY_NULLT && tt != TY_ERR) { w2 = tt }
+    te = xInto(c, e, d - 1u64, elseB, w2, sink, out)
+    e.popScope()
+    out.append(b"}")
+  }
+  out.append(b"\n")
+  // smart casts after an `if` whose branch diverges
+  if (tt == TY_NEVER && (elseB == NONE || te != TY_NEVER)) { condCasts(c, e, d - 1u64, cond, false) }
+  if (elseB != NONE && te == TY_NEVER && tt != TY_NEVER) { condCasts(c, e, d - 1u64, cond, true) }
+  if (elseB == NONE) {
+    return TY_UNIT
+  }
+  unify(c, e, tt, te)
+}
+
+// `when { c1 -> e1 ... else -> e }`
+partial fun xWhenInto(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, sink: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  val arms = c.a0(n)
+  val elseB = c.a1(n)
+  var t = TY_NEVER
+  var w = want
+  val na = c.listLen(arms)
+  for (i in 0u64 until na) {
+    val a = c.listAt(arms, i)
+    if (i > 0u64) { out.append(b" else ") }
+    val last = i + 1u64 == na && elseB == NONE && sink != SINK_NONE
+    if (last) {
+      out.append(b"{\n")
+    } else {
+      out.append(b"if (")
+      xCond(c, e, d - 1u64, c.a0(a), out)
+      out.append(b") {\n")
+    }
+    e.pushScope()
+    condCasts(c, e, d - 1u64, c.a0(a), true)
+    val bt = xInto(c, e, d - 1u64, c.a1(a), w, sink, out)
+    e.popScope()
+    out.append(b"}")
+    t = unify(c, e, t, bt)
+    if (w == NONE && t != TY_NEVER && t != TY_NULLT && t != TY_ERR) { w = t }
+  }
+  if (elseB != NONE) {
+    if (na > 0u64) { out.append(b" else ") }
+    out.append(b"{\n")
+    e.pushScope()
+    val bt = xInto(c, e, d - 1u64, elseB, w, sink, out)
+    e.popScope()
+    out.append(b"}")
+    t = unify(c, e, t, bt)
+  }
+  out.append(b"\n")
+  if (elseB == NONE && sink == SINK_NONE) { return TY_UNIT }
+  t
+}
+
+// `when (subject) { pats -> body ... else -> e }`
+partial fun xWhenSInto(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, sink: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  val subj = c.a0(n)
+  val arms = c.a1(n)
+  val elseB = c.a2(n)
+  out.append(b"{\n")
+  var pre = Bytes()
+  var sv = Bytes()
+  val st = xOperand(c, e, d - 1u64, subj, NONE, sv, pre, !c.isTrivial(subj))
+  out.append(pre)
+  val subjSym = if (c.kindOf(subj) == E_IDENT) c.a0(subj) else NONE
+  var t = TY_NEVER
+  var w = want
+  val na = c.listLen(arms)
+  for (i in 0u64 until na) {
+    val a = c.listAt(arms, i)
+    val pats = c.a0(a)
+    if (i > 0u64) { out.append(b" else ") }
+    val last = i + 1u64 == na && elseB == NONE && sink != SINK_NONE
+    if (last) {
+      out.append(b"{\n")
+    } else {
+      out.append(b"if (")
+      for (j in 0u64 until c.listLen(pats)) {
+        if (j > 0u64) { out.append(b" || ") }
+        patCond(c, e, d - 1u64, c.listAt(pats, j), st, sv, out)
+      }
+      out.append(b") {\n")
+    }
+    e.pushScope()
+    if (subjSym != NONE && c.listLen(pats) == 1u64) {
+      val p = c.listAt(pats, 0u64)
+      if (c.kindOf(p) == PAT_IS) { castIs(c, e, d - 1u64, subjSym, c.a0(p), c.a1(p)) }
+      if (c.kindOf(p) == PAT_NAME && c.a0(p) != S_null && e.tk(st) == K_OPT) { castSome(c, e, subjSym) }
+    }
+    val bt = xInto(c, e, d - 1u64, c.a1(a), w, sink, out)
+    e.popScope()
+    out.append(b"}")
+    t = unify(c, e, t, bt)
+    if (w == NONE && t != TY_NEVER && t != TY_NULLT && t != TY_ERR) { w = t }
+  }
+  if (elseB != NONE) {
+    if (na > 0u64) { out.append(b" else ") }
+    out.append(b"{\n")
+    e.pushScope()
+    // `else` of a `when` over an optional with a `null` arm: the subject is not null
+    if (subjSym != NONE && e.tk(st) == K_OPT) {
+      var hasNull = false
+      for (i in 0u64 until na) {
+        val pats = c.a0(c.listAt(arms, i))
+        for (j in 0u64 until c.listLen(pats)) {
+          val p = c.listAt(pats, j)
+          if (c.kindOf(p) == PAT_NAME && c.a0(p) == S_null) { hasNull = true }
+        }
+      }
+      if (hasNull) { castSome(c, e, subjSym) }
+    }
+    val bt = xInto(c, e, d - 1u64, elseB, w, sink, out)
+    e.popScope()
+    out.append(b"}")
+    t = unify(c, e, t, bt)
+  }
+  out.append(b"\n}\n")
+  if (elseB == NONE && sink == SINK_NONE) { return TY_UNIT }
+  t
+}
+
+// the C test of one `when` pattern against subject `v` of type `t`
+partial fun patCond(c: &mut Ctx, e: &mut Em, d: U64, p: U32, t: U32, v: &Bytes, out: &mut Buf<U8>) decreases (d) {
+  val k = c.kindOf(p)
+  if (k == PAT_IS) {
+    patTest(c, e, d - 1u64, p, t, v, c.a0(p), c.a1(p), out)
+    return
+  }
+  if (k == PAT_NAME) {
+    val q1 = c.a0(p)
+    val q2 = c.a1(p)
+    if (q1 == S_null || q1 == S_None) {
+      out.append(b"!(")
+      out.append(v)
+      out.append(b").some")
+      return
+    }
+    if (e.tk(t) == K_ENUM) {
+      val vn = if (q2 != NONE) q2 else q1
+      if (c.variantIndex(e.ta(t), vn) != NONE.toU64()) {
+        patTest(c, e, d - 1u64, p, t, v, q1, q2, out)
+        return
+      }
+    }
+    // a constant
+    var cv = Bytes()
+    val cn = c.node(E_IDENT, c.tokOf(p), q1, NONE, NONE)
+    val ct = xE(c, e, d - 1u64, cn, t, cv)
+    e.setPlace(false)
+    eqExpr(c, e, d - 1u64, out, if (ct == TY_ERR) t else ct, v, cv)
+    return
+  }
+  // a literal
+  var lv = Bytes()
+  val lt = xVal(c, e, d - 1u64, c.a0(p), t, lv)
+  eqExpr(c, e, d - 1u64, out, if (lt == TY_ERR) t else lt, v, lv)
+}
+
+// ---- statements --------------------------------------------------------------------------------
+
+// emit statement `s`: TY_NEVER if it diverges, else TY_UNIT
+partial fun xStmt(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  val k = c.kindOf(s)
+  if (k == S_EXPR) {
+    val t = xInto(c, e, d - 1u64, c.a0(s), NONE, SINK_NONE, out)
+    return if (t == TY_NEVER) TY_NEVER else TY_UNIT
+  }
+  if (k == S_VAL || k == S_VAR) { return xLet(c, e, d - 1u64, s, out) }
+  if (k == S_ASSIGN) { return xAssign(c, e, d - 1u64, s, out) }
+  if (k == S_RET) {
+    val v = c.a0(s)
+    val rt = e.regs[X_RET].truncU32()
+    if (v == NONE) {
+      if (!e.isVoid(rt)) { c.errorNode(s, b"`return` needs a value") }
+      out.append(b"return;\n")
+      return TY_NEVER
+    }
+    sinkValue(c, e, d - 1u64, v, rt, SINK_RET, out)
+    return TY_NEVER
+  }
+  if (k == S_BREAK) {
+    if (e.regs[X_LOOP] == 0u64) { c.errorNode(s, b"`break` outside a loop") }
+    out.append(b"break;\n")
+    return TY_NEVER
+  }
+  if (k == S_WHILE) {
+    out.append(b"while (1) {\n")
+    e.pushScope()
+    var cv = Bytes()
+    xCond(c, e, d - 1u64, c.a0(s), cv)
+    out.append(b"if (!(")
+    out.append(cv)
+    out.append(b")) break;\n")
+    condCasts(c, e, d - 1u64, c.a0(s), true)
+    e.regs[X_LOOP] = e.regs[X_LOOP] + 1u64
+    xBlockInto(c, e, d - 1u64, c.a1(s), NONE, SINK_NONE, out)
+    e.regs[X_LOOP] = e.regs[X_LOOP] - 1u64
+    e.popScope()
+    out.append(b"}\n")
+    // `while (true)` without a `break` never ends
+    if (c.kindOf(c.a0(s)) == E_BOOL && c.a0(c.a0(s)) == 1u32 && !hasBreak(c, c.a1(s), 64u64)) {
+      return TY_NEVER
+    }
+    return TY_UNIT
+  }
+  if (k == S_FOR) { return xFor(c, e, d - 1u64, s, out) }
+  if (k == S_FORIN) { return xForIn(c, e, d - 1u64, s, out) }
+  if (k == S_VALTUP) { return xValTuple(c, e, d - 1u64, s, out) }
+  c.errorNode(s, b"this statement is not supported by cleverc")
+  TY_UNIT
+}
+
+// does a loop body contain a `break` of this loop (not of a nested loop)?
+partial fun hasBreak(c: &Ctx, l: U32, depth: U64): Bool decreases (depth) {
+  if (depth == 0u64) { return true }
+  for (i in 0u64 until c.listLen(l)) {
+    val s = c.listAt(l, i)
+    if (nodeHasBreak(c, s, depth - 1u64)) { return true }
+  }
+  false
+}
+
+partial fun nodeHasBreak(c: &Ctx, n: U32, depth: U64): Bool decreases (depth) {
+  if (n == NONE || depth == 0u64) { return false }
+  val k = c.kindOf(n)
+  if (k == S_BREAK) { return true }
+  if (k == S_WHILE || k == S_FOR || k == S_FORIN) { return false }
+  if (k == S_EXPR || k == S_RET) { return nodeHasBreak(c, c.a0(n), depth - 1u64) }
+  if (k == S_VAL || k == S_VAR) { return nodeHasBreak(c, c.a2(n), depth - 1u64) }
+  if (k == E_BLOCK) { return hasBreak(c, c.a0(n), depth - 1u64) }
+  if (k == E_IF) {
+    return nodeHasBreak(c, c.a1(n), depth - 1u64) || nodeHasBreak(c, c.a2(n), depth - 1u64)
+  }
+  if (k == E_WHEN) {
+    val arms = c.a0(n)
+    for (i in 0u64 until c.listLen(arms)) {
+      if (nodeHasBreak(c, c.a1(c.listAt(arms, i)), depth - 1u64)) { return true }
+    }
+    return nodeHasBreak(c, c.a1(n), depth - 1u64)
+  }
+  if (k == E_WHENS) {
+    val arms = c.a1(n)
+    for (i in 0u64 until c.listLen(arms)) {
+      if (nodeHasBreak(c, c.a1(c.listAt(arms, i)), depth - 1u64)) { return true }
+    }
+    return nodeHasBreak(c, c.a2(n), depth - 1u64)
+  }
+  if (k == E_ELVIS) { return nodeHasBreak(c, c.a1(n), depth - 1u64) }
+  false
+}
+
+// declare a C local for a value of type `t` named `s`: the declaration text into `out`
+partial fun declC(c: &mut Ctx, e: &mut Em, d: U64, out: &mut Buf<U8>, t: U32, cid: U32, s: U32) {
+  ensureType(c, e, d - 1u64, t)
+  e.cType(out, t)
+  out.push(32u8)
+  cLocal(c, out, cid, s)
+  if (isHeap(c, e, d - 1u64, t)) {
+    ensureHeapHelpers(c, e, d - 1u64, t)
+    out.append(b" __attribute__((cleanup(")
+    helperName(out, b"cl", t)
+    out.append(b")))")
+  }
+}
+
+partial fun xLet(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  val name = c.a0(s)
+  var want = NONE
+  if (c.a1(s) != NONE) { want = resolveType(c, e, d - 1u64, c.a1(s)) }
+  var v = Bytes()
+  var t = xVal(c, e, d - 1u64, c.a2(s), want, v)
+  if (want != NONE) { t = want }
+  if (t == TY_NULLT) {
+    c.errorNode(s, b"cannot infer the type of `null`; add a type annotation")
+    t = TY_ERR
+  }
+  val mode = if (c.kindOf(s) == S_VAR) LM_VAR else LM_VAL
+  if (t == TY_NEVER) {
+    out.append(v)
+    out.append(b";\n")
+    e.declLocal(name, TY_ERR, mode)
+    return TY_NEVER
+  }
+  if (e.isVoid(t) || t == TY_ERR) {
+    out.append(v)
+    out.append(b";\n")
+    e.declLocal(name, t, mode)
+    return TY_UNIT
+  }
+  val cid = e.declLocal(name, t, mode)
+  declC(c, e, d - 1u64, out, t, cid, name)
+  out.append(b" = ")
+  out.append(v)
+  out.append(b";\n")
+  TY_UNIT
+}
+
+partial fun xAssign(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  val target = c.a0(s)
+  val op = c.a1(s).truncU8()
+  val value = c.a2(s)
+  var pre = Bytes()
+  var place = Bytes()
+  out.append(b"{ ")
+  // the value first, then the place
+  if (op == 0u8) {
+    // find the target's type quietly to give the value its expected type
+    val oldQ = c.regs[R_QUIET]
+    c.regs[R_QUIET] = 1u64
+    var sp = Bytes()
+    var sc = Bytes()
+    val tt0 = xMutPlace(c, e, d - 1u64, target, sc, sp)
+    c.regs[R_QUIET] = oldQ
+    var v = Bytes()
+    val vt = xVal(c, e, d - 1u64, value, if (tt0 == TY_ERR) NONE else tt0, v)
+    if (e.isVoid(vt)) {
+      out.append(v)
+      out.append(b"; }\n")
+      return TY_UNIT
+    }
+    val k = e.newTmp()
+    ensureType(c, e, d - 1u64, vt)
+    e.cType(out, vt)
+    out.push(32u8)
+    cTmp(out, k)
+    out.append(b" = ")
+    out.append(v)
+    out.append(b"; ")
+    val tt = xMutPlace(c, e, d - 1u64, target, place, pre)
+    if (!e.isPlace()) { c.errorNode(target, b"cannot assign to this expression") }
+    out.append(pre)
+    if (isHeap(c, e, d - 1u64, tt)) {
+      ensureHeapHelpers(c, e, d - 1u64, tt)
+      helperName(out, b"drop", tt)
+      out.append(b"(")
+      out.append(place)
+      out.append(b"); ")
+    }
+    out.append(place)
+    out.append(b" = ")
+    cTmp(out, k)
+    out.append(b"; }\n")
+    return TY_UNIT
+  }
+  // compound: target op= value
+  val tt = xMutPlace(c, e, d - 1u64, target, place, pre)
+  out.append(pre)
+  var v = Bytes()
+  val vt = xVal(c, e, d - 1u64, value, if (op == TK_SHL || op == TK_SHR) NONE else tt, v)
+  if (!isIntTy(tt)) { c.errorNode(s, b"compound assignment needs an integer") }
+  val k = e.newTmp()
+  out.append(b"__typeof__(")
+  out.append(place)
+  out.append(b") *")
+  cTmp(out, k)
+  out.append(b" = &(")
+  out.append(place)
+  out.append(b"); ")
+  var a = Bytes()
+  a.append(b"(*")
+  cTmp(a, k)
+  a.append(b")")
+  out.append(a)
+  out.append(b" = ")
+  arithText(out, e, op, tt, a, v, vt)
+  out.append(b"; }\n")
+  TY_UNIT
+}
+
+// `for (i in lo until hi) body`
+partial fun xFor(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  val name = c.a0(s)
+  val lo = c.a1(s)
+  val hi = c.a2(s)
+  var t = NONE
+  if (c.a4(s) != NONE) { t = resolveType(c, e, d - 1u64, c.a4(s)) }
+  var lv = Bytes()
+  var hv = Bytes()
+  if (t == NONE && c.isUntypedLit(lo)) {
+    val th = xVal(c, e, d - 1u64, hi, NONE, hv)
+    t = th
+    xVal(c, e, d - 1u64, lo, t, lv)
+  } else {
+    val tl = xVal(c, e, d - 1u64, lo, t, lv)
+    if (t == NONE) { t = tl }
+    xVal(c, e, d - 1u64, hi, t, hv)
+  }
+  if (!isIntTy(t) && t != TY_ERR) { c.errorNode(s, b"a `for` range needs integers") }
+  e.pushScope()
+  val cid = e.declLocal(name, t, LM_VAL)
+  val hk = e.newTmp()
+  out.append(b"{ ")
+  e.cType(out, t)
+  out.append(b" ")
+  cTmp(out, hk)
+  out.append(b"_lo = ")
+  out.append(lv)
+  out.append(b"; ")
+  e.cType(out, t)
+  out.append(b" ")
+  cTmp(out, hk)
+  out.append(b" = ")
+  out.append(hv)
+  out.append(b";\nfor (")
+  e.cType(out, t)
+  out.append(b" ")
+  cLocal(c, out, cid, name)
+  out.append(b" = ")
+  cTmp(out, hk)
+  out.append(b"_lo; ")
+  cLocal(c, out, cid, name)
+  out.append(b" < ")
+  cTmp(out, hk)
+  out.append(b"; ")
+  cLocal(c, out, cid, name)
+  out.append(b"++) ")
+  e.regs[X_LOOP] = e.regs[X_LOOP] + 1u64
+  xBlockInto(c, e, d - 1u64, c.a3(s), NONE, SINK_NONE, out)
+  e.regs[X_LOOP] = e.regs[X_LOOP] - 1u64
+  out.append(b"}\n")
+  e.popScope()
+  TY_UNIT
+}
+
+// `for (x in buffer)` / `for (x in array)`
+partial fun xForIn(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  val vars = c.a0(s)
+  if (c.listLen(vars) != 1u64) {
+    c.errorNode(s, b"`for ((k, v) in map)` is not supported by cleverc")
+    return TY_UNIT
+  }
+  val name = c.listAt(vars, 0u64)
+  out.append(b"{ ")
+  var pre = Bytes()
+  var src = Bytes()
+  val st = xOperand(c, e, d - 1u64, c.a1(s), NONE, src, pre, true)
+  out.append(pre)
+  var el = TY_ERR
+  var len = Bytes()
+  var at = Bytes()
+  val ik = e.newTmp()
+  if (e.isBufLike(st)) {
+    el = e.bufElem(st)
+    len.append(b"clv_len(")
+    len.append(src)
+    len.append(b")")
+    at.append(b"((")
+    e.cType(at, el)
+    at.append(b" *)CLV_DATA(")
+    at.append(src)
+    at.append(b"))[")
+    cTmp(at, ik)
+    at.append(b"]")
+  } else if (e.tk(st) == K_ARRAY) {
+    el = e.ta(st)
+    appendU64(len, e.tb(st).toU64())
+    at.append(src)
+    at.append(b".a[")
+    cTmp(at, ik)
+    at.append(b"]")
+  } else {
+    c.errorNode(s, b"`for (x in e)` needs a buffer or an array")
+    out.append(b"}\n")
+    return TY_UNIT
+  }
+  out.append(b"for (uint64_t ")
+  cTmp(out, ik)
+  out.append(b" = 0; ")
+  cTmp(out, ik)
+  out.append(b" < ")
+  out.append(len)
+  out.append(b"; ")
+  cTmp(out, ik)
+  out.append(b"++) {\n")
+  e.pushScope()
+  val cid = e.declLocal(name, el, LM_VAL)
+  declC(c, e, d - 1u64, out, el, cid, name)
+  out.append(b" = ")
+  if (isHeap(c, e, d - 1u64, el)) {
+    helperName(out, b"dup", el)
+    out.append(b"(")
+    out.append(at)
+    out.append(b")")
+  } else {
+    out.append(at)
+  }
+  out.append(b";\n")
+  e.regs[X_LOOP] = e.regs[X_LOOP] + 1u64
+  xBlockInto(c, e, d - 1u64, c.a2(s), NONE, SINK_NONE, out)
+  e.regs[X_LOOP] = e.regs[X_LOOP] - 1u64
+  e.popScope()
+  out.append(b"} }\n")
+  TY_UNIT
+}
+
+// `val (a, _, c) = e`
+partial fun xValTuple(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  val pats = c.a0(s)
+  var v = Bytes()
+  val t = xVal(c, e, d - 1u64, c.a1(s), NONE, v)
+  if (e.tk(t) != K_TUPLE) {
+    c.errorNode(s, b"`val (..) =` needs a tuple")
+    return TY_UNIT
+  }
+  val tl = e.ta(t)
+  val k = e.newTmp()
+  ensureType(c, e, d - 1u64, t)
+  e.cType(out, t)
+  out.push(32u8)
+  cTmp(out, k)
+  if (isHeap(c, e, d - 1u64, t)) {
+    ensureHeapHelpers(c, e, d - 1u64, t)
+    out.append(b" __attribute__((cleanup(")
+    helperName(out, b"cl", t)
+    out.append(b")))")
+  }
+  out.append(b" = ")
+  out.append(v)
+  out.append(b";\n")
+  for (i in 0u64 until c.listLen(pats)) {
+    val p = c.listAt(pats, i)
+    if (p != NONE && i < e.tlLength(tl)) {
+      val ft = e.tlAt(tl, i)
+      val cid = e.declLocal(p, ft, LM_VAL)
+      if (!e.isVoid(ft)) {
+        declC(c, e, d - 1u64, out, ft, cid, p)
+        out.append(b" = ")
+        var src = Bytes()
+        cTmp(src, k)
+        src.append(b".f")
+        appendU64(src, i)
+        if (isHeap(c, e, d - 1u64, ft)) {
+          helperName(out, b"dup", ft)
+          out.append(b"(")
+          out.append(src)
+          out.append(b")")
+        } else {
+          out.append(src)
+        }
+        out.append(b";\n")
+      }
+    }
+  }
+  TY_UNIT
+}

@@ -1,0 +1,69 @@
+#!/bin/sh
+# cleverc driver: runs the native cleverc core (pure CleverLang) and hands its C to clang.
+#   cleverc exe FILE... -o PROG        native executable of main(io: Io)  (single TU)
+#   cleverc build FILE... -o PROG      split units, compiled in parallel, .o cache by content
+#   cleverc harness FILE -o PROG       `clever run`-style test driver: PROG fn args...
+#   cleverc c|split|check|parse|lex FILE... [-o OUT]   the core's own commands
+# Environment: CLEVERC_CORE (core binary), CLEVER_RUNTIME (runtime/ dir of cleverlang),
+#   CC (default clang), CFLAGS (default -O2), CLEVERC_CACHE (default ~/.cache/cleverc).
+set -e
+here=$(cd "$(dirname "$0")/.." && pwd)
+CORE=${CLEVERC_CORE:-$here/out/stage1/cleverc-core}
+RT=${CLEVER_RUNTIME:-/Users/betterclever/projects/cleverlang/runtime}
+CC=${CC:-clang}
+CFLAGS=${CFLAGS:--O2}
+cmd=$1; shift
+# the Fs capability is confined to the working directory: run the core from / with paths
+# relative to it
+# (physical paths: the runtime does not follow symbolic links)
+rel() {
+  d=$(dirname "$1"); b=$(basename "$1")
+  if [ -d "$d" ]; then d=$(cd "$d" && pwd -P); fi
+  printf '%s/%s' "$d" "$b" | sed 's|^/||; s|^/||'
+}
+files=""; out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out=$2; shift 2;;
+    *) files="$files $(rel "$1")"; shift;;
+  esac
+done
+case "$cmd" in
+  exe|harness|build)
+    [ -n "$out" ] || { echo "cleverc: missing -o PROG" >&2; exit 2; }
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/cleverc.XXXXXX")
+    tmp=$(cd "$tmp" && pwd -P)
+    trap 'rm -rf "$tmp"' EXIT
+    trel=$(printf '%s' "$tmp" | sed 's|^/||')
+    if [ "$cmd" = build ]; then
+      (cd / && "$CORE" split $files -o "$trel/") || exit $?
+      cache=${CLEVERC_CACHE:-$HOME/.cache/cleverc}
+      mkdir -p "$cache"
+      objs=""
+      for u in $(cat "$tmp/units.txt"); do
+        key=$( (cat "$tmp/$u" "$tmp/clv_shared.h" "$tmp/clv_prelude.h"; echo "$CC $CFLAGS") | shasum -a 256 | cut -c1-32)
+        objs="$objs $cache/$key.o"
+        [ -f "$cache/$key.o" ] || echo "$u $key"
+      done | while read u key; do echo "$CC $CFLAGS -std=gnu11 -w -I$RT -I$tmp -c $tmp/$u -o $cache/$key.o.tmp && mv $cache/$key.o.tmp $cache/$key.o"; done > "$tmp/jobs.sh"
+      if [ -s "$tmp/jobs.sh" ]; then
+        tr '\n' '\0' < "$tmp/jobs.sh" | xargs -0 -n1 -P "$(sysctl -n hw.ncpu 2>/dev/null || nproc)" sh -c
+      fi
+      objs=""
+      for u in $(cat "$tmp/units.txt"); do
+        key=$( (cat "$tmp/$u" "$tmp/clv_shared.h" "$tmp/clv_prelude.h"; echo "$CC $CFLAGS") | shasum -a 256 | cut -c1-32)
+        objs="$objs $cache/$key.o"
+      done
+      $CC $objs -o "$out"
+      [ -n "$CLEVERC_KEEP_C" ] && { mkdir -p "$CLEVERC_KEEP_C"; cp "$tmp"/*.c "$tmp"/*.h "$CLEVERC_KEEP_C"/; }
+    else
+      sub=c; extra=""
+      [ "$cmd" = harness ] && { sub=harness; extra="-DCLV_TRAP_STDOUT"; }
+      (cd / && "$CORE" $sub $files -o "$trel/prog.c") || exit $?
+      $CC $CFLAGS $extra -std=gnu11 -w -I"$RT" -I"$tmp" "$tmp/prog.c" "$tmp/clv_rt.c" -o "$out"
+      [ -n "$CLEVERC_KEEP_C" ] && { mkdir -p "$CLEVERC_KEEP_C"; cp "$tmp"/*.c "$tmp"/*.h "$CLEVERC_KEEP_C"/; }
+    fi
+    exit 0;;
+  *)
+    if [ -n "$out" ]; then o="-o $(rel "$out")"; else o=""; fi
+    cd / && exec "$CORE" "$cmd" $files $o;;
+esac

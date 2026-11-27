@@ -56,6 +56,8 @@ const R_FILE: U64 = 4u64
 const R_IGNNL: U64 = 5u64
 const R_NOTRAIL: U64 = 6u64
 const R_PROG: U64 = 7u64
+const R_QUIET: U64 = 8u64
+const R_QERR: U64 = 9u64
 const R_COUNT: U64 = 16u64
 
 partial fun newCtx(): Ctx {
@@ -192,6 +194,10 @@ partial fun Ctx.symJoin(&mut this, a: U32, sep: U8, b: U32): U32 {
 
 // "file:line:col: msg" for source offset `off`
 partial fun Ctx.errorAt(&mut this, off: U64, msg: &Bytes) {
+  if (this.regs[R_QUIET] != 0u64) {
+    this.regs[R_QERR] = this.regs[R_QERR] + 1u64
+    return
+  }
   var f = 0u64
   while (f + 1u64 < this.fStart.len && this.fStart[f + 1u64].toU64() <= off) { f = f + 1u64 }
   var line = 1u64

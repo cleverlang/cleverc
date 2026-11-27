@@ -1,0 +1,181 @@
+package cleverc
+
+// The checker/emitter state: types, declaration tables, function instances, locals and the
+// generated C (sections assembled at the end).
+data Em(
+  val regs: Buf<U64>,
+  val tyK: Buf<U8>,
+  val tyA: Buf<U32>,
+  val tyB: Buf<U32>,
+  val tyDone: Buf<U8>,
+  val tyHeap: Buf<U8>,
+  val tyHelp: Buf<U8>,
+  val tyBox: Buf<U8>,
+  val symTy: Buf<U32>,
+  val symTl: Buf<U32>,
+  val tlStart: Buf<U32>,
+  val tlLen: Buf<U32>,
+  val tlItems: Buf<U32>,
+  val cTypes: Bytes,
+  val cHelpP: Bytes,
+  val cHelp: Bytes,
+  val cProtos: Bytes,
+  val cFuns: Bytes,
+  val symFun: Buf<U32>,
+  val symData: Buf<U32>,
+  val symEnum: Buf<U32>,
+  val symConst: Buf<U32>,
+  val symAlias: Buf<U32>,
+  val fiNode: Buf<U32>,
+  val fiTargs: Buf<U32>,
+  val fiStart: Buf<U64>,
+  val fiEnd: Buf<U64>,
+  val fiKey: Buf<U32>,
+  val symFi: Buf<U32>,
+  val lSym: Buf<U32>,
+  val lTy: Buf<U32>,
+  val lMode: Buf<U8>,
+  val lCid: Buf<U32>,
+  val lMark: Buf<U64>,
+  val tpSym: Buf<U32>,
+  val tpTy: Buf<U32>,
+  val lits: Bytes,
+  val litIds: Buf<U32>,
+  val consts: Buf<U32>,
+  val castSym: Buf<U32>,
+  val castKind: Buf<U8>,
+  val castVar: Buf<U32>,
+  val castMark: Buf<U64>,
+  val unitFile: Buf<U32>
+)
+
+// emitter registers
+const X_TMP: U64 = 0u64       // temporary counter (per function)
+const X_PLACE: U64 = 1u64     // the last emitted expression is a place (borrowed, not owned)
+const X_CURFI: U64 = 2u64     // the function instance being emitted
+const X_RET: U64 = 3u64       // its result type
+const X_NEXTFI: U64 = 4u64    // the next instance to emit
+const X_LOOP: U64 = 5u64      // loop nesting depth
+const X_MODE: U64 = 6u64      // 0 check, 1 C
+const X_SELFTY: U64 = 7u64    // the receiver type `This` while emitting a member (NONE else)
+const X_HARNESS: U64 = 8u64
+const X_NERR0: U64 = 9u64
+const X_COUNT: U64 = 16u64
+
+// local modes
+const LM_VAL: U8 = 0u8       // an immutable local (C variable)
+const LM_VAR: U8 = 1u8       // a mutable local
+const LM_REF: U8 = 2u8       // a `&T` parameter (C pointer)
+const LM_MUT: U8 = 3u8       // a `&mut T` parameter (C pointer)
+
+partial fun newEm(): Em {
+  var regs = Buf<U64>()
+  for (i in 0u64 until X_COUNT) { regs.push(0u64) }
+  Em(regs, Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U8>(), Buf<U8>(), Buf<U8>(),
+    Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Bytes(), Bytes(), Bytes(), Bytes(),
+    Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(),
+    Buf<U64>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(),
+    Buf<U64>(), Buf<U32>(), Buf<U32>(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U64>(), Buf<U32>())
+}
+
+// ---- symbol-indexed tables -------------------------------------------------------------------
+
+partial fun tabGet(t: &Buf<U32>, s: U32): U32 {
+  if (s.toU64() >= t.len) { return NONE }
+  t[s.toU64()]
+}
+
+partial fun tabSet(t: &mut Buf<U32>, s: U32, v: U32) {
+  while (t.len <= s.toU64()) { t.push(NONE) }
+  t[s.toU64()] = v
+}
+
+// the symbol `Recv$m` of a member function
+partial fun Ctx.memberSym(&mut this, recv: U32, m: U32): U32 = this.symJoin(recv, 36u8, m)
+
+// the head name of a receiver type node (T_NAMED / T_APP / T_ARRAY)
+partial fun Ctx.typeHead(&this, t: U32): U32 {
+  val k = this.kindOf(t)
+  if (k == T_NAMED || k == T_APP) { return this.a0(t) }
+  if (k == T_ARRAY) { return S_Array }
+  if (k == T_OPT) { return S_Option }
+  NONE
+}
+
+// enter every declaration into the tables
+partial fun Em.collect(&mut this, c: &mut Ctx, prog: U32) {
+  for (i in 0u64 until c.listLen(prog)) {
+    val dn = c.listAt(prog, i)
+    val k = c.kindOf(dn)
+    if (k == D_FUN) { this.addFun(c, dn) }
+    else if (k == D_DATA) {
+      tabSet(this.symData, c.a0(dn), dn)
+      val ms = c.a2(dn)
+      for (j in 0u64 until c.listLen(ms)) { this.addFun(c, c.listAt(ms, j)) }
+    } else if (k == D_ENUM) {
+      tabSet(this.symEnum, c.a0(dn), dn)
+      val ms = c.a3(dn)
+      for (j in 0u64 until c.listLen(ms)) { this.addFun(c, c.listAt(ms, j)) }
+    } else if (k == D_CONST) {
+      tabSet(this.symConst, c.a0(dn), dn)
+    } else if (k == D_TYPEALIAS) {
+      tabSet(this.symAlias, c.a0(dn), dn)
+    } else if (k == D_IMPL) {
+      // methods of an impl become members of the head type
+      val ms = c.a2(dn)
+      val head = c.typeHead(c.a1(dn))
+      for (j in 0u64 until c.listLen(ms)) {
+        val f = c.listAt(ms, j)
+        if (c.a1(f) == NONE && head != NONE) {
+          val r = c.node(T_NAMED, c.tokOf(f), head, NONE, NONE)
+          c.n1[f.toU64()] = r
+        }
+        this.addFun(c, f)
+      }
+    }
+  }
+}
+
+partial fun Em.addFun(&mut this, c: &mut Ctx, f: U32) {
+  val recv = c.a1(f)
+  if (recv == NONE) {
+    tabSet(this.symFun, c.a0(f), f)
+  } else {
+    val head = c.typeHead(recv)
+    if (head != NONE) {
+      val ms = c.memberSym(head, c.a0(f))
+      tabSet(this.symFun, ms, f)
+    }
+  }
+}
+
+// ---- type parameters ---------------------------------------------------------------------------
+
+partial fun Em.tpLookup(&this, s: U32): U32 {
+  var i = this.tpSym.len
+  while (i > 0u64) {
+    i = i - 1u64
+    if (this.tpSym[i] == s) { return this.tpTy[i] }
+  }
+  NONE
+}
+
+// bind the type parameters (TP_PARAM list `tps`) to the types of tlist `args`: the old depth
+partial fun Em.tpPush(&mut this, c: &Ctx, tps: U32, args: U32): U64 {
+  val mark = this.tpSym.len
+  val n = c.listLen(tps)
+  for (i in 0u64 until n) {
+    val p = c.listAt(tps, i)
+    this.tpSym.push(c.a0(p))
+    if (args != NONE && i < this.tlLength(args)) { this.tpTy.push(this.tlAt(args, i)) }
+    else { this.tpTy.push(TY_ERR) }
+  }
+  mark
+}
+
+partial fun Em.tpPop(&mut this, mark: U64) {
+  while (this.tpSym.len > mark) {
+    this.tpSym.pop()
+    this.tpTy.pop()
+  }
+}

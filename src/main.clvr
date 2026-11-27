@@ -1,0 +1,108 @@
+package cleverc
+
+// `cleverc` command line (the native core; `bin/cleverc` wraps it with the C compiler):
+//   cleverc lex FILE...            token count and token dump summary
+//   cleverc parse FILE...          parse, print declaration and node counts
+//   cleverc ast FILE...            parse and dump the AST
+//   cleverc check FILE...          parse and type-check
+//   cleverc c FILE... -o OUT.c     single translation unit C
+//   cleverc split FILE... -o DIR   split-unit C (one unit per source file + shared.h)
+//   cleverc harness FILE -o OUT.c  C with a test driver for `clever run`-style calls
+// Paths are relative to the working directory (the Fs capability is confined to it).
+
+// read the file `path`: its bytes; `ok` is cleared when it cannot be read
+partial fun readFile(fs: &mut Fs, path: &Bytes, ok: &mut Bool): Bytes {
+  val n = fs.size(path)
+  val h = fs.open(path, 0u64)
+  if (h == 0u64 || n == 0xFFFFFFFFFFFFFFFFu64) {
+    ok = false
+    return Bytes()
+  }
+  var buf = Bytes.zeros(n)
+  val got = fs.read(h, buf)
+  fs.close(h)
+  if (got != n) { ok = false }
+  buf
+}
+
+partial fun writeFile(fs: &mut Fs, path: &Bytes, content: &Bytes): Bool {
+  val h = fs.open(path, 1u64)
+  if (h == 0u64) { return false }
+  val put = fs.write(h, content)
+  fs.close(h)
+  put == content.len
+}
+
+// add file `path` to the context and lex it
+partial fun Ctx.addFile(&mut this, fs: &mut Fs, path: &Bytes): Bool {
+  var ok = true
+  val content = readFile(fs, path, ok)
+  if (!ok) { return false }
+  val start = this.src.len
+  this.fStart.push(start.truncU32())
+  val nameSym = this.intern(path, 0u64, path.len)
+  this.fName.push(nameSym)
+  this.src.append(content)
+  val stop = this.src.len
+  this.fEnd.push(stop.truncU32())
+  lexRange(this, 64u64, start, stop, true)
+  true
+}
+
+partial fun main(io: Io): U8 {
+  val argc = io.args.len()
+  if (argc < 2u64) {
+    io.err.println(b"usage: cleverc (lex|parse|ast|check|c|split|harness) FILE... [-o OUT]")
+    return 2u8
+  }
+  val cmd = io.args.bytes(0u64)
+  var ctx = newCtx()
+  ctx.initSyms()
+  var out = Bytes()
+  var i = 1u64
+  while (i < argc) {
+    val a = io.args.bytes(i)
+    if (bytesEq(a, b"-o") && i + 1u64 < argc) {
+      out = io.args.bytes(i + 1u64)
+      i = i + 2u64
+    } else {
+      if (!ctx.addFile(io.fs, a)) {
+        var m = Bytes()
+        m.append(b"cleverc: cannot read ")
+        m.append(a)
+        io.err.println(m)
+        return 2u8
+      }
+      i = i + 1u64
+    }
+  }
+  if (ctx.regs[R_NERR] != 0u64) {
+    io.err.write(ctx.errs)
+    return 1u8
+  }
+  if (bytesEq(cmd, b"parse")) {
+    val prog = parseProgram(ctx)
+    if (ctx.regs[R_NERR] != 0u64) {
+      io.err.write(ctx.errs)
+      return 1u8
+    }
+    var m = Bytes()
+    m.append(b"declarations: ")
+    appendU64(m, ctx.listLen(prog))
+    m.append(b" nodes: ")
+    appendU64(m, ctx.nk.len)
+    io.out.println(m)
+    return 0u8
+  }
+  if (bytesEq(cmd, b"lex")) {
+    var m = Bytes()
+    m.append(b"tokens: ")
+    appendU64(m, ctx.tkKind.len)
+    m.append(b" symbols: ")
+    appendU64(m, ctx.symOff.len)
+    io.out.println(m)
+    return 0u8
+  }
+  io.err.println(b"cleverc: unknown command")
+  2u8
+}

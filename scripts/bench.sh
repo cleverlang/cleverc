@@ -31,6 +31,7 @@ lexe() { "$CLEVER" c src/main.clvr --exe -o "$B/lean-exe"; }
 cbuild() { CLEVERC_CORE=$CORE "$here/bin/cleverc" build src/*.clvr -o "$B/cleverc-exe"; }
 cbuild_cold() { rm -rf "$B/cache"; CLEVERC_CACHE=$B/cache cbuild; }
 cbuild_warm() { CLEVERC_CACHE=$B/cache cbuild; }
+echo "load average at start: $(sysctl -n vm.loadavg)"
 echo "machine: $(sysctl -n machdep.cpu.brand_string), $(sysctl -n hw.ncpu) cores; cleverc source: $lines lines in $(ls src/*.clvr | wc -l | tr -d ' ') files"
 echo
 echo "## 1. cleverc compiling itself"

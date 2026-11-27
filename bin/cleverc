@@ -39,17 +39,19 @@ verify=""
 # the Fs capability is confined to the working directory: run the core from / with paths
 # relative to it
 # (physical paths: the runtime does not follow symbolic links)
-rel() {
-  d=$(dirname "$1"); b=$(basename "$1")
-  if [ -d "$d" ]; then d=$(cd "$d" && pwd -P); fi
-  printf '%s/%s' "$d" "$b" | sed 's|^/||; s|^/||'
+relv() { # R = the physical path of $1 without its leading `/`
+  case "$1" in */*) d=${1%/*}; b=${1##*/};; *) d=.; b=$1;; esac
+  if [ "$d" != "$lastd" ]; then lastd=$d; if [ -d "$d" ]; then lastp=$(cd "$d" && pwd -P); else lastp=$d; fi; fi
+  R="$lastp/$b"; R=${R#/}
 }
+rel() { relv "$1"; printf '%s' "$R"; }
+lastd=""; lastp=""
 files=""; out=""; orig=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -o) out=$2; shift 2;;
     --verify-with-lean) verify=1; shift;;
-    *) files="$files $(rel "$1")"; orig="$orig $1"; shift;;
+    *) relv "$1"; files="$files $R"; orig="$orig $1"; shift;;
   esac
 done
 case "$cmd" in
@@ -64,20 +66,18 @@ case "$cmd" in
       (cd / && "$CORE" split $files -o "$trel/") || exit $?
       cache=${CLEVERC_CACHE:-$HOME/.cache/cleverc}
       mkdir -p "$cache"
-      objs=""
+      # content-addressed objects: key = hash(unit, shared header, prelude, compiler, flags)
+      hashf() { if command -v md5 >/dev/null 2>&1; then md5 -q "$@"; else md5sum "$@" | cut -d' ' -f1; fi; }
+      cfg=$( (cat "$tmp/clv_shared.h" "$tmp/clv_prelude.h"; echo "$CC $CFLAGS $($CC --version | head -1)") > "$tmp/cfg"; hashf "$tmp/cfg")
+      objs=""; : > "$tmp/jobs.sh"
       for u in $(cat "$tmp/units.txt"); do
-        key=$( (cat "$tmp/$u" "$tmp/clv_shared.h" "$tmp/clv_prelude.h"; echo "$CC $CFLAGS") | shasum -a 256 | cut -c1-32)
+        key=$(printf '%s%s' "$cfg" "$(hashf "$tmp/$u")" | hashf /dev/stdin 2>/dev/null || printf '%s%s' "$cfg" "$(hashf "$tmp/$u")" | md5sum | cut -d' ' -f1)
         objs="$objs $cache/$key.o"
-        [ -f "$cache/$key.o" ] || echo "$u $key"
-      done | while read u key; do echo "$CC $CFLAGS -std=gnu11 -w -I$RT -I$tmp -c $tmp/$u -o $cache/$key.o.tmp && mv $cache/$key.o.tmp $cache/$key.o"; done > "$tmp/jobs.sh"
+        [ -f "$cache/$key.o" ] || echo "$CC $CFLAGS -std=gnu11 -w -I$RT -I$tmp -c $tmp/$u -o $cache/$key.o.tmp && mv $cache/$key.o.tmp $cache/$key.o" >> "$tmp/jobs.sh"
+      done
       if [ -s "$tmp/jobs.sh" ]; then
         tr '\n' '\0' < "$tmp/jobs.sh" | xargs -0 -n1 -P "$(sysctl -n hw.ncpu 2>/dev/null || nproc)" sh -c
       fi
-      objs=""
-      for u in $(cat "$tmp/units.txt"); do
-        key=$( (cat "$tmp/$u" "$tmp/clv_shared.h" "$tmp/clv_prelude.h"; echo "$CC $CFLAGS") | shasum -a 256 | cut -c1-32)
-        objs="$objs $cache/$key.o"
-      done
       $CC $objs -o "$out"
       [ -n "$CLEVERC_KEEP_C" ] && { mkdir -p "$CLEVERC_KEEP_C"; cp "$tmp"/*.c "$tmp"/*.h "$CLEVERC_KEEP_C"/; }
     else

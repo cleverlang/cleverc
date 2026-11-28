@@ -24,6 +24,9 @@ partial fun Em.popScope(&mut this) {
     this.lMode.pop()
     this.lCid.pop()
   }
+  if (this.lSec.len > m) { this.lSec.truncate(m) }
+  if (this.lMoved.len > m) { this.lMoved.truncate(m) }
+  if (this.lAsg.len > m) { this.lAsg.truncate(m) }
   val cm = this.castMark[this.castMark.len - 1u64]
   this.castMark.pop()
   this.popCastsTo(cm)
@@ -46,10 +49,16 @@ partial fun Em.newTmp(&mut this): U64 {
 // declare a local: its C id
 partial fun Em.declLocal(&mut this, s: U32, t: U32, mode: U8): U32 {
   val cid = this.newTmp().truncU32()
+  while (this.lSec.len < this.lSym.len) { this.lSec.push(0u8) }
   this.lSym.push(s)
   this.lTy.push(t)
   this.lMode.push(mode)
   this.lCid.push(cid)
+  this.lSec.push(0u8)
+  while (this.lMoved.len < this.lSym.len) { this.lMoved.push(0u32) }
+  while (this.lAsg.len < this.lSym.len) { this.lAsg.push(0u32) }
+  this.lMoved[this.lSym.len - 1u64] = 0u32
+  this.lAsg[this.lSym.len - 1u64] = 0u32
   cid
 }
 

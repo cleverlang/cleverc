@@ -341,6 +341,29 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
   val fi = instFor(c, e, decl, tl)
   e.callFrom.push(e.regs[X_CURFI].truncU32())
   e.callTo.push(fi)
+  var bmodes = Buf<U32>()
+  for (i in 0u64 until np) { bmodes.push(c.a1(c.listAt(params, i))) }
+  checkCallBorrows(c, e, n, decl, slots, bmodes)
+  var movedArgs = Buf<U32>()
+  for (i in 0u64 until np) {
+    if (bmodes[i] == 0u32 && slots[i] != NONE && !(i == 0u64 && recv != NONE)) { movedArgs.push(slots[i]) }
+  }
+  if ((c.flags(decl) & FL_HW) == 0u32) {
+    for (i in first until np) {
+      val a = slots[i]
+      val pn = c.listAt(params, i)
+      if (a != NONE && c.kindOf(a) != E_LAMBDA && !typeHasParamNode(c, tps, c.a2(pn), 16u64)) {
+        val want = secOfType(c, e, c.a2(pn), 16u64)
+        val got = secOf(c, e, d - 1u64, a)
+        val ptyS = paramTy(c, e, d - 1u64, decl, tl, i)
+        if (c.a1(pn) == 2u32 && (got & SEC_ELEMS) != (want & SEC_ELEMS) && (e.isBufLike(ptyS) || e.tk(ptyS) == K_ARRAY)) {
+          secReject(c, a, b"no leak by typing", if ((got & SEC_ELEMS) != 0u8) b"secret memory borrowed as a public `&mut` parameter" else b"public memory borrowed as a `&mut` parameter declared secret")
+        } else {
+          secFlow(c, a, got, want, b"secret argument for a public parameter")
+        }
+      }
+    }
+  }
   // the arguments, in order
   var nontrivial = 0u64
   for (i in 0u64 until np) {
@@ -460,6 +483,8 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
       argv.append(pieces[i])
     }
   }
+  // owned arguments are moved into the call
+  for (i in 0u64 until movedArgs.len) { moveOf(c, e, d - 1u64, movedArgs[i]) }
   if (useLocals) { e.popScope() }
   val rt = retTy(c, e, d - 1u64, fi)
   e.regs[X_CSELF] = savedCs
@@ -554,10 +579,19 @@ partial fun xRecord(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, args: U3
     items.push(a)
     wants.push(fieldTy(c, e, d - 1u64, t, 0u64, i))
   }
+  for (i in 0u64 until c.listLen(fields)) {
+    val fd = c.listAt(fields, i)
+    if (slots[i] != NONE && c.listLen(c.a5(decl)) == 0u64) {
+      val gotF = secOf(c, e, d - 1u64, slots[i])
+      val wantF = secOfType(c, e, c.a1(fd), 16u64)
+      secFlow(c, slots[i], gotF, wantF, b"secret value for a public field")
+    }
+  }
   var pre = Bytes()
   var vals = Bytes()
   var types = Buf<U32>()
   xFieldValues(c, e, d - 1u64, fields, slots, items, wants, pre, vals, types)
+  for (i in 0u64 until slots.len) { moveOf(c, e, d - 1u64, slots[i]) }
   var x = Bytes()
   val rq = c.reqs(decl)
   if (c.listLen(rq) > 0u64) {
@@ -679,6 +713,7 @@ partial fun xVariant(c: &mut Ctx, e: &mut Em, d: U64, n: U32, ed: U32, vs: U32, 
   var vals = Bytes()
   var types = Buf<U32>()
   xFieldValues(c, e, d - 1u64, fields, slots, items, wants, pre, vals, types)
+  for (i in 0u64 until slots.len) { moveOf(c, e, d - 1u64, slots[i]) }
   var x = Bytes()
   if (boxed) {
     val k = e.newTmp()
@@ -1026,6 +1061,12 @@ partial fun xIntrinsic(c: &mut Ctx, e: &mut Em, d: U64, n: U32, s: U32, args: U3
   }
   val oneArg = s == S_clz || s == S_ctz || s == S_popcnt || s == S_uabs
   val twoArg = s == S_mulHi || s == S_rotl || s == S_rotr
+  if ((s == S_clz || s == S_ctz) && na == 1u64 && anySec(secOf(c, e, d - 1u64, items[0u64]))) {
+    secReject(c, n, b"no secret control flow", b"`ctz` / `clz` of a secret operand (its C lowering tests for zero, and its time is not specified)")
+  }
+  if ((s == S_rotl || s == S_rotr) && na == 2u64 && anySec(secOf(c, e, d - 1u64, items[1u64]))) {
+    secReject(c, n, b"no secret traps", b"rotation by a secret amount")
+  }
   if (!oneArg && !twoArg) {
     var m = Bytes()
     m.append(b"unknown function `")

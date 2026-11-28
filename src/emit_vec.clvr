@@ -883,6 +883,10 @@ partial fun xVecMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, out: &mu
   val isSt = c.symIs(m, b"store")
   val isPart = c.symIs(m, b"storePartial")
   if (((isLe || isBe || isSt) && na == 2u64) || (isPart && na == 3u64)) {
+    if (anySec(secOf(c, e, d - 1u64, c.a0(n))) && (secOf(c, e, d - 1u64, c.a1(c.listAt(args, 0u64))) & SEC_ELEMS) == 0u8) {
+      secReject(c, n, b"no leak by typing", b"secret value stored into public memory")
+    }
+    if (anySec(secOf(c, e, d - 1u64, c.a1(c.listAt(args, 1u64))))) { secReject(c, n, b"no secret addresses", b"secret store offset") }
     vecOperand(c, e, d - 1u64, c.a0(n), NONE, pre, a)
     var p = Bytes()
     var ln = Bytes()
@@ -1258,6 +1262,12 @@ partial fun xVecIntrinsic(c: &mut Ctx, e: &mut Em, d: U64, n: U32, s: U32, args:
   val isL16 = c.symIs(s, b"lookup16") || c.symIs(s, b"tbl16")
   val isL32 = c.symIs(s, b"lookup32")
   val isL64 = c.symIs(s, b"lookup64")
+  if ((isL16 || isL32 || isL64) && na == 2u64 && !c.symIs(s, b"tbl16") && anySec(secOf(c, e, d - 1u64, c.a1(c.listAt(args, 1u64))))) {
+    secReject(c, n, b"no secret addresses", b"a lookup with a secret index (its lowering may index a table by the index lanes; `tbl16` does not)")
+  }
+  if (c.symIs(s, b"compressLanes") && anySec(argsSec(c, e, d - 1u64, args))) {
+    secReject(c, n, b"no secret addresses", b"`compressLanes` with a secret operand")
+  }
   if ((isL16 || isL32 || isL64) && na == 2u64) {
     val m = if (isL16) 16u64 else if (isL32) 32u64 else 64u64
     if (lane != TY_U8 || cnt != m) {
@@ -1483,6 +1493,9 @@ partial fun xWordPlace(c: &mut Ctx, e: &mut Em, d: U64, n: U32, bits: U64, kind:
 
 // `dst.copyFrom(src)`: lengths equal (else `index out of bounds`), elementwise copy
 partial fun xCopyFrom(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  if (anySec(secOf(c, e, d - 1u64, c.a1(c.listAt(c.a2(n), 0u64)))) && (secOf(c, e, d - 1u64, c.a0(n)) & SEC_ELEMS) == 0u8) {
+    secReject(c, n, b"no leak by typing", b"secret memory copied into public memory")
+  }
   var pre = Bytes()
   var sp = Bytes()
   var sl = Bytes()

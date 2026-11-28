@@ -8,6 +8,6 @@ cd "$here"
 mkdir -p out/dev
 core=$here/out/dev/cleverc-core
 [ -x "$core" ] && [ "$1" != --from-stage2 ] || core=$here/out/stage2/cleverc-core
-CLEVER_PRELUDE=/nonexistent CLEVERC_CORE=$core CLEVERC_CACHE=$here/out/dev/cache bin/cleverc build src/*.clvr -o out/dev/cleverc-core.new
+CLEVER_STD=/nonexistent CLEVER_PRELUDE=/nonexistent CLEVERC_CORE=$core CLEVERC_CACHE=$here/out/dev/cache bin/cleverc build src/*.clvr -o out/dev/cleverc-core.new
 mv out/dev/cleverc-core.new out/dev/cleverc-core
 echo "built out/dev/cleverc-core (by $core)"

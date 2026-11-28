@@ -138,12 +138,15 @@ partial fun xLambda(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, escapes:
   sig.append(b") {\n")
   val savedRet = e.regs[X_RET]
   val savedLoop = e.regs[X_LOOP]
+  val savedSec = e.regs[X_RETSEC]
   e.regs[X_RET] = r.toU64()
   e.regs[X_LOOP] = 0u64
+  e.regs[X_RETSEC] = 255u64
   var body = Bytes()
   xBlockInto(c, e, d - 1u64, c.a1(n), r, SINK_RET, body)
   e.regs[X_RET] = savedRet
   e.regs[X_LOOP] = savedLoop
+  e.regs[X_RETSEC] = savedSec
   e.popScope()
   if (escapes) {
     out.append(b"((")

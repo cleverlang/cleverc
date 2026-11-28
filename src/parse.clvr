@@ -937,12 +937,16 @@ partial fun pStmt(c: &mut Ctx, d: U64): U32 decreases (d) {
     if (s == S_par || s == S_lanes) {
       if (c.tk(j + 1u64) == TK_IDENT && c.tv(j + 1u64) == S_for) {
         c.bump()
-        return pFor(c, d - 1u64)
+        val pf = pFor(c, d - 1u64)
+        if (s == S_par && pf != NONE) { c.addFlags(pf, FL_PARLOOP) }
+        return pf
       }
       if (c.tk(j + 1u64) == TK_LPAREN && c.tk(j + 3u64) == TK_RPAREN && c.tk(j + 4u64) == TK_IDENT &&
           c.tv(j + 4u64) == S_for) {
         c.setPos(j + 4u64)
-        return pFor(c, d - 1u64)
+        val pf = pFor(c, d - 1u64)
+        if (s == S_par && pf != NONE) { c.addFlags(pf, FL_PARLOOP) }
+        return pf
       }
     }
   }
@@ -1664,6 +1668,7 @@ partial fun pModifiers(c: &mut Ctx, d: U64): U32 {
       if (c.peekK() == TK_ATTRARG) { c.bump() }
       if (c.symIs(s, b"native")) { fl = fl | FL_NATIVE }
       if (c.symIs(s, b"world")) { fl = fl | FL_WORLD }
+      if (c.symIs(s, b"hw")) { fl = fl | FL_HW }
       if (c.symIs(s, b"limits") || c.symIs(s, b"budget")) {
         // `@limits(heap = 64 MiB)`: ordinary tokens up to the `)`
         if (c.peekK() == TK_LPAREN) {

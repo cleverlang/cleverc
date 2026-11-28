@@ -103,6 +103,7 @@ partial fun resolveType(c: &mut Ctx, e: &mut Em, d: U64, n: U32): U32 decreases 
     return e.mkOpt(c, inner)
   }
   if (k == T_ARRAY) {
+    if (c.kindOf(c.a0(n)) == T_TUPLE) { c.errorNode(n, b"an array element cannot be a tuple") }
     val el = resolveType(c, e, d - 1u64, c.a0(n))
     val len = constInt(c, e, d - 1u64, c.a1(n))
     return e.mkArray(c, el, len.truncU32())
@@ -125,7 +126,11 @@ partial fun resolveType(c: &mut Ctx, e: &mut Em, d: U64, n: U32): U32 decreases 
     }
     if ((s == S_Buf || s == S_Slice) && ts.len == 1u64) { return e.mkBuf(c, ts[0u64]) }
     // `Secret<T>` has the values of T (the label only matters to the secrecy checker)
-    if (c.symIs(s, b"Secret") && ts.len == 1u64) { return ts[0u64] }
+    if (c.symIs(s, b"Secret") && ts.len == 1u64) {
+      val inner = c.listAt(args, 0u64)
+      if (c.kindOf(inner) == T_APP && c.symIs(c.a0(inner), b"Secret")) { c.errorNode(n, b"`Secret<Secret<T>>`: a type is labelled once") }
+      return ts[0u64]
+    }
     if (s == S_Option && ts.len == 1u64) { return e.mkOpt(c, ts[0u64]) }
     if (c.symIs(s, b"Map") && ts.len == 2u64) { return e.mkMap(c, ts[0u64], ts[1u64]) }
     if (c.symIs(s, b"Set") && ts.len == 1u64) { return e.tyIntern(c, K_SET, ts[0u64], NONE) }

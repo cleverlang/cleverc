@@ -18,6 +18,7 @@ partial fun fnSignature(c: &mut Ctx, e: &mut Em, d: U64, fi: U32, out: &mut Buf<
     val pt = resolveType(c, e, d - 1u64, c.a2(p))
     val mode = c.a1(p)
     val s = c.a0(p)
+    val psec = secOfType(c, e, c.a2(p), 16u64)
     if (!e.isVoid(pt)) {
       ensureType(c, e, d - 1u64, pt)
       if (np > 0u64) { out.append(b", ") }
@@ -25,12 +26,20 @@ partial fun fnSignature(c: &mut Ctx, e: &mut Em, d: U64, fi: U32, out: &mut Buf<
       if (mode != 0u32 || e.isCap(pt)) {
         val lm = if (mode == 1u32) LM_REF else LM_MUT
         val cid = if (declare) e.declLocal(s, pt, lm) else e.newTmp().truncU32()
+        if (declare) {
+          e.setLastSec(psec)
+          if (isHandleType(c, c.a2(p))) { e.markHandle() }
+        }
         e.cType(out, pt)
         out.append(b" *")
         cLocal(c, out, cid, s)
       } else if (isHeap(c, e, d - 1u64, pt)) {
         // an owned heap value: the callee drops it (a local with a cleanup)
         val cid = if (declare) e.declLocal(s, pt, LM_VAL) else e.newTmp().truncU32()
+        if (declare) {
+          e.setLastSec(psec)
+          if (isHandleType(c, c.a2(p))) { e.markHandle() }
+        }
         e.cType(out, pt)
         out.append(b" a_")
         cLocal(c, out, cid, s)
@@ -42,6 +51,10 @@ partial fun fnSignature(c: &mut Ctx, e: &mut Em, d: U64, fi: U32, out: &mut Buf<
         }
       } else {
         val cid = if (declare) e.declLocal(s, pt, LM_VAL) else e.newTmp().truncU32()
+        if (declare) {
+          e.setLastSec(psec)
+          if (isHandleType(c, c.a2(p))) { e.markHandle() }
+        }
         e.cType(out, pt)
         out.push(32u8)
         cLocal(c, out, cid, s)
@@ -66,6 +79,8 @@ partial fun emitInstance(c: &mut Ctx, e: &mut Em, d: U64, fi: U32) {
   e.regs[X_RET] = rt.toU64()
   e.regs[X_CURFI] = fi.toU64()
   e.regs[X_HASLAMBDA] = if (e.declHasLambda(c, decl)) 1u64 else 0u64
+  e.regs[X_PARBASE] = 0u64
+  e.regs[X_RETSEC] = if (c.a3(decl) == NONE || typeHasParamNode(c, c.a5(decl), c.a3(decl), 16u64) || (c.flags(decl) & FL_HW) != 0u32) 255u64 else secOfType(c, e, c.a3(decl), 16u64).toU64()
   val isExtern = (c.flags(decl) & FL_EXTERN) != 0u32 && c.a4(decl) == NONE
   if (!isExtern && c.a4(decl) == NONE) {
     var m = Bytes()

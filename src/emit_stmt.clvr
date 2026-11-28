@@ -14,6 +14,10 @@ partial fun xInto(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, sink: U32,
 }
 
 partial fun sinkValue(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, sink: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  if (sink == SINK_RET && e.regs[X_RETSEC] != 255u64) {
+    val gotR = secOf(c, e, d - 1u64, n)
+    secFlow(c, n, gotR, e.regs[X_RETSEC].truncU8(), b"secret value returned from a function whose result is public; declare the result Secret<..> or use `declassify`")
+  }
   if (sink == SINK_NONE) {
     var v = Bytes()
     val t = xE(c, e, d - 1u64, n, want, v)
@@ -94,6 +98,7 @@ partial fun xBlockInto(c: &mut Ctx, e: &mut Em, d: U64, l: U32, want: U32, sink:
 }
 
 partial fun xCond(c: &mut Ctx, e: &mut Em, d: U64, cond: U32, out: &mut Buf<U8>) decreases (d) {
+  secCond(c, e, d - 1u64, cond, b"secret condition of `if` / `when` / `while` (or a `requires` mentioning a secret); use `select(c, a, b)`")
   val t = xE(c, e, d - 1u64, cond, TY_BOOL, out)
   if (t != TY_BOOL && t != TY_ERR) { mismatch(c, e, cond, TY_BOOL, t) }
   e.setPlace(false)
@@ -103,14 +108,21 @@ partial fun xIfInto(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, sink: U3
   val cond = c.a0(n)
   val thenB = c.a1(n)
   val elseB = c.a2(n)
+  if (elseB == NONE && sink == SINK_RET && !e.isVoid(e.regs[X_RET].truncU32())) {
+    c.errorNode(n, b"missing result: an `if` without `else` at the end of a function with a result")
+  }
   out.append(b"if (")
   xCond(c, e, d - 1u64, cond, out)
   out.append(b") {\n")
+  val ms0 = e.moveState()
   e.pushScope()
   condCasts(c, e, d - 1u64, cond, true)
   val tt = xInto(c, e, d - 1u64, thenB, want, if (elseB == NONE) SINK_NONE else sink, out)
   e.popScope()
   out.append(b"}")
+  // the moves of a branch that diverges do not reach what follows
+  val msThen = if (tt == TY_NEVER) ms0.share() else e.moveState()
+  e.setMoveState(ms0)
   var te = TY_UNIT
   if (elseB != NONE) {
     out.append(b" else {\n")
@@ -121,7 +133,9 @@ partial fun xIfInto(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, sink: U3
     te = xInto(c, e, d - 1u64, elseB, w2, sink, out)
     e.popScope()
     out.append(b"}")
+    if (te == TY_NEVER) { e.setMoveState(ms0) }
   }
+  e.joinMoveState(msThen)
   out.append(b"\n")
   // smart casts after an `if` whose branch diverges
   if (tt == TY_NEVER && (elseB == NONE || te != TY_NEVER)) { condCasts(c, e, d - 1u64, cond, false) }
@@ -139,6 +153,8 @@ partial fun xWhenInto(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, sink: 
   var t = TY_NEVER
   var w = want
   val na = c.listLen(arms)
+  val wms0 = e.moveState()
+  var wacc = e.moveState()
   for (i in 0u64 until na) {
     val a = c.listAt(arms, i)
     if (i > 0u64) { out.append(b" else ") }
@@ -152,7 +168,9 @@ partial fun xWhenInto(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, sink: 
     }
     e.pushScope()
     condCasts(c, e, d - 1u64, c.a0(a), true)
+    e.setMoveState(wms0)
     val bt = xInto(c, e, d - 1u64, c.a1(a), w, sink, out)
+    if (bt != TY_NEVER) { e.accMoveState(wacc) }
     e.popScope()
     out.append(b"}")
     t = unify(c, e, t, bt)
@@ -162,12 +180,15 @@ partial fun xWhenInto(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, sink: 
     if (na > 0u64) { out.append(b" else ") }
     out.append(b"{\n")
     e.pushScope()
+    e.setMoveState(wms0)
     val bt = xInto(c, e, d - 1u64, elseB, w, sink, out)
+    if (bt != TY_NEVER) { e.accMoveState(wacc) }
     e.popScope()
     out.append(b"}")
     t = unify(c, e, t, bt)
   }
   out.append(b"\n")
+  e.setMoveState(wacc)
   if (elseB == NONE && sink == SINK_NONE) { return TY_UNIT }
   t
 }
@@ -177,6 +198,7 @@ partial fun xWhenSInto(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, sink:
   val subj = c.a0(n)
   val arms = c.a1(n)
   val elseB = c.a2(n)
+  secCond(c, e, d - 1u64, subj, b"secret subject of `when`")
   out.append(b"{\n")
   var pre = Bytes()
   var sv = Bytes()
@@ -186,6 +208,9 @@ partial fun xWhenSInto(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, sink:
   var t = TY_NEVER
   var w = want
   val na = c.listLen(arms)
+  val wms0 = e.moveState()
+  var wacc = e.moveState()
+  if (elseB == NONE && sink != SINK_NONE && e.tk(st) == K_ENUM) { whenExhaustive(c, e, n, st, arms) }
   for (i in 0u64 until na) {
     val a = c.listAt(arms, i)
     val pats = c.a0(a)
@@ -207,7 +232,9 @@ partial fun xWhenSInto(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, sink:
       if (c.kindOf(p) == PAT_IS) { castIs(c, e, d - 1u64, subjSym, c.a0(p), c.a1(p)) }
       if (c.kindOf(p) == PAT_NAME && c.a0(p) != S_null && e.tk(st) == K_OPT) { castSome(c, e, subjSym) }
     }
+    e.setMoveState(wms0)
     val bt = xInto(c, e, d - 1u64, c.a1(a), w, sink, out)
+    if (bt != TY_NEVER) { e.accMoveState(wacc) }
     e.popScope()
     out.append(b"}")
     t = unify(c, e, t, bt)
@@ -229,12 +256,15 @@ partial fun xWhenSInto(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, sink:
       }
       if (hasNull) { castSome(c, e, subjSym) }
     }
+    e.setMoveState(wms0)
     val bt = xInto(c, e, d - 1u64, elseB, w, sink, out)
+    if (bt != TY_NEVER) { e.accMoveState(wacc) }
     e.popScope()
     out.append(b"}")
     t = unify(c, e, t, bt)
   }
   out.append(b"\n}\n")
+  e.setMoveState(wacc)
   if (elseB == NONE && sink == SINK_NONE) { return TY_UNIT }
   t
 }
@@ -316,6 +346,12 @@ partial fun xStmt(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U
       c.regs[R_QUIET] = oldQ
     }
     val hasM = meas != NONE && isIntTy(mt)
+    if (meas != NONE && mt != TY_ERR && mt != TY_U8 && mt != TY_U16 && mt != TY_U32 && mt != TY_U64) {
+      c.errorNode(meas, b"the `decreases` measure must be an unsigned integer (U8, U16, U32 or U64)")
+    }
+    if (meas != NONE && anySec(secOf(c, e, d - 1u64, meas))) {
+      secReject(c, meas, b"no secret traps", b"secret `decreases` measure (the measure check traps when it does not decrease)")
+    }
     if (hasM) {
       out.append(b"{ bool ")
       cTmp(out, mk)
@@ -350,9 +386,13 @@ partial fun xStmt(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U
       cTmp(out, mk)
       out.append(b"_f = true; }\n")
     }
+    val lo0_ = e.lSym.len
+    val lb0_ = e.moveState()
+    val la0_ = e.asgState()
     e.regs[X_LOOP] = e.regs[X_LOOP] + 1u64
     xBlockInto(c, e, d - 1u64, c.a1(s), NONE, SINK_NONE, out)
     e.regs[X_LOOP] = e.regs[X_LOOP] - 1u64
+    loopMoves(c, e, lo0_, lb0_, la0_)
     e.popScope()
     out.append(b"}\n")
     if (hasM) { out.append(b"}\n") }
@@ -447,7 +487,32 @@ partial fun xLet(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U3
     e.declLocal(name, t, mode)
     return TY_UNIT
   }
+  val lsec = secOf(c, e, d - 1u64, c.a2(s))
+  moveOf(c, e, d - 1u64, c.a2(s))
+  val ik = c.kindOf(c.a2(s))
+  val elemRoot = placeRoot(c, c.a2(s), 16u64)
+  val elemLi = if (elemRoot == NONE) NONE.toU64() else e.findLocal(elemRoot)
+  val localBase = elemLi != NONE.toU64() && (e.lMode[elemLi] == LM_VAL || e.lMode[elemLi] == LM_VAR) && elemRoot != S_this
+  val generic = e.fiTargs[e.regs[X_CURFI]] != NONE
+  if ((ik == E_INDEX || (ik == E_FIELD && c.kindOf(c.a0(c.a2(s))) == E_INDEX)) && localBase && !generic && isHeap(c, e, d - 1u64, t) && !e.isChunkIdent(c, c.a0(c.a2(s)))) {
+    var m = Bytes()
+    m.append(b"cannot move an element of type ")
+    typeName(c, e, d - 1u64, m, t)
+    m.append(b" out of a buffer or array; share it (`b[i].share()`)")
+    c.errorNode(c.a2(s), m)
+  }
   val cid = e.declLocal(name, t, mode)
+  if (c.a1(s) != NONE) {
+    val dsec = secOfType(c, e, c.a1(s), 16u64)
+    if (!typeHasParam(c, e, c.a1(s), 16u64)) {
+      secFlow(c, s, lsec, dsec, b"secret value for a local declared public; declare it Secret<..>")
+    }
+    val hasTp = typeHasParam(c, e, c.a1(s), 16u64)
+    e.setLastSec(dsec | (if (hasTp) lsec else 0u8))
+  } else {
+    e.setLastSec(lsec)
+  }
+  if (isHandleType(c, c.a1(s)) || isHandleInit(c, c.a2(s))) { e.markHandle() }
   if (mode == LM_VAR && e.regs[X_HASLAMBDA] != 0u64 && e.assignedInLambda(name)) { out.append(b"__block ") }
   declC(c, e, d - 1u64, out, t, cid, name)
   out.append(b" = ")
@@ -457,9 +522,39 @@ partial fun xLet(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U3
 }
 
 partial fun xAssign(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  val r = xAssign1(c, e, d - 1u64, s, out)
+  // the value is moved into the place (after it was read); the place is live again
+  if (c.a1(s) == 0u32) { moveOf(c, e, d - 1u64, c.a2(s)) }
+  if (c.a1(s) == 0u32 && c.kindOf(c.a0(s)) == E_IDENT && c.regs[R_QUIET] == 0u64) {
+    val tli = e.findLocal(c.a0(c.a0(s)))
+    if (tli != NONE.toU64()) {
+      e.syncMoved()
+      e.lMoved[tli] = 0u32
+    }
+  }
+  r
+}
+
+partial fun xAssign1(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U32 decreases (d) {
   val target = c.a0(s)
   val op = c.a1(s).truncU8()
   val value = c.a2(s)
+  val gotA = secOf(c, e, d - 1u64, value)
+  val wantA = placeSec(c, e, d - 1u64, target)
+  secFlow(c, s, gotA, wantA, b"secret value stored into public memory or a variable declared public")
+  if (c.kindOf(target) == E_INDEX && anySec(secOf(c, e, d - 1u64, c.a1(target)))) {
+    secReject(c, c.a1(target), b"no secret addresses", b"secret index")
+  }
+  if (op == 0u8 && c.kindOf(target) == E_IDENT && c.regs[R_QUIET] == 0u64) {
+    // the target is assigned: live again (the value is read first)
+    val tli = e.findLocal(c.a0(target))
+    if (tli != NONE.toU64()) {
+      e.syncMoved()
+      e.lMoved[tli] = 0u32
+      e.lAsg[tli] = e.lAsg[tli] + 1u32
+    }
+  }
+
   var pre = Bytes()
   var place = Bytes()
   out.append(b"{ ")
@@ -524,6 +619,7 @@ partial fun xAssign(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>):
 
 // `for (i in lo until hi) body`
 partial fun xFor(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  val loopTmp0 = e.regs[X_TMP]
   val name = c.a0(s)
   val lo = c.a1(s)
   val hi = c.a2(s)
@@ -531,6 +627,9 @@ partial fun xFor(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U3
   if (c.a4(s) != NONE) { t = resolveType(c, e, d - 1u64, c.a4(s)) }
   var lv = Bytes()
   var hv = Bytes()
+  if (anySec(secOf(c, e, d - 1u64, lo)) || anySec(secOf(c, e, d - 1u64, hi))) {
+    secReject(c, s, b"no secret control flow", b"secret `for` bound")
+  }
   // both bounds untyped literals: U64
   if (t == NONE && c.isUntypedLit(lo) && c.isUntypedLit(hi)) { t = TY_U64 }
   if (t == NONE && c.isUntypedLit(lo)) {
@@ -571,9 +670,16 @@ partial fun xFor(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U3
   out.append(b"; ")
   cLocal(c, out, cid, name)
   out.append(b"++) ")
+  val lo1_ = e.lSym.len - loopVars(e, loopTmp0)
+  val lb1_ = e.moveState()
+  val la1_ = e.asgState()
+  val pb1_ = e.regs[X_PARBASE]
+  if ((c.flags(s) & FL_PARLOOP) != 0u32) { e.regs[X_PARBASE] = lo1_ + 1u64 }
   e.regs[X_LOOP] = e.regs[X_LOOP] + 1u64
   xBlockInto(c, e, d - 1u64, c.a3(s), NONE, SINK_NONE, out)
   e.regs[X_LOOP] = e.regs[X_LOOP] - 1u64
+  e.regs[X_PARBASE] = pb1_
+  loopMoves(c, e, lo1_, lb1_, la1_)
   out.append(b"}\n")
   e.popScope()
   TY_UNIT
@@ -581,6 +687,7 @@ partial fun xFor(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U3
 
 // `for (x in buffer)` / `for (x in array)` / `for ((k, v) in map)` / `for (k in set)`
 partial fun xForIn(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  val loopTmp0 = e.regs[X_TMP]
   val vars = c.a0(s)
   val src0 = c.a1(s)
   if (c.kindOf(src0) == E_METHOD && c.symIs(c.a1(src0), b"codepoints") && c.listLen(c.a2(src0)) == 0u64 && c.listLen(vars) == 1u64) {
@@ -685,6 +792,7 @@ partial fun xForIn(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): 
       if (vi == 0u64) { src2.append(b".f0") } else { src2.append(b".f1") }
     }
     val cid = e.declLocal(name, vt, LM_VAL)
+    if (anySec(secOf(c, e, d - 1u64, srcN))) { e.setLastSec(SEC_LEAF) }
     if (!e.isVoid(vt)) {
       declC(c, e, d - 1u64, out, vt, cid, name)
       out.append(b" = ")
@@ -700,9 +808,16 @@ partial fun xForIn(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): 
       out.append(b";\n")
     }
   }
+  val lo2_ = e.lSym.len - loopVars(e, loopTmp0)
+  val lb2_ = e.moveState()
+  val la2_ = e.asgState()
+  val pb2_ = e.regs[X_PARBASE]
+  if ((c.flags(s) & FL_PARLOOP) != 0u32) { e.regs[X_PARBASE] = lo2_ + 1u64 }
   e.regs[X_LOOP] = e.regs[X_LOOP] + 1u64
   xBlockInto(c, e, d - 1u64, c.a2(s), NONE, SINK_NONE, out)
   e.regs[X_LOOP] = e.regs[X_LOOP] - 1u64
+  e.regs[X_PARBASE] = pb2_
+  loopMoves(c, e, lo2_, lb2_, la2_)
   e.popScope()
   out.append(b"} }\n")
   TY_UNIT
@@ -756,6 +871,8 @@ partial fun xValTuple(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>
     if (p != NONE && i < nfields) {
       val ft = if (isRec) fieldTy(c, e, d - 1u64, t, 0u64, i) else e.tlAt(tl, i)
       val cid = e.declLocal(p, ft, LM_VAL)
+      val compSec = if (isRec) secOfType(c, e, c.a1(c.listAt(e.fieldsOf(c, t, 0u64), i)), 16u64) else tupleCompSec(c, e, d - 1u64, c.a1(s), i)
+      e.setLastSec(compSec)
       if (!e.isVoid(ft)) {
         declC(c, e, d - 1u64, out, ft, cid, p)
         out.append(b" = ")
@@ -785,6 +902,7 @@ partial fun xValTuple(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>
 
 // `for (i, c1 in X1.chunksExact(N1), x in X2.elements(), ..) body`: the sequential chunk loop
 partial fun xChunks(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  val loopTmp0 = e.regs[X_TMP]
   val idx = c.a0(s)
   val srcs = c.a1(s)
   out.append(b"{\n")
@@ -895,6 +1013,9 @@ partial fun xChunks(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>):
     ensureType(c, e, d - 1u64, el)
     val lt = if (isElems) el else if (isDyn) bt else e.mkArray(c, el, nsz.truncU32())
     val cid = e.declLocal(name, lt, if (isElems) LM_ELEM else LM_CHUNK)
+    // the label: the source's elements (a chunk is memory, an element a value)
+    val ssec = secOf(c, e, d - 1u64, src0)
+    e.setLastSec(if (anySec(ssec)) (if (isElems) SEC_LEAF else SEC_ELEMS) else 0u8)
     chunkCids.push(cid)
     chunkN.push(if (isDyn) 0u64 else nsz)
     decls.append(b"clv_buf **")
@@ -1006,9 +1127,16 @@ partial fun xChunks(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>):
     }
     out.append(b";\n")
   }
+  val lo3_ = e.lSym.len - loopVars(e, loopTmp0)
+  val lb3_ = e.moveState()
+  val la3_ = e.asgState()
+  val pb3_ = e.regs[X_PARBASE]
+  if ((c.flags(s) & FL_PARLOOP) != 0u32) { e.regs[X_PARBASE] = lo3_ + 1u64 }
   e.regs[X_LOOP] = e.regs[X_LOOP] + 1u64
   xBlockInto(c, e, d - 1u64, c.a2(s), NONE, SINK_NONE, out)
   e.regs[X_LOOP] = e.regs[X_LOOP] - 1u64
+  e.regs[X_PARBASE] = pb3_
+  loopMoves(c, e, lo3_, lb3_, la3_)
   out.append(b"}\n")
   out.append(post)
   e.popScope()
@@ -1041,6 +1169,7 @@ fun ioField(i: U64): Bytes {
 // `for (c in s.codepoints())`: the code points (U32) of a String, decoded as UTF-8 (the reference's
 // desugaring: width from the lead byte, continuation bytes read with bounds checks)
 partial fun xCodepoints(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  val loopTmp0 = e.regs[X_TMP]
   val src = c.a0(c.a1(s))
   var pre = Bytes()
   var v = Bytes()
@@ -1087,10 +1216,49 @@ partial fun xCodepoints(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U
   out.append(b" + 3) & 0x3f));\n")
   cTmp(out, k)
   out.append(b"i += w_;\n")
+  val lo4_ = e.lSym.len - loopVars(e, loopTmp0)
+  val lb4_ = e.moveState()
+  val la4_ = e.asgState()
+  val pb4_ = e.regs[X_PARBASE]
+  if ((c.flags(s) & FL_PARLOOP) != 0u32) { e.regs[X_PARBASE] = lo4_ + 1u64 }
   e.regs[X_LOOP] = e.regs[X_LOOP] + 1u64
   xBlockInto(c, e, d - 1u64, c.a2(s), NONE, SINK_NONE, out)
   e.regs[X_LOOP] = e.regs[X_LOOP] - 1u64
+  e.regs[X_PARBASE] = pb4_
+  loopMoves(c, e, lo4_, lb4_, la4_)
   e.popScope()
   out.append(b"} }\n")
   TY_UNIT
+}
+
+// a `when` over an enum that gives a value and has no `else`: every variant needs an arm
+partial fun whenExhaustive(c: &mut Ctx, e: &mut Em, n: U32, st: U32, arms: U32) {
+  val ed = e.ta(st)
+  val vs = c.a1(ed)
+  var missing = Bytes()
+  for (v in 0u64 until c.listLen(vs)) {
+    val vsym = c.a0(c.listAt(vs, v))
+    var covered = false
+    for (i in 0u64 until c.listLen(arms)) {
+      val pats = c.a0(c.listAt(arms, i))
+      for (j in 0u64 until c.listLen(pats)) {
+        val p = c.listAt(pats, j)
+        val pk = c.kindOf(p)
+        if ((pk == PAT_NAME || pk == PAT_IS) && (c.a1(p) == vsym || (c.a1(p) == NONE && c.a0(p) == vsym))) { covered = true }
+      }
+    }
+    if (!covered) {
+      if (missing.len > 0u64) { missing.append(b", ") }
+      missing.push(96u8)
+      c.appendSym(missing, vsym)
+      missing.push(96u8)
+    }
+  }
+  if (missing.len > 0u64) {
+    var m = Bytes()
+    m.append(b"`when` is not exhaustive: missing ")
+    m.append(missing)
+    m.append(b"; add arms for them or an `else ->` arm")
+    c.errorNode(n, m)
+  }
 }

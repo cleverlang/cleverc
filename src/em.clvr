@@ -53,7 +53,10 @@ data Em(
   val callFrom: Buf<U32>,
   val callTo: Buf<U32>,
   val measFi: Buf<U32>,
-  val tyPend: Buf<U32>
+  val tyPend: Buf<U32>,
+  val lSec: Buf<U8>,
+  val lMoved: Buf<U32>,
+  val lAsg: Buf<U32>
 )
 
 // emitter registers
@@ -71,6 +74,8 @@ const X_CSELF: U64 = 10u64    // the receiver type of a call of a trait's defaul
 const X_STATICSELF: U64 = 11u64 // the type of a static call `T.m(..)`
 const X_HASLAMBDA: U64 = 12u64 // the function being emitted contains a lambda (its `var`s are `__block`)
 const X_TYDEPTH: U64 = 13u64  // nesting of ensureType (pending buffer element types)
+const X_RETSEC: U64 = 14u64   // the declared label of the current function's result (255: not checked)
+const X_PARBASE: U64 = 15u64  // inside a `par for` body: the number of locals declared outside it (0: none)
 const X_COUNT: U64 = 16u64
 
 // local modes
@@ -88,7 +93,7 @@ partial fun newEm(): Em {
     Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Bytes(), Bytes(), Bytes(), Bytes(),
     Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(),
     Buf<U64>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(),
-    Buf<U64>(), Buf<U32>(), Buf<U32>(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>())
+    Buf<U64>(), Buf<U32>(), Buf<U32>(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U32>())
 }
 
 // ---- symbol-indexed tables -------------------------------------------------------------------
@@ -120,6 +125,7 @@ partial fun Em.collect(&mut this, c: &mut Ctx, prog: U32) {
   for (i in 0u64 until c.listLen(prog)) {
     val dn = c.listAt(prog, i)
     val k = c.kindOf(dn)
+    if (!c.isPreludeDecl(dn)) { checkDecl(c, dn) }
     // the prelude's declarations give way to the program's
     val shadowed = c.isPreludeDecl(dn) && c.a1(dn) == NONE &&
       (tabGet(this.symFun, c.a0(dn)) != NONE || tabGet(this.symConst, c.a0(dn)) != NONE ||
@@ -132,6 +138,14 @@ partial fun Em.collect(&mut this, c: &mut Ctx, prog: U32) {
       for (j in 0u64 until c.listLen(ms)) { this.addFun(c, c.listAt(ms, j)) }
     } else if (k == D_ENUM) {
       tabSet(this.symEnum, c.a0(dn), dn)
+      val vs = c.a1(dn)
+      for (v in 0u64 until c.listLen(vs)) {
+        val fl = c.a1(c.listAt(vs, v))
+        for (j in 0u64 until c.listLen(fl)) {
+          val fd = c.listAt(fl, j)
+          if (secOfType(c, this, c.a1(fd), 16u64) != 0u8) { c.errorNode(fd, b"an enum variant's fields are public (no `Secret`)") }
+        }
+      }
       val ms = c.a3(dn)
       for (j in 0u64 until c.listLen(ms)) { this.addFun(c, c.listAt(ms, j)) }
     } else if (k == D_CONST) {

@@ -445,6 +445,7 @@ partial fun xIdent(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut
   val s = c.a0(n)
   val li = e.findLocal(s)
   if (li != NONE.toU64()) {
+    useLocal(c, e, li, n)
     val t = e.lTy[li]
     val mode = e.lMode[li]
     val cid = e.lCid[li]
@@ -573,6 +574,7 @@ partial fun xUnary(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut
   val a = c.a1(n)
   if (op == TK_MINUS) {
     if (c.kindOf(a) == E_INT) { return xInt(c, e, d - 1u64, a, want, true, out) }
+    if (anySec(secOf(c, e, d - 1u64, a))) { secReject(c, n, b"no secret traps", b"checked `-` with a secret operand; write `0 -% x`") }
     var v = Bytes()
     val t = xE(c, e, d - 1u64, a, want, v)
     e.setPlace(false)
@@ -711,6 +713,7 @@ partial fun arithText(out: &mut Buf<U8>, e: &Em, op: U8, t: U32, a: &Bytes, b: &
 
 partial fun xBin(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut Buf<U8>): U32 decreases (d) {
   val op = c.a0(n).truncU8()
+  secBin(c, e, d - 1u64, n, op)
   val l = c.a1(n)
   val r = c.a2(n)
   if (op == TK_ANDAND || op == TK_OROR) {

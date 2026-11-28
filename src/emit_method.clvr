@@ -183,6 +183,9 @@ partial fun xMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mu
   if (isIntTy(rt0) || rt0 == TY_BOOL) {
     var kind = 0u64
     val to = convTarget(c, m, kind)
+    if (to != NONE && na == 0u64 && c.symLength(m) > 7u64 && c.symByte(m, 0u64) == 99u8 && c.symByte(m, 1u64) == 104u8 && anySec(secOf(c, e, d - 1u64, recv))) {
+      secReject(c, n, b"no secret traps", b"`.checked..()` of a secret (it traps when the value does not fit); use `.trunc..()`")
+    }
     if (to != NONE && na == 0u64) { return xConv(c, e, d - 1u64, n, rt0, to, kind, out) }
     if (m == S_toBool && rt0 != TY_BOOL) {
       var pre = Bytes()
@@ -746,6 +749,12 @@ partial fun xBufMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, want: U3
   var wkind = 0u64
   var wbe = 0u64
   val wbits = wordMethod(c, m, wkind, wbe)
+  if (wbits != 0u64 && na >= 1u64 && anySec(secOf(c, e, d - 1u64, c.a1(c.listAt(args, 0u64))))) {
+    secReject(c, n, b"no secret addresses", if (wkind == 3u64) b"secret store offset" else b"secret load offset")
+  }
+  if (wbits != 0u64 && wkind == 3u64 && na == 2u64 && anySec(secOf(c, e, d - 1u64, c.a1(c.listAt(args, 1u64)))) && (secOf(c, e, d - 1u64, recv) & SEC_ELEMS) == 0u8) {
+    secReject(c, n, b"no leak by typing", b"secret value stored into public memory")
+  }
   if (wbits != 0u64 && t != TY_ERR) {
     val wt = if (wbits == 8u64) TY_U8 else if (wbits == 16u64) TY_U16 else if (wbits == 32u64) TY_U32 else if (wbits == 64u64) TY_U64 else TY_U128
     var nb = Bytes()
@@ -892,6 +901,12 @@ partial fun xBufMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, want: U3
     out.append(b"); })")
     e.setPlace(false)
     return TY_UNIT
+  }
+  if (((c.symIs(m, b"fill") || m == S_push) && na == 1u64) || (m == S_insert && na == 2u64) || (c.symIs(m, b"resize") && na == 2u64)) {
+    val va = c.a1(c.listAt(args, na - 1u64))
+    if (anySec(secOf(c, e, d - 1u64, va)) && (secOf(c, e, d - 1u64, recv) & SEC_ELEMS) == 0u8) {
+      secReject(c, va, b"no leak by typing", b"secret value stored into public memory")
+    }
   }
   if ((c.symIs(m, b"fill") && na == 1u64) || (c.symIs(m, b"resize") && na == 2u64) || (m == S_insert && na == 2u64)) {
     // fill(v): every element; resize(n, v): to length n with copies of v; insert(i, v)

@@ -21,6 +21,21 @@ partial fun xMutPlace(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>
       m.append(b"`: it is a `&` parameter")
       c.errorNode(n, m)
     }
+    val pbase = e.regs[X_PARBASE]
+    if (pbase != 0u64 && li < pbase - 1u64 && mode != LM_CHUNK && mode != LM_ELEM && c.regs[R_QUIET] == 0u64) {
+      var m = Bytes()
+      m.append(b"`")
+      c.appendSym(m, s)
+      m.append(b"` is declared outside the `par for` body: the body may read it, but not assign it, write through it or borrow it as `&mut`")
+      c.errorNode(n, m)
+    }
+    if (mode == LM_VAL && s != S_this && !e.isCap(e.lTy[li])) {
+      var m = Bytes()
+      m.append(b"cannot change `")
+      c.appendSym(m, s)
+      m.append(b"`: it is a `val`")
+      c.errorNode(n, m)
+    }
     return xE(c, e, d - 1u64, n, NONE, out)
   }
   if (k == E_FIELD) {
@@ -359,6 +374,7 @@ partial fun Em.isChunkIdent(&this, c: &Ctx, n: U32): Bool {
 partial fun xIndex(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>): U32 decreases (d) {
   val base = c.a0(n)
   val idx = c.a1(n)
+  if (anySec(secOf(c, e, d - 1u64, idx))) { secReject(c, idx, b"no secret addresses", b"secret index") }
   if (e.isChunkIdent(c, base)) { return chunkIndex(c, e, d - 1u64, n, out) }
   val hoist = !c.isTrivial(base) && !c.isTrivial(idx)
   var pre = Bytes()

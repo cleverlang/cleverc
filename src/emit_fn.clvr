@@ -103,7 +103,10 @@ partial fun emitInstance(c: &mut Ctx, e: &mut Em, d: U64, fi: U32) {
   if (isExtern) { body.append(b"__attribute__((weak)) ") }
   body.append(sig)
   body.append(b" {\n")
-
+  // a recursive instance checks the stack at its entry (`stackGroups`)
+  body.append(b"#ifdef CLV_REC_")
+  appendU64(body, fi.toU64())
+  body.append(b"\nCLV_STACK_CHECK();\n#endif\n")
   body.append(prologue)
   val rq = c.reqs(decl)
   for (i in 0u64 until c.listLen(rq)) {
@@ -208,6 +211,7 @@ partial fun compileProgram(c: &mut Ctx, e: &mut Em, mode: U64): Bool {
   }
   drainWorklist(c, e)
   measureGroups(e)
+  stackGroups(e)
   c.regs[R_NERR] == 0u64
 }
 
@@ -332,7 +336,7 @@ partial fun ensureParse(c: &mut Ctx, e: &mut Em, d: U64, t: U32) decreases (d) {
     if (boxed) {
       body.append(b"v = (")
       body.append(ct)
-      body.append(b")clv_alloc(sizeof(*v)); v->rc = 1; ")
+      body.append(b")clv_cell_alloc(sizeof(*v)); v->rc = 1; ")
     }
     for (vi in 0u64 until c.variantCount(ed)) {
       if (vi > 0u64) { body.append(b"else ") }
@@ -402,7 +406,7 @@ partial fun harnessEntry(c: &mut Ctx, e: &mut Em, d: U64, out: &mut Buf<U8>) {
           an.append(b"a")
           appendU64(an, i)
           parseInto(c, e, d - 1u64, body, pt, an)
-          checkInvariantWith(c, e, d - 1u64, pt, an, body, b"CLV_T_BOUNDARY")
+          checkBoundary(c, e, d - 1u64, pt, an, body, 0u64)
           body.append(b"}\n")
           if (!e.isVoid(pt)) {
             if (i > 0u64 && call.len > 0u64 && call[call.len - 1u64] != 40u8) { call.append(b", ") }
@@ -416,13 +420,15 @@ partial fun harnessEntry(c: &mut Ctx, e: &mut Em, d: U64, out: &mut Buf<U8>) {
         if (e.isVoid(rt)) {
           body.append(b"    ")
           body.append(call)
-          body.append(b";\n    clv_bytes_append(o, (const uint8_t *)\"()\", 2);\n")
+          body.append(b";\n    clv_heap_unlimit();\n    clv_bytes_append(o, (const uint8_t *)\"()\", 2);\n")
         } else {
           body.append(b"    ")
           e.cType(body, rt)
           body.append(b" r = ")
           body.append(call)
-          body.append(b";\n    ")
+          // the rendering of the results is the host's (`clever run` prints them outside the
+          // program's heap): no limit for it
+          body.append(b";\n    clv_heap_unlimit();\n    ")
           showStmt(c, e, d - 1u64, body, rt, b"r")
           body.append(b"\n")
           if (isHeap(c, e, d - 1u64, rt)) {
@@ -668,6 +674,113 @@ partial fun measureEntry(c: &mut Ctx, e: &mut Em, d: U64, fi: U32, dec: U32, out
   out.append(b", m_, ")
   appendU64(out, items.len)
   out.append(b"); }\n")
+}
+
+// the instances on a cycle of the call graph (SPEC-v3 §2.5: native code checks the stack at
+// the entry of every recursive function, else the trap `stack overflow`): `#define CLV_REC_<fi>`
+// for each, found as the strongly connected components (Tarjan's algorithm, iterative) with
+// more than one member or a call of itself
+partial fun stackGroups(e: &mut Em) {
+  val n = e.fiNode.len
+  var start = Buf<U64>()
+  for (i in 0u64 until n + 1u64) { start.push(0u64) }
+  for (k in 0u64 until e.callFrom.len) {
+    val f = e.callFrom[k].toU64()
+    if (f < n && e.callTo[k].toU64() < n) { start[f + 1u64] = start[f + 1u64] + 1u64 }
+  }
+  for (i in 0u64 until n) { start[i + 1u64] = start[i + 1u64] + start[i] }
+  var fill = Buf<U64>()
+  for (i in 0u64 until n) { fill.push(start[i]) }
+  var adj = Buf<U32>()
+  for (k in 0u64 until start[n]) { adj.push(0u32) }
+  var selfCall = Buf<U8>()
+  for (i in 0u64 until n) { selfCall.push(0u8) }
+  for (k in 0u64 until e.callFrom.len) {
+    val f = e.callFrom[k].toU64()
+    val t = e.callTo[k].toU64()
+    if (f < n && t < n) {
+      adj[fill[f]] = e.callTo[k]
+      fill[f] = fill[f] + 1u64
+      if (f == t) { selfCall[f] = 1u8 }
+    }
+  }
+  val none = 0xFFFFFFFFFFFFFFFFu64
+  var index = Buf<U64>()
+  var low = Buf<U64>()
+  var onStack = Buf<U8>()
+  var rec = Buf<U8>()
+  for (i in 0u64 until n) {
+    index.push(none)
+    low.push(0u64)
+    onStack.push(0u8)
+    rec.push(selfCall[i])
+  }
+  var stk = Buf<U64>()      // Tarjan's stack
+  var cs = Buf<U64>()       // the depth-first walk: node, next edge
+  var ce = Buf<U64>()
+  var next = 0u64
+  for (root in 0u64 until n) {
+    if (index[root] == none) {
+      index[root] = next
+      low[root] = next
+      next = next + 1u64
+      stk.push(root)
+      onStack[root] = 1u8
+      cs.push(root)
+      ce.push(start[root])
+      while (cs.len > 0u64) {
+        val v = cs[cs.len - 1u64]
+        val k = ce[ce.len - 1u64]
+        if (k < start[v + 1u64]) {
+          ce[ce.len - 1u64] = k + 1u64
+          val w = adj[k].toU64()
+          if (index[w] == none) {
+            index[w] = next
+            low[w] = next
+            next = next + 1u64
+            stk.push(w)
+            onStack[w] = 1u8
+            cs.push(w)
+            ce.push(start[w])
+          } else if (onStack[w] == 1u8 && index[w] < low[v]) {
+            low[v] = index[w]
+          }
+        } else {
+          cs.truncate(cs.len - 1u64)
+          ce.truncate(ce.len - 1u64)
+          if (cs.len > 0u64) {
+            val u = cs[cs.len - 1u64]
+            if (low[v] < low[u]) { low[u] = low[v] }
+          }
+          if (low[v] == index[v]) {
+            // v roots a component: pop it
+            var size = 0u64
+            var first = stk.len
+            while (first > 0u64 && stk[first - 1u64] != v) { first = first - 1u64 }
+            if (first > 0u64) { first = first - 1u64 }
+            size = stk.len - first
+            for (j in first until stk.len) {
+              val x = stk[j]
+              onStack[x] = 0u8
+              if (size > 1u64) { rec[x] = 1u8 }
+            }
+            stk.truncate(first)
+          }
+        }
+      }
+    }
+  }
+  var defs = Bytes()
+  for (i in 0u64 until n) {
+    if (rec[i] == 1u8) {
+      defs.append(b"#define CLV_REC_")
+      appendU64(defs, i)
+      defs.push(10u8)
+    }
+  }
+  defs.append(e.cProtos)
+  e.cProtos.clear()
+  e.cProtos.append(defs)
 }
 
 // the recursive groups of the measured instances: `#define CLV_GRP_<fi> <group>`, the group

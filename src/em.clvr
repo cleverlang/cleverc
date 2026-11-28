@@ -76,7 +76,8 @@ const X_HASLAMBDA: U64 = 12u64 // the function being emitted contains a lambda (
 const X_TYDEPTH: U64 = 13u64  // nesting of ensureType (pending buffer element types)
 const X_RETSEC: U64 = 14u64   // the declared label of the current function's result (255: not checked)
 const X_PARBASE: U64 = 15u64  // inside a `par for` body: the number of locals declared outside it (0: none)
-const X_COUNT: U64 = 16u64
+const X_MOVE: U64 = 16u64     // the node an owned use moves out of its local instead of sharing
+const X_COUNT: U64 = 17u64
 
 // local modes
 const LM_VAL: U8 = 0u8       // an immutable local (C variable)
@@ -88,7 +89,7 @@ const LM_ELEM: U8 = 5u8      // an element view of a buffer (type T): C `clv_buf
 
 partial fun newEm(): Em {
   var regs = Buf<U64>()
-  for (i in 0u64 until X_COUNT) { regs.push(0u64) }
+  for (i in 0u64 until X_COUNT) { regs.push(if (i == X_MOVE) NONE.toU64() else 0u64) }
   Em(regs, Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U8>(), Buf<U8>(), Buf<U8>(),
     Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Bytes(), Bytes(), Bytes(), Bytes(),
     Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(),

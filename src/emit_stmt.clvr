@@ -472,7 +472,17 @@ partial fun xLet(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U3
   var want = NONE
   if (c.a1(s) != NONE) { want = resolveType(c, e, d - 1u64, c.a1(s)) }
   var v = Bytes()
+  // `val b = a` with `a` an owned heap local: a move (`takeLocal`), `a` cleared after it
+  val tli = takeLocal(c, e, d - 1u64, c.a2(s))
+  val savedMove = e.regs[X_MOVE]
+  if (tli != NONE.toU64()) { e.regs[X_MOVE] = c.a2(s).toU64() }
   var t = xVal(c, e, d - 1u64, c.a2(s), want, v)
+  e.regs[X_MOVE] = savedMove
+  if (tli != NONE.toU64()) {
+    var cl = Bytes()
+    clearLocal(c, e, tli, cl)
+    v = wrapClear(v, cl)
+  }
   if (want != NONE) { t = want }
   if (t == TY_NULLT) {
     c.errorNode(s, b"cannot infer the type of `null`; add a type annotation")
@@ -569,7 +579,18 @@ partial fun xAssign1(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>)
     if (!e.isPlace()) { c.errorNode(target, b"cannot assign to this expression") }
     out.append(pre)
     var v = Bytes()
+    // `x = a` with `a` an owned heap local (not `x` itself): a move, `a` cleared after it
+    val self = c.kindOf(target) == E_IDENT && c.kindOf(value) == E_IDENT && c.a0(target) == c.a0(value)
+    val tli = if (self) NONE.toU64() else takeLocal(c, e, d - 1u64, value)
+    val savedMove = e.regs[X_MOVE]
+    if (tli != NONE.toU64()) { e.regs[X_MOVE] = value.toU64() }
     val vt = xVal(c, e, d - 1u64, value, if (tt == TY_ERR) NONE else tt, v)
+    e.regs[X_MOVE] = savedMove
+    if (tli != NONE.toU64()) {
+      var cl = Bytes()
+      clearLocal(c, e, tli, cl)
+      v = wrapClear(v, cl)
+    }
     if (e.isVoid(vt)) {
       out.append(v)
       out.append(b"; }\n")

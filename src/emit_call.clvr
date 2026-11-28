@@ -458,7 +458,13 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
         argv.append(pv)
       } else {
         var v = Bytes()
+        // an owned heap local passed by value is moved into the call (cleared after it)
+        val tli = if (i == 0u64 && recv != NONE) NONE.toU64() else takeLocal(c, e, d - 1u64, a)
+        val savedMove = e.regs[X_MOVE]
+        if (tli != NONE.toU64()) { e.regs[X_MOVE] = a.toU64() }
         if (c.kindOf(a) == E_LAMBDA) { xLambda(c, e, d - 1u64, a, pt, false, v) } else { xVal(c, e, d - 1u64, a, pt, v) }
+        e.regs[X_MOVE] = savedMove
+        if (tli != NONE.toU64()) { clearLocal(c, e, tli, post) }
         if (hoist && !c.isTrivial(a)) {
           val k = e.newTmp()
           ensureType(c, e, d - 1u64, pt)
@@ -723,7 +729,7 @@ partial fun xVariant(c: &mut Ctx, e: &mut Em, d: U64, n: U32, ed: U32, vs: U32, 
     cTmp(x, k)
     x.append(b" = (struct clv_t")
     appendU64(x, t.toU64())
-    x.append(b" *)clv_alloc(sizeof(struct clv_t")
+    x.append(b" *)clv_cell_alloc(sizeof(struct clv_t")
     appendU64(x, t.toU64())
     x.append(b")); ")
     cTmp(x, k)
@@ -744,6 +750,9 @@ partial fun xVariant(c: &mut Ctx, e: &mut Em, d: U64, n: U32, ed: U32, vs: U32, 
         x.append(b"; ")
       }
     }
+    var tv = Bytes()
+    cTmp(tv, k)
+    boxFields(c, e, d - 1u64, x, t, tv, true)
     cTmp(x, k)
     x.append(b"; })")
   } else {
@@ -1227,6 +1236,83 @@ partial fun xIntrinsic(c: &mut Ctx, e: &mut Em, d: U64, n: U32, s: U32, args: U3
 // `if (!(requires)) trap` for value-class type `t` held in C place `v` (fields bound by name)
 partial fun checkInvariant(c: &mut Ctx, e: &mut Em, d: U64, t: U32, v: &Bytes, out: &mut Buf<U8>) decreases (d) {
   checkInvariantWith(c, e, d - 1u64, t, v, out, b"CLV_T_CONTRACT")
+}
+
+// a value that crosses a boundary (a harness argument): the invariants of every value class in
+// it, nested ones included (fields, `Some` payloads, array elements, enum payloads), else the
+// trap `invalid value at a boundary` (SPEC-v3 §1.2, §1.3)
+partial fun checkBoundary(c: &mut Ctx, e: &mut Em, d: U64, t: U32, v: &Bytes, out: &mut Buf<U8>, depth: U64) decreases (d) {
+  if (depth > 16u64 || e.isVoid(t)) { return }
+  val k = e.tk(t)
+  if (k == K_DATA) {
+    val fl = e.fieldsOf(c, t, 0u64)
+    for (i in 0u64 until c.listLen(fl)) {
+      val ft = fieldTy(c, e, d - 1u64, t, 0u64, i)
+      val p = fieldPlace(c, e, t, 0u64, i, v)
+      checkBoundary(c, e, d - 1u64, ft, p, out, depth + 1u64)
+    }
+    checkInvariantWith(c, e, d - 1u64, t, v, out, b"CLV_T_BOUNDARY")
+  } else if (k == K_OPT) {
+    var inner = Bytes()
+    var pv = Bytes()
+    pv.append(v)
+    pv.append(b".v")
+    checkBoundary(c, e, d - 1u64, e.ta(t), pv, inner, depth + 1u64)
+    if (inner.len > 0u64) {
+      out.append(b"if (")
+      out.append(v)
+      out.append(b".some) { ")
+      out.append(inner)
+      out.append(b"} ")
+    }
+  } else if (k == K_ARRAY) {
+    var inner = Bytes()
+    var el = Bytes()
+    el.append(v)
+    el.append(b".a[i")
+    appendU64(el, depth)
+    el.append(b"_]")
+    checkBoundary(c, e, d - 1u64, e.ta(t), el, inner, depth + 1u64)
+    if (inner.len > 0u64) {
+      out.append(b"for (uint64_t i")
+      appendU64(out, depth)
+      out.append(b"_ = 0; i")
+      appendU64(out, depth)
+      out.append(b"_ < ")
+      appendU64(out, e.tb(t).toU64())
+      out.append(b"; i")
+      appendU64(out, depth)
+      out.append(b"_++) { ")
+      out.append(inner)
+      out.append(b"} ")
+    }
+  } else if (k == K_ENUM && !isBoxedEnum(c, e, d - 1u64, t)) {
+    val ed = e.ta(t)
+    var inner = Bytes()
+    for (vi in 0u64 until c.variantCount(ed)) {
+      val fl = e.fieldsOf(c, t, vi)
+      var vb = Bytes()
+      for (i in 0u64 until c.listLen(fl)) {
+        val ft = fieldTy(c, e, d - 1u64, t, vi, i)
+        val p = fieldPlace(c, e, t, vi, i, v)
+        checkBoundary(c, e, d - 1u64, ft, p, vb, depth + 1u64)
+      }
+      if (vb.len > 0u64) {
+        inner.append(b"case ")
+        appendU64(inner, vi)
+        inner.append(b": ")
+        inner.append(vb)
+        inner.append(b"break; ")
+      }
+    }
+    if (inner.len > 0u64) {
+      out.append(b"switch (")
+      out.append(v)
+      out.append(b".tag) { ")
+      out.append(inner)
+      out.append(b"default: break; } ")
+    }
+  }
 }
 
 partial fun checkInvariantWith(c: &mut Ctx, e: &mut Em, d: U64, t: U32, v: &Bytes, out: &mut Buf<U8>, trap: &Bytes) decreases (d) {

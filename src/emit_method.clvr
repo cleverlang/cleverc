@@ -109,9 +109,9 @@ partial fun xMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mu
         out.append(v)
         out.append(b")")
       } else {
-        out.append(b"((void)(")
+        out.append(b"clv_buf_allocu(")
         out.append(v)
-        out.append(b"), (clv_buf *)0)")
+        out.append(b", 1)")
       }
       e.setPlace(false)
       return TY_BYTES
@@ -544,8 +544,25 @@ partial fun xBufMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, want: U3
     return ot
   }
   if (c.symIs(m, b"toBuf") && na == 0u64) {
-    // a copy (buffers are copy-on-write: a second reference)
-    return xVal(c, e, d - 1u64, recv, if (t == TY_STRING) TY_BYTES else t, out)
+    // a copy: a new block of `len` elements (the heap elements shared), as the reference's
+    // `toBuf` allocates one (SPEC-v3 §2.4)
+    val bt = if (t == TY_STRING) TY_BYTES else t
+    var v = Bytes()
+    val rt = xVal(c, e, d - 1u64, recv, bt, v)
+    if (!e.isBufLike(rt)) {
+      out.append(v)
+      return rt
+    }
+    ensureHeapHelpers(c, e, d - 1u64, rt)
+    out.append(b"({ clv_buf *tb_ = ")
+    out.append(v)
+    out.append(b"; clv_buf *r_ = clv_buf_sub_copy(tb_, 0, clv_len(tb_), ")
+    elemDupFn(c, e, d - 1u64, out, rt)
+    out.append(b"); ")
+    helperName(out, b"drop", rt)
+    out.append(b"(tb_); r_; })")
+    e.setPlace(false)
+    return rt
   }
   if (m == S_len && na == 0u64) {
     var pre = Bytes()
@@ -979,6 +996,10 @@ partial fun xBufMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, want: U3
       elemDupFn(c, e, d - 1u64, out, t)
       out.append(b", ")
       if (heap) { helperName(out, b"dropp", el) } else { out.append(b"0") }
+      out.append(b"); if (n_ > clv_len(*p_)) clv_buf_reserve(p_, n_, sizeof(")
+      e.cType(out, el)
+      out.append(b"), ")
+      elemDupFn(c, e, d - 1u64, out, t)
       out.append(b"); while (clv_len(*p_) < n_) { *(")
       e.cType(out, el)
       out.append(b" *)clv_buf_push_slot(p_, sizeof(")

@@ -533,6 +533,44 @@ partial fun moveOf(c: &mut Ctx, e: &mut Em, d: U64, x: U32) {
   e.lMoved[li] = x + 1u32
 }
 
+// can the owned use of node `x` move the local it names instead of sharing it? (SPEC-v3 §2.3:
+// the reference moves, so the callee sees a unique block and frees it at its own drop.) The
+// local is an owned heap local that nothing reads after the move: not a shared handle, not
+// captured by a lambda (the function has none), not an outer local of a `par for` body. Its
+// index, or NONE; the caller clears the local (`clearLocal`) once the owned use is evaluated.
+partial fun takeLocal(c: &mut Ctx, e: &mut Em, d: U64, x: U32): U64 {
+  if (x == NONE || c.kindOf(x) != E_IDENT || e.regs[X_HASLAMBDA] != 0u64) { return NONE.toU64() }
+  val li = e.findLocal(c.a0(x))
+  if (li == NONE.toU64()) { return li }
+  val mode = e.lMode[li]
+  if (mode != LM_VAL && mode != LM_VAR) { return NONE.toU64() }
+  if (e.isHandle(li) || li < e.regs[X_PARBASE]) { return NONE.toU64() }
+  if (!isHeap(c, e, d - 1u64, e.lTy[li])) { return NONE.toU64() }
+  li
+}
+
+// clear local `li` after a move out of it: its drop at the end of its scope does nothing
+partial fun clearLocal(c: &Ctx, e: &Em, li: U64, out: &mut Buf<U8>) {
+  out.append(b"memset(&")
+  cLocal(c, out, e.lCid[li], e.lSym[li])
+  out.append(b", 0, sizeof ")
+  cLocal(c, out, e.lCid[li], e.lSym[li])
+  out.append(b"); ")
+}
+
+// the value `v` (C text) followed by `clear` (statements), as one expression
+partial fun wrapClear(v: &Bytes, clear: &Bytes): Bytes {
+  var r = Bytes()
+  r.append(b"({ __typeof__(")
+  r.append(v)
+  r.append(b") mv_ = ")
+  r.append(v)
+  r.append(b"; ")
+  r.append(clear)
+  r.append(b"mv_; })")
+  r
+}
+
 // the state of the moves (a copy)
 partial fun Em.moveState(&mut this): Buf<U32> {
   this.syncMoved()

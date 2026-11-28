@@ -246,15 +246,25 @@ partial fun cStringBody(out: &mut Buf<U8>, bs: &Bytes, off: U64, n: U64) {
   }
 }
 
-// `clv_bytes_lit("...", n)` for literal `lid`
+// literal `lid`: an immortal block in static memory (as the reference's data segments, SPEC-v3
+// §2.4: its count starts at 2^62, so sharing and dropping it never free it and a write copies
+// it first; it costs no heap); the empty buffer when empty
 partial fun Ctx.cBytesLit(&this, out: &mut Buf<U8>, lid: U32) {
   val off = this.litOff[lid.toU64()].toU64()
   val n = this.litLen[lid.toU64()].toU64()
-  out.append(b"clv_bytes_lit(\"")
-  cStringBody(out, this.lit, off, n)
-  out.append(b"\", ")
+  if (n == 0u64) {
+    out.append(b"((clv_buf *)0)")
+    return
+  }
+  out.append(b"({ static struct { clv_buf h; uint8_t d[")
   appendU64(out, n)
-  out.append(b")")
+  out.append(b"]; } lit_ = { { INT64_C(1) << 62, ")
+  appendU64(out, n)
+  out.append(b"u, ")
+  appendU64(out, n)
+  out.append(b"u, 1u }, \"")
+  cStringBody(out, this.lit, off, n)
+  out.append(b"\" }; &lit_.h; })")
 }
 
 // a C constant of integer type `t` with the 128-bit value (hi, lo), negated if `neg`

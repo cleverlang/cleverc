@@ -17,7 +17,10 @@ partial fun xVal(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut B
   val t = xE(c, e, d - 1u64, n, inner, code)
   val place = e.isPlace()
   var v = Bytes()
-  if (place && isHeap(c, e, d - 1u64, t)) {
+  if (place && n == e.regs[X_MOVE].truncU32() && n != NONE) {
+    // a move (`takeLocal`): the local's reference itself; the caller clears the local
+    v.append(code)
+  } else if (place && isHeap(c, e, d - 1u64, t)) {
     ensureHeapHelpers(c, e, d - 1u64, t)
     helperName(v, b"dup", t)
     v.push(40u8)

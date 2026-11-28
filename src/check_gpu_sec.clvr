@@ -84,6 +84,10 @@ partial fun computeFacts(c: &mut Ctx, e: &mut Em, k: &mut Ck) {
         var w = Bytes()
         if (heapSite(c, k, n, w)) { b = b | FX_HEAP }
         if (isAtomicCall(c, k, n)) { b = b | FX_SHARED | FX_HEAP }
+        if (c.kindOf(n) == E_CALL) {
+          val ld = tabGet(e.symData, c.a0(n))
+          if (ld != NONE && (c.flags(ld) & FL_LOCKED) != 0u32 && !bindsName(c, k, n, c.a0(n))) { b = b | FX_SHARED | FX_HEAP }
+        }
         if (c.kindOf(n) == S_CHUNKS && loopKind(c, n) == 2u8) { b = b | FX_GPU }
         val cal = if (n.toU64() < k.callee.len) k.callee[n.toU64()] else NONE
         if (cal != NONE && (c.flags(cal) & FL_EXTERN) != 0u32) { b = b | FX_EXTERN }
@@ -611,4 +615,199 @@ partial fun isConstBound(c: &Ctx, k: &Ck, x: U32): Bool {
   if (c.kindOf(x) == E_INT) { return true }
   if (c.kindOf(x) == E_IDENT) { return !bindsName(c, k, x, c.a0(x)) }
   false
+}
+
+// ---- typed rules: GPU captures and the secrecy of lambdas, tuples and intrinsics ---------------
+
+partial fun secHook(c: &mut Ctx, e: &mut Em, k: &mut Ck, n: U32) {
+  val nk = c.kindOf(n)
+  if (nk == S_CHUNKS && loopKind(c, n) == 2u8) { gpuTyped(c, e, k, n) }
+  else if (nk == E_IF && k.ancestorKind(c, n, E_LAMBDA) != NONE) {
+    secCond(c, e, 1000u64, c.a0(n), b"secret condition of `if`")
+  } else if (nk == E_CALL) {
+    val s = c.a0(n)
+    if (c.symIs(s, b"declassify") && tabGet(e.symFun, s) == NONE && c.listLen(c.a1(n)) == 1u64) {
+      val a = c.listAt(c.a1(n), 0u64)
+      val t = quietType(c, e, 1000u64, if (c.kindOf(a) == A_ARG) c.a1(a) else a, NONE)
+      if (t != TY_ERR && t >= TY_FIXED && (e.tk(t) == K_ARRAY || e.tk(t) == K_BUF)) {
+        c.errorNode(n, b"`declassify` takes a scalar or a Vec; declassify the elements one by one")
+        return
+      }
+    }
+    val f = tabGet(e.symFun, s)
+    if (f != NONE && c.kindOf(f) == D_FUN && (c.flags(f) & FL_HW) != 0u32) { hwMutRule(c, e, n, f) }
+    if (f != NONE && c.kindOf(f) == D_FUN) { fnArgLabels(c, e, k, n, f) }
+  }
+  val decl = k.regs[K_FUN].truncU32()
+  if (decl != NONE && c.a4(decl) == n) { tupleResultLabels(c, e, decl, n) }
+  if (nk == S_RET && decl != NONE && c.a0(n) != NONE && k.ancestorKind(c, n, E_LAMBDA) == NONE) { tupleResultLabels(c, e, decl, c.a0(n)) }
+}
+
+partial fun gpuTyped(c: &mut Ctx, e: &mut Em, k: &mut Ck, n: U32) {
+  // F64 sources
+  val srcs = c.a1(n)
+  for (i in 0u64 until c.listLen(srcs)) {
+    val src = c.a1(c.listAt(srcs, i))
+    val r = placeRoot(c, sourceBase(c, src), 16u64)
+    if (r != NONE) {
+      val li = e.findLocal(r)
+      if (li != NONE.toU64()) {
+        val t = e.lTy[li]
+        if (t != TY_ERR && t >= TY_FIXED && (e.tk(t) == K_BUF || e.tk(t) == K_ARRAY) && e.ta(t) == TY_F64) {
+          c.errorNode(src, b"F64 is not available in Metal kernels (SPEC-v3 §5.2): use F32 in `par(gpu)` code")
+          return
+        }
+      }
+    }
+  }
+  // captures of the body
+  var body = Buf<U32>()
+  for (i in 0u64 until c.listLen(c.a2(n))) { subtree(c, c.listAt(c.a2(n), i), body) }
+  for (i in 0u64 until body.len) {
+    val x = body[i]
+    if (c.kindOf(x) == E_IDENT) {
+      val b = bindingNode(c, k, x, c.a0(x))
+      if (b != NONE && !k.isWithin(b, n)) {
+        val li = e.findLocal(c.a0(x))
+        if (li != NONE.toU64() && (e.lTy[li] == TY_U128 || e.lTy[li] == TY_I128)) {
+          var m = Bytes()
+          m.append(b"par(gpu): the body captures ")
+          msgSym(c, m, c.a0(x))
+          m.append(b", a ")
+          intName(m, e.lTy[li])
+          m.append(b"; capture its two halves instead")
+          c.errorNode(x, m)
+          return
+        }
+        if (li != NONE.toU64() && e.lTy[li] == TY_F64) {
+          c.errorNode(x, b"F64 is not available in Metal kernels (SPEC-v3 §5.2): use F32 in `par(gpu)` code")
+          return
+        }
+      }
+    }
+  }
+}
+
+// an intrinsic that takes a secret writes public memory through a `&mut` parameter
+partial fun hwMutRule(c: &mut Ctx, e: &mut Em, n: U32, f: U32) {
+  val args = c.a1(n)
+  val ps = c.a2(f)
+  var anySecret = false
+  for (i in 0u64 until c.listLen(args)) {
+    val a = c.listAt(args, i)
+    if (anySec(placeSec(c, e, 100u64, if (c.kindOf(a) == A_ARG) c.a1(a) else a)) && placeIsSecret(c, e, if (c.kindOf(a) == A_ARG) c.a1(a) else a)) { anySecret = true }
+  }
+  if (!anySecret) { return }
+  for (i in 0u64 until c.listLen(args)) {
+    if (i < c.listLen(ps) && c.a1(c.listAt(ps, i)) == 2u32) {
+      val a = c.listAt(args, i)
+      val ax = if (c.kindOf(a) == A_ARG) c.a1(a) else a
+      if (!placeIsSecret(c, e, ax)) {
+        var m = Bytes()
+        m.append(b"no leak by typing: public memory borrowed as the `&mut` parameter ")
+        msgSym(c, m, c.a0(c.listAt(ps, i)))
+        m.append(b" of the intrinsic ")
+        msgSym(c, m, c.a0(f))
+        m.append(b", which also takes a secret")
+        c.errorNode(ax, m)
+        return
+      }
+    }
+  }
+}
+
+// does the place hold secret data (by its local's declared label)?
+partial fun placeIsSecret(c: &mut Ctx, e: &mut Em, x: U32): Bool {
+  val r = placeRoot(c, x, 16u64)
+  if (r == NONE) { return anySec(secOf(c, e, 100u64, x)) }
+  val li = e.findLocal(r)
+  li != NONE.toU64() && e.localSec(li) != 0u8
+}
+
+// a function passed to a template parameter of another function type: the two agree on which
+// parameters and results are `Secret`
+partial fun fnArgLabels(c: &mut Ctx, e: &mut Em, k: &Ck, n: U32, f: U32) {
+  val args = c.a1(n)
+  val ps = c.a2(f)
+  for (i in 0u64 until c.listLen(args)) {
+    if (i < c.listLen(ps)) {
+      val want = c.a2(c.listAt(ps, i))
+      val a = c.listAt(args, i)
+      val ax = if (c.kindOf(a) == A_ARG) c.a1(a) else a
+      if (want != NONE && c.kindOf(want) == T_FN && c.kindOf(ax) == E_IDENT) {
+        val b = bindingNode(c, k, ax, c.a0(ax))
+        if (b != NONE && c.kindOf(b) == P_PARAM && c.a2(b) != NONE && c.kindOf(c.a2(b)) == T_FN) {
+          if (!sameSecretShape(c, e, want, c.a2(b))) {
+            var m = Bytes()
+            m.append(b"no leak by typing: the function types of ")
+            msgSym(c, m, c.a0(ax))
+            m.append(b" and of the parameter ")
+            msgSym(c, m, c.a0(c.listAt(ps, i)))
+            m.append(b" of ")
+            msgSym(c, m, c.a0(f))
+            m.append(b" differ in which of their parameters and results are `Secret`")
+            c.errorNode(ax, m)
+            return
+          }
+        }
+      }
+    }
+  }
+}
+
+partial fun sameSecretShape(c: &Ctx, e: &Em, a: U32, b: U32): Bool {
+  val la = c.a0(a)
+  val lb = c.a0(b)
+  if (c.listLen(la) != c.listLen(lb)) { return true }
+  for (i in 0u64 until c.listLen(la)) {
+    if (anySec(secOfType(c, e, c.listAt(la, i), 16u64)) != anySec(secOfType(c, e, c.listAt(lb, i), 16u64))) { return false }
+  }
+  anySec(secOfType(c, e, c.a1(a), 16u64)) == anySec(secOfType(c, e, c.a1(b), 16u64))
+}
+
+// the result of a lambda given to a template parameter: a secret where the function type says
+// public is a leak
+partial fun lambdaSecRules(c: &mut Ctx, e: &mut Em, k: &Ck, lam: U32, ft: U32) {
+  val l = c.a1(lam)
+  val m = c.listLen(l)
+  if (m == 0u64 || c.regs[R_NERR] != 0u64) { return }
+  val last = c.listAt(l, m - 1u64)
+  if (c.kindOf(last) != S_EXPR) { return }
+  val want = secOfType(c, e, c.a1(ft), 16u64)
+  if (typeHasParam(c, e, c.a1(ft), 16u64)) { return }
+  val got = secOf(c, e, 100u64, c.a0(last))
+  secFlow(c, c.a0(last), got, want, b"secret value returned from a function value whose result is public (the parameter's function type)")
+}
+
+// a tuple result: each component's label against the declared one
+partial fun tupleResultLabels(c: &mut Ctx, e: &mut Em, decl: U32, x0: U32) {
+  val rt = c.a3(decl)
+  if (rt == NONE || c.kindOf(rt) != T_TUPLE || (c.flags(decl) & FL_HW) != 0u32) { return }
+  var x = x0
+  if (c.kindOf(x) == E_BLOCK) {
+    val l = c.a0(x)
+    if (c.listLen(l) == 0u64) { return }
+    val last = c.listAt(l, c.listLen(l) - 1u64)
+    if (c.kindOf(last) != S_EXPR) { return }
+    x = c.a0(last)
+  }
+  if (c.kindOf(x) != E_TUPLE) { return }
+  val comps = c.a0(rt)
+  val es = c.a0(x)
+  for (i in 0u64 until c.listLen(es)) {
+    if (i < c.listLen(comps)) {
+      val want = secOfType(c, e, c.listAt(comps, i), 16u64)
+      val got = secOf(c, e, 100u64, c.listAt(es, i))
+      if ((got & (0xFFu8 ^ want)) != 0u8) {
+        var m = Bytes()
+        m.append(b"secret value returned from ")
+        msgSym(c, m, c.a0(decl))
+        m.append(b", whose result is public (component ")
+        appendU64(m, i)
+        m.append(b")")
+        secReject(c, c.listAt(es, i), b"no leak by typing", m)
+        return
+      }
+    }
+  }
 }

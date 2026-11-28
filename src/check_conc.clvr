@@ -70,7 +70,8 @@ partial fun useKind(c: &Ctx, e: &Em, k: &Ck, x: U32): U8 {
   var child = x
   var p = k.parentOf(x)
   // the place the identifier is the root of
-  while (p != NONE && (c.kindOf(p) == E_INDEX || c.kindOf(p) == E_FIELD || c.kindOf(p) == E_TUPFIELD) && c.a0(p) == child) {
+  while (p != NONE && (c.kindOf(p) == E_INDEX || c.kindOf(p) == E_FIELD || c.kindOf(p) == E_TUPFIELD ||
+      (c.kindOf(p) == E_METHOD && c.a1(p) == S_sub && c.listLen(c.a2(p)) == 2u64)) && c.a0(p) == child) {
     child = p
     p = k.parentOf(p)
   }
@@ -595,5 +596,59 @@ partial fun concParCall(c: &mut Ctx, e: &mut Em, k: &mut Ck, n: U32) {
     }
     parBodyRules(c, e, k, comp, b"par(..)")
     if (c.regs[R_NERR] != 0u64) { return }
+  }
+}
+
+// ---- typed rules (the typed walk) -------------------------------------------------------------
+
+// a record whose heap fields are flat buffers (Bytes, String, Buf of scalars), or such a buffer
+partial fun isFlatHeap(c: &mut Ctx, e: &mut Em, t: U32, depth: U64): Bool decreases (depth) {
+  if (depth == 0u64) { return false }
+  if (isSendable(e, t)) { return true }
+  if (t >= TY_FIXED && e.tk(t) == K_BUF) { return !isHeap(c, e, 100u64, e.ta(t)) }
+  if (t >= TY_FIXED && e.tk(t) == K_DATA) {
+    val fl = e.fieldsOf(c, t, 0u64)
+    for (i in 0u64 until c.listLen(fl)) {
+      val ft = fieldTy(c, e, 100u64, t, 0u64, i)
+      if (ft != TY_ERR && isHeap(c, e, 100u64, ft) && !isFlatHeap(c, e, ft, depth - 1u64)) { return false }
+    }
+    return true
+  }
+  !isHeap(c, e, 100u64, t)
+}
+
+partial fun concHook(c: &mut Ctx, e: &mut Em, k: &mut Ck, n: U32) {
+  if (!isCallOf(c, n, S_spawn) || e.findLocal(S_spawn) != NONE.toU64()) { return }
+  val b = callBlock(c, n)
+  if (b == NONE) { return }
+  // what a task returns
+  val t = quietType(c, e, 1000u64, b, NONE)
+  if (t != TY_ERR && t != TY_NEVER && !isSendable(e, t)) {
+    var m = Bytes()
+    m.append(b"not implemented yet: a task whose result has type ")
+    typeName(c, e, 100u64, m, t)
+    m.append(b" (a task returns scalars, `Bytes`, `String` and `Buf`s of scalars or Unit)")
+    c.errorNode(n, m)
+    return
+  }
+  // what a task changes of its parent
+  var cs = Buf<U32>()
+  capturesOf(c, k, b, n, cs)
+  for (i in 0u64 until cs.len) {
+    val x = cs[i]
+    if (useKind(c, e, k, x) == 1u8) {
+      val li = e.findLocal(c.a0(x))
+      if (li != NONE.toU64()) {
+        val lt = e.lTy[li]
+        if (lt != TY_ERR && isHeap(c, e, 100u64, lt) && !isFlatHeap(c, e, lt, 8u64)) {
+          var m = Bytes()
+          m.append(b"not implemented yet: a task that changes the heap value ")
+          msgSym(c, m, c.a0(x))
+          m.append(b" of its parent (a task may change a flat buffer or a record of such buffers)")
+          c.errorNode(x, m)
+          return
+        }
+      }
+    }
   }
 }

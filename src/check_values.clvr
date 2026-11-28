@@ -26,7 +26,7 @@ partial fun checkValues(c: &mut Ctx, e: &mut Em, k: &mut Ck) {
       for (q in 0u64 until targs.len) {
         if (targs[q] == ts[j]) { isTarg = true }
       }
-      if (c.regs[R_NERR] == 0u64 && !isTarg) { valueTypeRules(c, e, k, dn, ts[j], 16u64, true) }
+      if (c.regs[R_NERR] == 0u64) { valueTypeRules(c, e, k, dn, ts[j], 16u64, !isTarg) }
     }
     if (c.regs[R_NERR] != 0u64) { return }
     if (dk == D_FUN) { funValueRules(c, e, k, dn) }
@@ -119,17 +119,30 @@ partial fun valueTypeRules(c: &mut Ctx, e: &mut Em, k: &Ck, dn: U32, tn: U32, de
       c.errorNode(tn, b"a tuple cannot be a field of an enum, Option or Result")
       return
     }
-    if (s == S_Array && c.listLen(args) >= 1u64) { arrayElemRule(c, e, tn, c.listAt(args, 0u64)) }
-    for (i in 0u64 until c.listLen(args)) { valueTypeRules(c, e, k, dn, c.listAt(args, i), depth - 1u64, false) }
+    if (s == S_Array && c.listLen(args) >= 1u64 && top) { arrayElemRule(c, e, tn, c.listAt(args, 0u64)) }
+    if (c.symIs(s, b"Secret") && c.listLen(args) == 1u64) {
+      val x = c.listAt(args, 0u64)
+      val scal = (c.kindOf(x) == T_NAMED && isScalarTypeName(c, c.a0(x))) || (c.kindOf(x) == T_APP && c.a0(x) == S_Vec) ||
+        (c.kindOf(x) == T_NAMED && typeIsTparam(c, k, dn, c.a0(x)))
+      if (!scal) {
+        var m = Bytes()
+        m.append(b"`Secret<")
+        appendTypeNode(c, m, x, 8u64)
+        m.append(b">`: a label applies to a scalar or a Vec; label the elements instead")
+        c.errorNode(tn, m)
+        return
+      }
+    }
+    for (i in 0u64 until c.listLen(args)) { valueTypeRules(c, e, k, dn, c.listAt(args, i), depth - 1u64, top) }
   } else if (tk == T_OPT) {
     if (c.kindOf(c.a0(tn)) == T_TUPLE) {
       c.errorNode(tn, b"a tuple cannot be a field of an enum, Option or Result")
       return
     }
-    valueTypeRules(c, e, k, dn, c.a0(tn), depth - 1u64, false)
+    valueTypeRules(c, e, k, dn, c.a0(tn), depth - 1u64, top)
   } else if (tk == T_ARRAY) {
-    arrayElemRule(c, e, tn, c.a0(tn))
-    valueTypeRules(c, e, k, dn, c.a0(tn), depth - 1u64, false)
+    if (top) { arrayElemRule(c, e, tn, c.a0(tn)) }
+    valueTypeRules(c, e, k, dn, c.a0(tn), depth - 1u64, top)
   } else if (tk == T_TUPLE) {
     val l = c.a0(tn)
     // a tuple of scalars (Secret ones included) is a value; any other is the record Tuple$n
@@ -219,6 +232,15 @@ partial fun arrayElemRule(c: &mut Ctx, e: &mut Em, tn: U32, el: U32) {
 
 // ---- declarations -----------------------------------------------------------------------------
 
+partial fun fnTypeHasParam(c: &Ctx, tps: U32, tn: U32): Bool {
+  var ns = Buf<U32>()
+  typeNodesIn(c, tn, ns, 16u64)
+  for (i in 0u64 until ns.len) {
+    if (c.kindOf(ns[i]) == T_NAMED && isTparamOf(c, tps, c.a0(ns[i]))) { return true }
+  }
+  false
+}
+
 partial fun isOnceFnType(c: &Ctx, tn: U32): Bool {
   if (tn == NONE || c.kindOf(tn) != T_FN) { return false }
   val j = c.tokOf(tn)
@@ -235,7 +257,7 @@ partial fun funValueRules(c: &mut Ctx, e: &mut Em, k: &Ck, f: U32) {
       return
     }
     // a stored function type over a type parameter
-    if (tn != NONE && c.kindOf(tn) == T_APP && c.symIs(c.a0(tn), b"Fn") && typeHasParamNode(c, c.a5(f), tn, 16u64)) {
+    if (tn != NONE && c.kindOf(tn) == T_APP && c.symIs(c.a0(tn), b"Fn") && fnTypeHasParam(c, c.a5(f), tn)) {
       c.errorNode(tn, b"not implemented yet: a stored function type that mentions a type parameter (SPEC-v3 §3.5 P6: each signature is one enum of the whole program)")
       return
     }
@@ -582,6 +604,23 @@ partial fun storedRules(c: &mut Ctx, e: &mut Em, k: &Ck, s: U32) {
   if (lam == NONE || c.kindOf(lam) != E_LAMBDA) { return }
   var cs = Buf<U32>()
   capturesOf(c, k, lam, lam, cs)
+  // calls of stored functions bound outside (`g(x)` with `g` a local)
+  var ls = Buf<U32>()
+  subtree(c, lam, ls)
+  for (i in 0u64 until ls.len) {
+    val y = ls[i]
+    if (c.kindOf(y) == E_CALL) {
+      val b = bindingNode(c, k, y, c.a0(y))
+      if (b != NONE && (c.kindOf(b) == S_VAL || c.kindOf(b) == S_VAR) && !k.isWithin(b, lam) && sameFnType(c, e, b, tn)) {
+        var m = Bytes()
+        m.append(b"not implemented yet: a stored function capturing ")
+        msgSym(c, m, c.a0(y))
+        m.append(b", a function of its own type (its environment would be recursive; SPEC-v3 §3.5 P6)")
+        c.errorNode(y, m)
+        return
+      }
+    }
+  }
   for (i in 0u64 until cs.len) {
     val x = cs[i]
     val b = bindingNode(c, k, x, c.a0(x))
@@ -612,6 +651,33 @@ partial fun storedRules(c: &mut Ctx, e: &mut Em, k: &Ck, s: U32) {
         return
       }
     }
+  }
+}
+
+// the function type a stored local holds (as text: its annotation, or the result type of the
+// function its initializer calls) equals the type node `tn`
+partial fun sameFnType(c: &Ctx, e: &Em, b: U32, tn: U32): Bool {
+  var have = Bytes()
+  var want = Bytes()
+  fnTypeText(c, tn, want)
+  if (c.a1(b) != NONE) {
+    fnTypeText(c, c.a1(b), have)
+  } else if (c.kindOf(c.a2(b)) == E_CALL) {
+    val g = tabGet(e.symFun, c.a0(c.a2(b)))
+    if (g == NONE || c.a3(g) == NONE) { return false }
+    fnTypeText(c, c.a3(g), have)
+  } else {
+    return false
+  }
+  bytesEq(have, want)
+}
+
+// `Fn<(A) -> R>` and `(A) -> R` as one text
+partial fun fnTypeText(c: &Ctx, tn: U32, out: &mut Buf<U8>) {
+  if (c.kindOf(tn) == T_APP && c.symIs(c.a0(tn), b"Fn") && c.listLen(c.a1(tn)) == 1u64) {
+    appendTypeNode(c, out, c.listAt(c.a1(tn), 0u64), 8u64)
+  } else {
+    appendTypeNode(c, out, tn, 8u64)
   }
 }
 
@@ -1219,7 +1285,7 @@ partial fun callValueRules(c: &mut Ctx, e: &mut Em, k: &Ck, n: U32) {
             subtree(c, bx, ns)
             for (z in 0u64 until ns.len) {
               val y = ns[z]
-              if (c.kindOf(y) == E_IDENT && c.a0(y) == r && bindingNode(c, k, y, r) == bnd && y != ax) {
+              if (c.kindOf(y) == E_IDENT && c.a0(y) == r && bindingNode(c, k, y, r) == bnd && y != ax && viewTop(c, k, y) != bx) {
                 val uk = useKind(c, e, k, y)
                 val inLam = lambdaBetween(c, k, y, bx) || c.kindOf(bx) == E_LAMBDA
                 if (uk == 1u8 || (inLam && md == 2u32)) {
@@ -1262,6 +1328,18 @@ partial fun sameView(c: &mut Ctx, a: U32, b: U32): Bool {
   val pa = stripSubs(c, a)
   val pb = stripSubs(c, b)
   sameBase(c, pa, pb, 8u64)
+}
+
+// the outermost view `y.sub(..)..sub(..)` (or place) built on the identifier `y`
+partial fun viewTop(c: &Ctx, k: &Ck, y: U32): U32 {
+  var x = y
+  var p = k.parentOf(y)
+  while (p != NONE && c.a0(p) == x && (c.kindOf(p) == E_INDEX || c.kindOf(p) == E_FIELD ||
+      (c.kindOf(p) == E_METHOD && c.a1(p) == S_sub && c.listLen(c.a2(p)) == 2u64))) {
+    x = p
+    p = k.parentOf(p)
+  }
+  x
 }
 
 // the place a view is of: `x.sub(a, b).sub(c, d)` -> `x`

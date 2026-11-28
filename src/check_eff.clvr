@@ -292,6 +292,8 @@ partial fun checkRecursion(c: &mut Ctx, e: &mut Em, k: &mut Ck, ix: &Buf<U32>) {
       checkGroup(c, e, k, ix, comp, g.truncU32(), mem)
     }
   }
+  musttailRules(c, e, k, ix, comp, recursive)
+  if (c.regs[R_NERR] != 0u64) { return }
   // a measure on a function in no recursive group
   for (i in 0u64 until nd) {
     val f = k.decls[i]
@@ -592,6 +594,256 @@ partial fun checkWhileMeasures(c: &mut Ctx, f: U32) {
     if (c.kindOf(n) == S_WHILE && c.a2(n) == NONE) {
       c.errorNode(n, b"a `while` loop needs a termination measure: `while (c) decreases (m) { ... }`, where `m` is an unsigned integer that every iteration makes smaller (or declare the function `partial fun`, which may diverge)")
       return
+    }
+  }
+}
+
+// ---- @musttail (SPEC-v3 §6.13) ------------------------------------------------------------------
+
+// the C-level value type of a parameter or result: i8 .. i128, f32, f64, i1, ptr, agg (an
+// aggregate result), void
+partial fun vtyText(c: &mut Ctx, e: &mut Em, tn: U32, mode: U32, out: &mut Buf<U8>) {
+  if (mode != 0u32) {
+    out.append(b"ptr")
+    return
+  }
+  if (tn == NONE) {
+    out.append(b"void")
+    return
+  }
+  val oldQ = c.regs[R_QUIET]
+  c.regs[R_QUIET] = 1u64
+  val t = resolveType(c, e, 1000u64, tn)
+  c.regs[R_QUIET] = oldQ
+  if (isIntTy(t)) {
+    out.push(105u8)
+    appendU64(out, intBits(t))
+  } else if (t == TY_BOOL) { out.append(b"i1") }
+  else if (t == TY_F32) { out.append(b"f32") }
+  else if (t == TY_F64) { out.append(b"f64") }
+  else if (t == TY_UNIT) { out.append(b"void") }
+  else { out.append(b"ptr") }
+}
+
+// is the result of `f` an aggregate written through the caller's memory?
+partial fun sretResult(c: &mut Ctx, e: &mut Em, f: U32): Bool {
+  val tn = c.a3(f)
+  if (tn == NONE) { return false }
+  val oldQ = c.regs[R_QUIET]
+  c.regs[R_QUIET] = 1u64
+  val t = resolveType(c, e, 1000u64, tn)
+  c.regs[R_QUIET] = oldQ
+  if (t == TY_ERR || t < TY_FIXED) { return false }
+  val tk = e.tk(t)
+  tk == K_DATA || tk == K_TUPLE || tk == K_ARRAY || tk == K_ENUM || tk == K_OPT || tk == K_RESULT
+}
+
+partial fun paramVtys(c: &mut Ctx, e: &mut Em, f: U32, out: &mut Buf<U8>) {
+  val ps = c.a2(f)
+  for (i in 0u64 until c.listLen(ps)) {
+    if (i > 0u64) { out.append(b", ") }
+    val p = c.listAt(ps, i)
+    vtyText(c, e, c.a2(p), c.a1(p), out)
+  }
+}
+
+partial fun musttailErr(c: &mut Ctx, at: U32, f: U32, g: U32, why: &Bytes) {
+  var m = Bytes()
+  m.append(b"`@musttail fun ")
+  appendFunName(c, m, f)
+  m.append(b"`: the call of `")
+  appendFunName(c, m, g)
+  m.append(b"` is not a tail call: ")
+  m.append(why)
+  c.errorNode(at, m)
+}
+
+// is the call node `n` in tail position of the body of `f`?
+partial fun inTailPosition(c: &Ctx, k: &Ck, f: U32, n: U32): Bool {
+  var x = n
+  var p = k.parentOf(n)
+  while (p != NONE && p != f) {
+    val pk = c.kindOf(p)
+    if (pk == E_IF) {
+      if (c.a0(p) == x) { return false }
+    } else if (pk == E_BLOCK) {
+      val l = c.a0(p)
+      val m = c.listLen(l)
+      if (m == 0u64 || c.listAt(l, m - 1u64) != x) { return false }
+    } else if (pk == S_EXPR) {
+      // the last statement of its block (checked at the block)
+    } else if (pk == S_RET) {
+      return true
+    } else if (pk == W_ARM || pk == WS_ARM) {
+      if (c.a1(p) != x) { return false }
+    } else if (pk == E_WHEN || pk == E_WHENS) {
+      if (pk == E_WHENS && c.a0(p) == x) { return false }
+    } else {
+      return false
+    }
+    x = p
+    p = k.parentOf(p)
+  }
+  p == f && c.a4(f) == x
+}
+
+// does `f` hold an owned heap value at the call `n` (a local or parameter dropped after it)?
+partial fun ownsHeapAt(c: &mut Ctx, e: &mut Em, k: &Ck, f: U32, n: U32): Bool {
+  val ps = c.a2(f)
+  for (i in 0u64 until c.listLen(ps)) {
+    val p = c.listAt(ps, i)
+    if (c.a1(p) == 0u32) {
+      val oldQ = c.regs[R_QUIET]
+      c.regs[R_QUIET] = 1u64
+      val t = resolveType(c, e, 1000u64, c.a2(p))
+      c.regs[R_QUIET] = oldQ
+      if (t != TY_ERR && isHeap(c, e, 100u64, t)) { return true }
+    }
+  }
+  // locals declared before the call in enclosing blocks
+  var x = n
+  var p = k.parentOf(n)
+  while (p != NONE && p != f) {
+    if (c.kindOf(p) == E_BLOCK) {
+      val l = c.a0(p)
+      for (i in 0u64 until c.listLen(l)) {
+        val st = c.listAt(l, i)
+        if (st == x) { break }
+        if ((c.kindOf(st) == S_VAL || c.kindOf(st) == S_VAR) && localDeclIsHeap(c, e, st)) { return true }
+      }
+    }
+    x = p
+    p = k.parentOf(p)
+  }
+  false
+}
+
+partial fun localDeclIsHeap(c: &mut Ctx, e: &mut Em, st: U32): Bool {
+  if (c.a1(st) != NONE) {
+    val oldQ = c.regs[R_QUIET]
+    c.regs[R_QUIET] = 1u64
+    val t = resolveType(c, e, 1000u64, c.a1(st))
+    c.regs[R_QUIET] = oldQ
+    return t != TY_ERR && isHeap(c, e, 100u64, t)
+  }
+  val init = c.a2(st)
+  val ik = c.kindOf(init)
+  ik == E_BUFCONS || ik == E_BYTES || ik == E_STR
+}
+
+// an argument in the caller's frame: a borrow of a local, or an aggregate passed by value
+partial fun frameArg(c: &mut Ctx, e: &mut Em, k: &Ck, g: U32, call: U32): Bool {
+  val ps = c.a2(g)
+  for (i in 0u64 until c.listLen(ps)) {
+    val a = callArgAt(c, call, i)
+    if (a != NONE) {
+      val ax = if (c.kindOf(a) == A_ARG) c.a1(a) else a
+      val p = c.listAt(ps, i)
+      if (c.a1(p) != 0u32) {
+        val r = placeRoot(c, ax, 16u64)
+        if (r != NONE) {
+          val b = bindingNode(c, k, ax, r)
+          if (b != NONE && c.kindOf(b) != P_PARAM) { return true }
+        }
+      } else {
+        var vt = Bytes()
+        vtyText(c, e, c.a2(p), 0u32, vt)
+        if (bytesEq(vt, b"ptr")) { return true }
+      }
+    }
+  }
+  false
+}
+
+partial fun musttailRules(c: &mut Ctx, e: &mut Em, k: &mut Ck, ix: &Buf<U32>, comp: &Buf<U32>, recursive: &Buf<U8>) {
+  for (i in 0u64 until k.decls.len) {
+    val f = k.decls[i]
+    if (c.kindOf(f) == D_FUN && declAttr(c, f, b"musttail") != NONE.toU64()) {
+      val g0 = comp[i]
+      if (g0 == NONE || recursive[g0.toU64()] == 0u8) {
+        var m = Bytes()
+        m.append(b"`@musttail fun ")
+        appendFunName(c, m, f)
+        m.append(b"` is not recursive: its stack is bounded as it is; remove `@musttail`")
+        c.errorNode(f, m)
+        return
+      }
+      // the calls into the group
+      for (q in 0u64 until k.eFrom.len) {
+        if (k.eFrom[q] == f && k.eCtx[q] == EC_BODY) {
+          val g = k.eTo[q]
+          val b = ix[g.toU64()]
+          if (b != NONE && comp[b.toU64()] == g0 && declAttr(c, g, b"musttail") == NONE.toU64()) {
+            var m = Bytes()
+            m.append(b"`@musttail fun ")
+            appendFunName(c, m, f)
+            m.append(b"`: `")
+            appendFunName(c, m, g)
+            m.append(b"` is in the same recursive group and is not `@musttail`, so the stack would still grow; mark it too")
+            c.errorNode(k.eNode[q], m)
+            return
+          }
+        }
+      }
+      // the C prototypes at both ends
+      for (q in 0u64 until k.eFrom.len) {
+        if (k.eFrom[q] == f && k.eCtx[q] == EC_BODY) {
+          val g = k.eTo[q]
+          val b = ix[g.toU64()]
+          if (b != NONE && comp[b.toU64()] == g0) {
+            if (sretResult(c, e, f) || sretResult(c, e, g)) {
+              musttailErr(c, k.eNode[q], f, g, b"an aggregate result is written through the caller's memory")
+              return
+            }
+            var pf = Bytes()
+            var pg = Bytes()
+            paramVtys(c, e, f, pf)
+            paramVtys(c, e, g, pg)
+            if (!bytesEq(pf, pg)) {
+              var w = Bytes()
+              w.append(b"its parameters (")
+              w.append(pg)
+              w.append(b") are not the caller's (")
+              w.append(pf)
+              w.append(b")")
+              musttailErr(c, k.eNode[q], f, g, w)
+              return
+            }
+            var rf = Bytes()
+            var rg = Bytes()
+            vtyText(c, e, c.a3(f), 0u32, rf)
+            vtyText(c, e, c.a3(g), 0u32, rg)
+            if (!bytesEq(rf, rg)) {
+              var w = Bytes()
+              w.append(b"its result (")
+              w.append(rg)
+              w.append(b") is not the caller's (")
+              w.append(rf)
+              w.append(b")")
+              musttailErr(c, k.eNode[q], f, g, w)
+              return
+            }
+          }
+        }
+      }
+      // tail position and the frame
+      for (q in 0u64 until k.eFrom.len) {
+        if (k.eFrom[q] == f && k.eCtx[q] == EC_BODY) {
+          val g = k.eTo[q]
+          val b = ix[g.toU64()]
+          val n = k.eNode[q]
+          if (b != NONE && comp[b.toU64()] == g0) {
+            if (!inTailPosition(c, k, f, n) || ownsHeapAt(c, e, k, f, n)) {
+              musttailErr(c, n, f, g, b"the function still has something to do after it (an operation on the result, a drop of an owned value, a copy of an aggregate)")
+              return
+            }
+            if (g != f && frameArg(c, e, k, g, n)) {
+              musttailErr(c, n, f, g, b"an argument is a borrow or a by-value aggregate in the caller's frame, which the tail call gives up")
+              return
+            }
+          }
+        }
+      }
     }
   }
 }

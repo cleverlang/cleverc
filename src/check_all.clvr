@@ -599,9 +599,22 @@ partial fun ckWalkExpr(c: &mut Ctx, e: &mut Em, k: &mut Ck, d: U64, n: U32) decr
   if (nk == E_LAMBDA) {
     e.pushScope()
     val ps = c.a0(n)
-    if (ps == NONE) { e.declLocal(S_it, TY_ERR, LM_VAL) }
-    for (i in 0u64 until c.listLen(ps)) { e.declLocal(c.listAt(ps, i), TY_ERR, LM_VAL) }
+    // the function type of the template parameter it is given to: its parameters' types
+    // and labels
+    val ft = lambdaFnType(c, e, k, n)
+    val fps = if (ft == NONE) NONE else c.a0(ft)
+    if (ps == NONE) {
+      val it0 = lambdaParamTy(c, e, fps, 0u64)
+      e.declLocal(S_it, it0, LM_VAL)
+      if (fps != NONE && c.listLen(fps) > 0u64) { e.setLastSec(secOfType(c, e, c.listAt(fps, 0u64), 16u64)) }
+    }
+    for (i in 0u64 until c.listLen(ps)) {
+      val pt = lambdaParamTy(c, e, fps, i)
+      e.declLocal(c.listAt(ps, i), pt, LM_VAL)
+      if (fps != NONE && i < c.listLen(fps)) { e.setLastSec(secOfType(c, e, c.listAt(fps, i), 16u64)) }
+    }
     ckWalkStmts(c, e, k, d - 1u64, c.a1(n))
+    if (ft != NONE) { lambdaSecRules(c, e, k, n, ft) }
     e.popScope()
     return
   }
@@ -657,11 +670,42 @@ partial fun ckWalkExpr(c: &mut Ctx, e: &mut Em, k: &mut Ck, d: U64, n: U32) decr
   for (i in 0u64 until ks.len) { ckWalkExpr(c, e, k, d - 1u64, ks[i]) }
 }
 
+// the function type (a T_FN node) of the template parameter lambda `lam` is given to, or NONE
+partial fun lambdaFnType(c: &Ctx, e: &Em, k: &Ck, lam: U32): U32 {
+  val a = k.parentOf(lam)
+  if (a == NONE || c.kindOf(a) != A_ARG) { return NONE }
+  val call = k.parentOf(a)
+  if (call == NONE || c.kindOf(call) != E_CALL) { return NONE }
+  val f = tabGet(e.symFun, c.a0(call))
+  if (f == NONE || c.kindOf(f) != D_FUN) { return NONE }
+  val args = c.a1(call)
+  for (i in 0u64 until c.listLen(args)) {
+    if (c.listAt(args, i) == a && i < c.listLen(c.a2(f))) {
+      val tn = c.a2(c.listAt(c.a2(f), i))
+      if (tn != NONE && c.kindOf(tn) == T_FN) { return tn }
+    }
+  }
+  NONE
+}
+
+partial fun lambdaParamTy(c: &mut Ctx, e: &mut Em, fps: U32, i: U64): U32 {
+  if (fps == NONE || i >= c.listLen(fps)) { return TY_ERR }
+  val tn = c.listAt(fps, i)
+  if (typeHasParam(c, e, tn, 16u64)) { return TY_ERR }
+  val oldQ = c.regs[R_QUIET]
+  c.regs[R_QUIET] = 1u64
+  val t = resolveType(c, e, 1000u64, tn)
+  c.regs[R_QUIET] = oldQ
+  t
+}
+
 // the hooks of the passes
 partial fun ckHook(c: &mut Ctx, e: &mut Em, k: &mut Ck, n: U32) {
   adtHook(c, e, k, n)
   effHook(c, e, k, n)
   valuesHook(c, e, k, n)
+  concHook(c, e, k, n)
+  secHook(c, e, k, n)
 }
 
 partial fun ckBound(c: &mut Ctx, e: &mut Em, k: &mut Ck, s: U32, t: U32) {
@@ -850,9 +894,10 @@ partial fun runFullChecks(c: &mut Ctx, e: &mut Em): Bool {
   checkAdt(c, e, k)
   checkConc(c, e, k)
   checkEff(c, e, k)
-  checkContracts(c, e, k)
-  checkValues(c, e, k)
   checkTraits(c, e, k)
+  checkContracts(c, e, k)
+  checkConstEval(c, e, k)
+  checkValues(c, e, k)
   checkGpuSec(c, e, k)
   e.restoreFrom(snap, done, help)
   c.regs[R_NERR] == 0u64

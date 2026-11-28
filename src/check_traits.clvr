@@ -845,10 +845,8 @@ partial fun deriveRules(c: &mut Ctx, e: &mut Em, k: &Ck, prog: U32, dn: U32) {
 partial fun isCapClass(c: &Ctx, prog: U32, s: U32): Bool {
   for (i in 0u64 until c.listLen(prog)) {
     val d = c.listAt(prog, i)
-    if (c.kindOf(d) == D_SKIP && c.a0(d) == S_cap) {
-      val j = c.tokOf(d)
-      if (c.tk(j + 1u64) == TK_IDENT && c.tv(j + 1u64) == S_class && c.tk(j + 2u64) == TK_IDENT && c.tv(j + 2u64) == s) { return true }
-    }
+    // `cap class X models M` is parsed as the alias X of M (D_TYPEALIAS, FL_CAPMODEL)
+    if (c.kindOf(d) == D_TYPEALIAS && (c.flags(d) & FL_CAPMODEL) != 0u32 && c.a0(d) == s) { return true }
   }
   false
 }
@@ -862,8 +860,8 @@ partial fun capFieldRules(c: &mut Ctx, k: &Ck, prog: U32, dn: U32) {
       var m = Bytes()
       m.append(b"capability ")
       msgSym(c, m, h)
-      m.append(b" cannot be a field of a record (SPEC-v3 §4.4): pass it as a parameter")
-      c.errorNode(fs[j], m)
+      m.append(b" cannot be a field of a record (SPEC-v3 §4.4)")
+      c.errorNode(c.a1(fs[j]), m)
       return
     }
   }

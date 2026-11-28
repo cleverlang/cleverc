@@ -909,6 +909,7 @@ partial fun runFullChecks(c: &mut Ctx, e: &mut Em): Bool {
   checkConstEval(c, e, k)
   checkValues(c, e, k)
   checkGpuSec(c, e, k)
+  checkCaps(c, e, k)
   e.restoreFrom(snap, done, help)
   c.regs[R_NERR] == 0u64
 }

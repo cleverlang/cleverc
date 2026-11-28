@@ -32,7 +32,7 @@ partial fun checkContracts(c: &mut Ctx, e: &mut Em, k: &mut Ck) {
       if (c.regs[R_NERR] == 0u64) { constFunRules(c, e, k, dn) }
     } else if (dk == D_LAW) {
       lawRules(c, e, k, prog, dn)
-    } else if (dk == D_SKIP && c.a0(dn) == S_cap) {
+    } else if (dk == D_TYPEALIAS && (c.flags(dn) & FL_CAPMODEL) != 0u32) {
       capClassRules(c, e, k, prog, dn)
     } else if (dk == D_CONST) {
       constInitRules(c, e, k, dn)
@@ -249,7 +249,9 @@ partial fun capClassRules(c: &mut Ctx, e: &mut Em, k: &Ck, prog: U32, d: U32) {
   val close = matchingClose(c, o)
   var q = o + 1u64
   while (q < close) {
-    if (c.tk(q) == TK_IDENT && c.tv(q) == S_fun && c.tk(q + 1u64) == TK_IDENT && c.tk(q + 2u64) == TK_LPAREN) {
+    // the extern members (the others are ordinary members: attenuations)
+    if (c.tk(q) == TK_IDENT && c.tv(q) == S_fun && c.tk(q + 1u64) == TK_IDENT && c.tk(q + 2u64) == TK_LPAREN &&
+        q > o + 1u64 && c.tk(q - 1u64) == TK_IDENT && c.tv(q - 1u64) == S_extern) {
       val mem = c.tv(q + 1u64)
       val mf = tabGet(e.symFun, c.memberSym(model, mem))
       if (mf == NONE) {

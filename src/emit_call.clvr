@@ -397,6 +397,14 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
   val ext = extAbi(c, e, d - 1u64, fi)
   val ekinds = if (ext) extKinds(c, e, d - 1u64, fi) else Buf<U8>()
   if (ext) { hoist = true }
+  // zero-copy sub-views (emit_range.clvr): only when no other argument has a call that could
+  // reallocate the viewed buffer
+  var allSimple = true
+  for (i in 0u64 until np) {
+    if (slots[i] != NONE && !rgNoCalls(c, slots[i])) { allSimple = false }
+  }
+  var direct = Buf<U8>()
+  for (i in 0u64 until np) { direct.push(0u8) }
   var vps = Buf<Bytes>()
   var vns = Buf<Bytes>()
   var vws = Buf<U8>()
@@ -482,6 +490,21 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
         e.lTy.push(pt)
         e.lMode.push(if (byPtr) (if (mode == 2u32) LM_MUT else LM_REF) else LM_VAL)
         e.lCid.push(cid)
+      } else if (ext && allSimple && i < ekinds.len && ekinds[i] != 0u8 && isSubView(c, a) && extPure(c, e, d - 1u64, fi, i)) {
+        // a sub-view for a pure view parameter: its data pointer and length, no block
+        var sp = Bytes()
+        var sl = Bytes()
+        val got = elemPlace(c, e, d - 1u64, a, mode == 2u32, pre, sp, sl)
+        if (got != TY_ERR && got != e.bufElem(pt)) { mismatch(c, e, a, pt, got) }
+        viewRange(e, e.bufElem(pt), sp, sl, vp, vn)
+        vps.push(vp)
+        vns.push(vn)
+        vws.push(if (mode == 2u32) 1u8 else 0u8)
+        argv.append(b"(clv_buf **)0, ")
+        argv.append(sp)
+        argv.append(b", ")
+        argv.append(sl)
+        direct[i] = 1u8
       } else if (mode != 0u32 && wholeSliceArg(c, e, d - 1u64, a, c.a2(p), pt, mode == 2u32, pre, argv, vp, vn)) {
         // `X.sub(0, X.len)` for a `Slice` parameter: X itself (no copy)
         if (vp.len > 0u64) {
@@ -489,7 +512,7 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
           vns.push(vn)
           vws.push(if (mode == 2u32) 1u8 else 0u8)
         }
-      } else if ((mode == 2u32 || (mode == 1u32 && (e.tk(pt) == K_ARRAY || checkViews) && isRangeView(c, a))) && mutViewArg(c, e, d - 1u64, a, pt, mode == 2u32, pre, argv, post, vp, vn)) {
+      } else if ((mode == 2u32 || (mode == 1u32 && (e.tk(pt) == K_ARRAY || checkViews || (ext && i < ekinds.len && ekinds[i] != 0u8 && isSubView(c, a))) && isRangeView(c, a))) && mutViewArg(c, e, d - 1u64, a, pt, mode == 2u32, pre, argv, post, vp, vn)) {
         // copied in and out
         if (vp.len > 0u64) {
           vps.push(vp)
@@ -524,7 +547,7 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
         }
       }
     }
-    if (ext && i < ekinds.len && ekinds[i] != 0u8 && argv.len > 0u64 && a != NONE) {
+    if (ext && i < ekinds.len && ekinds[i] != 0u8 && argv.len > 0u64 && a != NONE && direct[i] == 0u8) {
       // the block's data pointer and length after the buffer pointer (a `&mut` view's block
       // made unique first; a cached buffer of the caller passes its own pair)
       val pk = e.newTmp()

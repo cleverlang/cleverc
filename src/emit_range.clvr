@@ -254,14 +254,15 @@ data Rg(
   val bPool: Buf<U32>,
   val memo: Buf<U32>,
   val memoF: Buf<U32>,
-  val dbg: Bytes
+  val dbg: Bytes,
+  val pure: Buf<U8>
 )
 
 partial fun newRg(): Rg {
   var regs = Buf<U64>()
   for (i in 0u64 until RG_NREGS) { regs.push(0u64) }
   Rg(regs, Buf<U8>(), Buf<I128>(), Buf<I128>(), Buf<I128>(), Buf<U64>(), Buf<U64>(), Buf<U32>(), Buf<I128>(),
-    Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Bytes())
+    Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Bytes(), Buf<U8>())
 }
 
 partial fun Rg.reset(&mut this) {
@@ -1432,4 +1433,171 @@ partial fun rgConvOk(c: &mut Ctx, e: &mut Em, x: U32, t: U32): Bool {
   val f = rgForm(c, e, x, NONE, 24u64)
   val ok = rgFits(e, f, t)
   rgCount(e, ok)
+}
+
+// ---- zero-copy sub-views ----------------------------------------------------------------------
+//
+// A view parameter of the extended ABI is *pure* when the body reaches it only through its
+// data pointer and length: indexing, `len`, word and vector loads and stores, and passing it
+// on to a pure parameter of a plain function. A pure parameter's block pointer is never read,
+// so a caller passes a sub-view `X.sub(o, n)` as (no block, X's data + o, n) instead of a copy
+// in (and out) of a temporary buffer (the reference's views are pointer and length).
+
+// is parameter i of instance fi pure? (memoized; a recursive cycle is not)
+partial fun extPure(c: &mut Ctx, e: &mut Em, d: U64, fi: U32, i: U64): Bool {
+  if (i >= 16u64 || d == 0u64) { return false }
+  val key = fi.toU64() * 16u64 + i
+  while (e.rg.pure.len <= key) { e.rg.pure.push(0u8) }
+  val st = e.rg.pure[key]
+  if (st != 0u8) { return st == 2u8 }
+  e.rg.pure[key] = 1u8
+  val ok = extPureScan(c, e, d - 1u64, fi, i)
+  e.rg.pure[key] = if (ok) 2u8 else 3u8
+  if (!ok && e.rg.regs[RG_MODE] == 2u64 && extAbi(c, e, d - 1u64, fi)) {
+    var t = Bytes()
+    t.append(b"/* range debug: parameter ")
+    appendU64(t, i)
+    t.append(b" of ")
+    cFunName(c, e, t, fi)
+    t.append(b" is not a pure view */\n")
+    e.cHelp.append(t)
+  }
+  ok
+}
+
+partial fun extPureScan(c: &mut Ctx, e: &mut Em, d: U64, fi: U32, pi: U64): Bool {
+  if (!extAbi(c, e, d, fi)) { return false }
+  val ks = extKinds(c, e, d, fi)
+  if (pi >= ks.len || ks[pi] == 0u8) { return false }
+  val decl = e.fiNode[fi.toU64()]
+  val ps = c.a2(decl)
+  val p = c.listAt(ps, pi)
+  val s = c.a0(p)
+  val isBytes = c.kindOf(c.a2(p)) == T_NAMED && c.a0(c.a2(p)) == S_Bytes
+  var ns = Buf<U32>()
+  c.bodyNodes(decl, ns)
+  var uses = 0u64
+  var ok = 0u64
+  var okArgs = Buf<U32>()
+  var okSubs = Buf<U32>()
+  var kids = Buf<U32>()
+  for (q in 0u64 until ns.len) {
+    val n = ns[q]
+    val k = c.kindOf(n)
+    // a declaration of the same name: not followed
+    if ((k == S_VAL || k == S_VAR || k == S_FOR) && c.a0(n) == s) { return false }
+    if (k == S_VALTUP || k == S_FORIN || k == E_LAMBDA || k == WS_ARM || k == E_REDUCE) {
+      kids.clear()
+      c.pushList(if (k == S_FORIN || k == S_VALTUP) c.a0(n) else if (k == E_LAMBDA) c.a0(n) else NONE, kids)
+      for (j in 0u64 until kids.len) { if (kids[j] == s) { return false } }
+      if (k == E_LAMBDA || k == E_REDUCE) { return false }
+    }
+    if (k == E_IDENT && c.a0(n) == s) { uses = uses + 1u64 }
+    // `s.sub(o, n).fill(v)`: through the data pointer (xFillView)
+    if (k == E_METHOD && c.symIs(c.a1(n), b"fill") && c.listLen(c.a2(n)) == 1u64 && isSubOf(c, c.a0(n), s)) { okSubs.push(c.a0(n)) }
+    // `copyFrom` between views: both through their data pointers (xCopyFrom, elemPlace)
+    if (k == E_METHOD && c.symIs(c.a1(n), b"copyFrom") && c.listLen(c.a2(n)) == 1u64) {
+      if (isSubOf(c, c.a0(n), s)) { okSubs.push(c.a0(n)) }
+      val a0 = c.listAt(c.a2(n), 0u64)
+      if (c.kindOf(a0) == A_ARG && c.a0(a0) == NONE && isSubOf(c, c.a1(a0), s)) { okSubs.push(c.a1(a0)) }
+    }
+    // calls: which arguments pass the view on to a pure parameter
+    if (k == E_CALL || k == E_METHOD || k == E_VECCONS) {
+      val args = if (k == E_CALL) c.a1(n) else if (k == E_METHOD) c.a2(n) else c.a3(n)
+      for (j in 0u64 until c.listLen(args)) {
+        val a = c.listAt(args, j)
+        // `s.sub(o, n)` passed on to a pure parameter
+        if (k == E_CALL && c.kindOf(a) == A_ARG && c.a0(a) == NONE && isSubOf(c, c.a1(a), s)) {
+          val f = tabGet(e.symFun, c.a0(n))
+          if (f != NONE && c.kindOf(f) == D_FUN && c.listLen(c.a5(f)) == 0u64 && c.a1(f) == NONE && j < c.listLen(c.a2(f))) {
+            val f2 = instFor(c, e, f, NONE)
+            if (extPure(c, e, d, f2, j)) { okSubs.push(c.a1(a)) }
+          }
+        }
+        if (c.kindOf(a) == A_ARG && c.kindOf(c.a1(a)) == E_IDENT && c.a0(c.a1(a)) == s && c.a0(a) == NONE) {
+          var good = false
+          if (k == E_VECCONS && j == 0u64) {
+            val m = c.a2(n)
+            good = m != NONE && (c.symIs(m, b"loadLe") || c.symIs(m, b"loadBe") || c.symIs(m, b"load"))
+          } else if (k == E_METHOD && j == 0u64) {
+            val m = c.a1(n)
+            good = (c.symIs(m, b"storeLe") || c.symIs(m, b"storeBe") || c.symIs(m, b"store")) && c.listLen(args) == 2u64 &&
+              !(c.kindOf(c.a0(n)) == E_IDENT && c.a0(c.a0(n)) == s)
+            if (c.symIs(m, b"copyFrom") && c.listLen(args) == 1u64) { good = true }
+          } else if (k == E_CALL) {
+            val f = tabGet(e.symFun, c.a0(n))
+            var shadow = false
+            for (r in 0u64 until c.listLen(ps)) { if (c.a0(c.listAt(ps, r)) == c.a0(n)) { shadow = true } }
+            if (f != NONE && !shadow && c.kindOf(f) == D_FUN && c.listLen(c.a5(f)) == 0u64 && c.a1(f) == NONE &&
+                j < c.listLen(c.a2(f))) {
+              val f2 = instFor(c, e, f, NONE)
+              good = extPure(c, e, d, f2, j)
+            }
+          }
+          if (good) { okArgs.push(a) }
+        }
+      }
+    }
+    kids.clear()
+    c.childrenOf(n, kids)
+    for (j in 0u64 until kids.len) {
+      val x = kids[j]
+      if (c.kindOf(x) == E_IDENT && c.a0(x) == s) {
+        var good = false
+        if (k == E_INDEX && c.a0(n) == x) { good = true }
+        if (k == E_FIELD && c.a0(n) == x && c.a1(n) == S_len) { good = true }
+        if (k == E_METHOD && c.a0(n) == x) {
+          val m = c.a1(n)
+          var wk = 0u64
+          var wbe = 0u64
+          val wb = wordMethod(c, m, wk, wbe)
+          if (m == S_len && c.listLen(c.a2(n)) == 0u64) { good = true }
+          if (c.symIs(m, b"copyFrom") && c.listLen(c.a2(n)) == 1u64) { good = true }
+          if (isBytes && wb != 0u64 && wb <= 64u64 && (wk == 1u64 || wk == 3u64)) { good = true }
+        }
+        if (k == A_ARG) {
+          for (r in 0u64 until okArgs.len) { if (okArgs[r] == n) { good = true } }
+        }
+        if (k == E_METHOD && c.a0(n) == x && c.a1(n) == S_sub) {
+          for (r in 0u64 until okSubs.len) { if (okSubs[r] == n) { good = true } }
+        }
+        if (good) { ok = ok + 1u64 }
+      }
+    }
+  }
+  uses == ok
+}
+
+// is n `s.sub(o, k)` (s an identifier)?
+partial fun isSubOf(c: &Ctx, n: U32, s: U32): Bool =
+  n != NONE && c.kindOf(n) == E_METHOD && c.a1(n) == S_sub && c.listLen(c.a2(n)) == 2u64 && c.kindOf(c.a0(n)) == E_IDENT && c.a0(c.a0(n)) == s
+
+// does argument expression `a` evaluate without calls (other than `sub`, `len` and
+// conversions of operands that have none)? Such an argument cannot reallocate a buffer.
+partial fun rgNoCalls(c: &Ctx, a: U32): Bool {
+  var ns = Buf<U32>()
+  ns.push(a)
+  var kids = Buf<U32>()
+  while (ns.len > 0u64) {
+    val x = ns[ns.len - 1u64]
+    ns.pop()
+    if (x != NONE) {
+      val k = c.kindOf(x)
+      if (k == E_CALL || k == E_SAFE || k == E_LAMBDA || k == E_WHEN || k == E_WHENS || k == E_TRY) { return false }
+      // an `if` of single-expression branches (no statements); no other block
+      if (k == E_IF && (rgBranchExpr(c, c.a1(x)) == NONE || rgBranchExpr(c, c.a2(x)) == NONE)) { return false }
+      if (k == E_BLOCK) {
+        val l = c.a0(x)
+        if (c.listLen(l) != 1u64 || c.kindOf(c.listAt(l, 0u64)) != S_EXPR) { return false }
+      }
+      if (k == E_METHOD) {
+        val m = c.a1(x)
+        if (!(m == S_sub || m == S_len || m == S_toU64 || m == S_truncU64 || m == S_toU32 || m == S_truncU32)) { return false }
+      }
+      kids.clear()
+      c.childrenOf(x, kids)
+      for (i in 0u64 until kids.len) { ns.push(kids[i]) }
+    }
+  }
+  true
 }

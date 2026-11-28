@@ -219,6 +219,8 @@ partial fun emitInstance(c: &mut Ctx, e: &mut Em, d: U64, fi: U32) {
   body.append(b"\nCLV_STACK_CHECK();\n#endif\n")
   body.append(prologue)
   hwFastPath(c, e, decl, rt, body)
+  // the range analyzer (emit_range.clvr) follows the body as it is emitted
+  rgBegin(c, e, decl)
   val rq = c.reqs(decl)
   for (i in 0u64 until c.listLen(rq)) {
     var cv = Bytes()
@@ -226,6 +228,7 @@ partial fun emitInstance(c: &mut Ctx, e: &mut Em, d: U64, fi: U32) {
     body.append(b"if (!(")
     body.append(cv)
     body.append(b")) clv_trap(CLV_T_CONTRACT);\n")
+    rgCond(c, e, c.listAt(rq, i), true, 16u64)
   }
   if (isExtern) { body.append(b"clv_trap(CLV_T_UNREACH);\n") }
   val dec = c.decOf(decl)
@@ -238,7 +241,9 @@ partial fun emitInstance(c: &mut Ctx, e: &mut Em, d: U64, fi: U32) {
       xInto(c, e, d - 1u64, b, rt, SINK_RET, body)
     }
   }
-  body.append(b"}\n\n")
+  body.append(b"}\n")
+  rgEnd(e, body)
+  body.append(b"\n")
   e.popScope()
   e.tpPop(mark)
   e.regs[X_SELFTY] = savedSelf

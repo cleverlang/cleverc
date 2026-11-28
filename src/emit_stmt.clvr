@@ -45,7 +45,17 @@ partial fun sinkValue(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, sink: 
   if (sink == SINK_RET) {
     val rt = e.regs[X_RET].truncU32()
     var v = Bytes()
+    // returning an owned heap local: a move (nothing reads it after the return)
+    val tli = takeLocal(c, e, d - 1u64, n)
+    val savedMove = e.regs[X_MOVE]
+    if (tli != NONE.toU64()) { e.regs[X_MOVE] = n.toU64() }
     val t = xVal(c, e, d - 1u64, n, if (e.isVoid(rt)) NONE else rt, v)
+    e.regs[X_MOVE] = savedMove
+    if (tli != NONE.toU64() && e.isPlace() == false && v.len > 0u64) {
+      var cl = Bytes()
+      clearLocal(c, e, tli, cl)
+      v = wrapClear(v, cl)
+    }
     if (e.isVoid(rt) || t == TY_NEVER) {
       out.append(v)
       if (t != TY_NEVER) { out.append(b"; return;\n") } else { out.append(b";\n") }
@@ -121,7 +131,17 @@ partial fun xIfInto(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, sink: U3
   val ms0 = e.moveState()
   e.pushScope()
   condCasts(c, e, d - 1u64, cond, true)
+  // the range analyzer: the condition holds in the then branch, fails in the else branch
+  val rfm = e.rg.facts.len
+  val rlm = e.rg.logC.len
+  rgCond(c, e, cond, true, 16u64)
   val tt = xInto(c, e, d - 1u64, thenB, want, if (elseB == NONE) SINK_NONE else sink, out)
+  val rthen = e.rg.snap(rfm, rlm)
+  if (rgOn(c, e)) {
+    e.rg.undo(rlm)
+    e.rg.facts.truncate(rfm)
+    rgCond(c, e, cond, false, 16u64)
+  }
   e.popScope()
   out.append(b"}")
   // the moves of a branch that diverges do not reach what follows
@@ -140,6 +160,7 @@ partial fun xIfInto(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, sink: U3
     if (te == TY_NEVER) { e.setMoveState(ms0) }
   }
   e.joinMoveState(msThen)
+  rgJoin(c, e, rfm, rlm, rthen, tt == TY_NEVER, elseB != NONE && te == TY_NEVER)
   out.append(b"\n")
   // smart casts after an `if` whose branch diverges
   if (tt == TY_NEVER && (elseB == NONE || te != TY_NEVER)) { condCasts(c, e, d - 1u64, cond, false) }
@@ -159,6 +180,9 @@ partial fun xWhenInto(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, sink: 
   val na = c.listLen(arms)
   val wms0 = e.moveState()
   var wacc = e.moveState()
+  // the range analyzer: arm i runs when its condition holds and the earlier ones failed; an
+  // assignment in an arm gives the local an unknown value
+  e.rg.regs[RG_COND] = e.rg.regs[RG_COND] + 1u64
   for (i in 0u64 until na) {
     val a = c.listAt(arms, i)
     if (i > 0u64) { out.append(b" else ") }
@@ -173,7 +197,11 @@ partial fun xWhenInto(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, sink: 
     e.pushScope()
     condCasts(c, e, d - 1u64, c.a0(a), true)
     e.setMoveState(wms0)
+    val rfm = e.rg.facts.len
+    for (j in 0u64 until i) { rgCond(c, e, c.a0(c.listAt(arms, j)), false, 16u64) }
+    if (!last) { rgCond(c, e, c.a0(a), true, 16u64) }
     val bt = xInto(c, e, d - 1u64, c.a1(a), w, sink, out)
+    if (rgOn(c, e)) { e.rg.facts.truncate(rfm) }
     if (bt != TY_NEVER) { e.accMoveState(wacc) }
     e.popScope()
     out.append(b"}")
@@ -185,13 +213,17 @@ partial fun xWhenInto(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, sink: 
     out.append(b"{\n")
     e.pushScope()
     e.setMoveState(wms0)
+    val rfm = e.rg.facts.len
+    for (j in 0u64 until na) { rgCond(c, e, c.a0(c.listAt(arms, j)), false, 16u64) }
     val bt = xInto(c, e, d - 1u64, elseB, w, sink, out)
+    if (rgOn(c, e)) { e.rg.facts.truncate(rfm) }
     if (bt != TY_NEVER) { e.accMoveState(wacc) }
     e.popScope()
     out.append(b"}")
     t = unify(c, e, t, bt)
   }
   out.append(b"\n")
+  e.rg.regs[RG_COND] = e.rg.regs[RG_COND] - 1u64
   e.setMoveState(wacc)
   if (elseB == NONE && sink == SINK_NONE) { return TY_UNIT }
   t
@@ -237,7 +269,9 @@ partial fun xWhenSInto(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, sink:
       if (c.kindOf(p) == PAT_NAME && c.a0(p) != S_null && e.tk(st) == K_OPT) { castSome(c, e, subjSym) }
     }
     e.setMoveState(wms0)
+    e.rg.regs[RG_COND] = e.rg.regs[RG_COND] + 1u64
     val bt = xInto(c, e, d - 1u64, c.a1(a), w, sink, out)
+    e.rg.regs[RG_COND] = e.rg.regs[RG_COND] - 1u64
     if (bt != TY_NEVER) { e.accMoveState(wacc) }
     e.popScope()
     out.append(b"}")
@@ -261,7 +295,9 @@ partial fun xWhenSInto(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, sink:
       if (hasNull) { castSome(c, e, subjSym) }
     }
     e.setMoveState(wms0)
+    e.rg.regs[RG_COND] = e.rg.regs[RG_COND] + 1u64
     val bt = xInto(c, e, d - 1u64, elseB, w, sink, out)
+    e.rg.regs[RG_COND] = e.rg.regs[RG_COND] - 1u64
     if (bt != TY_NEVER) { e.accMoveState(wacc) }
     e.popScope()
     out.append(b"}")
@@ -365,6 +401,10 @@ partial fun xStmt(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U
       cTmp(out, mk)
       out.append(b" = 0;\n")
     }
+    // the range analyzer: what the loop changes is unknown at its head; the condition holds
+    // in the body
+    rgLoopHavoc(c, e, s)
+    val rfm = e.rg.facts.len
     out.append(b"while (1) {\n")
     e.pushScope()
     var cv = Bytes()
@@ -372,6 +412,7 @@ partial fun xStmt(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U
     out.append(b"if (!(")
     out.append(cv)
     out.append(b")) break;\n")
+    rgCond(c, e, c.a0(s), true, 16u64)
     condCasts(c, e, d - 1u64, c.a0(s), true)
     if (hasM) {
       var mv = Bytes()
@@ -400,16 +441,30 @@ partial fun xStmt(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U
     e.popScope()
     out.append(b"}\n")
     if (hasM) { out.append(b"}\n") }
+    // after the loop: what it changed is unknown; without a `break` the condition failed
+    if (rgOn(c, e)) {
+      e.rg.facts.truncate(rfm)
+      rgLoopHavoc(c, e, s)
+      if (!hasBreak(c, c.a1(s), 64u64)) { rgCond(c, e, c.a0(s), false, 16u64) }
+    }
     // `while (true)` without a `break` never ends
     if (c.kindOf(c.a0(s)) == E_BOOL && c.a0(c.a0(s)) == 1u32 && !hasBreak(c, c.a1(s), 64u64)) {
       return TY_NEVER
     }
     return TY_UNIT
   }
-  if (k == S_FOR) { return xFor(c, e, d - 1u64, s, out) }
-  if (k == S_FORIN) { return xForIn(c, e, d - 1u64, s, out) }
+  if (k == S_FOR || k == S_FORIN || k == S_CHUNKS) {
+    // the range analyzer: what the loop changes is unknown at its head and after it
+    rgLoopHavoc(c, e, s)
+    val rfm = e.rg.facts.len
+    val rr = if (k == S_FOR) xFor(c, e, d - 1u64, s, out) else if (k == S_FORIN) xForIn(c, e, d - 1u64, s, out) else xChunks(c, e, d - 1u64, s, out)
+    if (rgOn(c, e)) {
+      e.rg.facts.truncate(rfm)
+      rgLoopHavoc(c, e, s)
+    }
+    return rr
+  }
   if (k == S_VALTUP) { return xValTuple(c, e, d - 1u64, s, out) }
-  if (k == S_CHUNKS) { return xChunks(c, e, d - 1u64, s, out) }
   c.errorNode(s, b"this statement is not supported by cleverc")
   TY_UNIT
 }
@@ -476,6 +531,8 @@ partial fun xLet(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U3
   val tli = takeLocal(c, e, d - 1u64, c.a2(s))
   val savedMove = e.regs[X_MOVE]
   if (tli != NONE.toU64()) { e.regs[X_MOVE] = c.a2(s).toU64() }
+  // the range analyzer: the initial value's form, from the state before it is evaluated
+  val rgf = if (want == NONE || (intBits(want) > 0u64 && intBits(want) <= 64u64)) rgPreForm(c, e, c.a2(s), want) else NONE
   var t = xVal(c, e, d - 1u64, c.a2(s), want, v)
   e.regs[X_MOVE] = savedMove
   if (tli != NONE.toU64()) {
@@ -532,11 +589,40 @@ partial fun xLet(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U3
   out.append(b" = ")
   out.append(v)
   out.append(b";\n")
+  if (rgf != NONE && intBits(t) > 0u64 && intBits(t) <= 64u64 && rgOn(c, e)) {
+    e.rg.setCur(cid, rgf)
+    rgTypeFacts(e, rgf, t)
+  }
+  if (t == TY_BOOL && mode == LM_VAL) { rgBoolVal(c, e, cid, c.a2(s)) }
   TY_UNIT
 }
 
 partial fun xAssign(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  // the range analyzer: an integer local's new form, from the state before the assignment
+  var rcid = 0u32
+  var rty = 0u32
+  val rloc = rgOn(c, e) && rgLocal(c, e, c.a0(s), rcid, rty)
+  var rgf = NONE
+  if (rloc) {
+    val op = c.a1(s).truncU8()
+    if (op == 0u8) { rgf = rgPreForm(c, e, c.a2(s), rty) }
+    else if (op == TK_PLUS || op == TK_MINUS || op == TK_STAR || op == TK_PLUSW || op == TK_MINUSW || op == TK_STARW) {
+      val fv = rgPreForm(c, e, c.a2(s), rty)
+      val fx = rgForm(c, e, c.a0(s), rty, 4u64)
+      if (fv != NONE && fx != NONE) {
+        if (op == TK_PLUS || op == TK_PLUSW) { rgf = e.rg.lin(fx, 1i128, fv, 1i128, 0i128) }
+        else if (op == TK_MINUS || op == TK_MINUSW) { rgf = e.rg.lin(fx, 1i128, fv, 0i128 - 1i128, 0i128) }
+        else if (e.rg.isConst(fv)) { rgf = e.rg.lin(fx, e.rg.fK[fv.toU64()], NONE, 0i128, 0i128) }
+        if (op == TK_PLUSW || op == TK_MINUSW || op == TK_STARW) { rgf = e.rg.within(rgf, rty) }
+      }
+    }
+    e.rg.regs[RG_NOHAVOC] = c.a0(s).toU64() + 1u64
+  }
   val r = xAssign1(c, e, d - 1u64, s, out)
+  if (rloc) {
+    e.rg.regs[RG_NOHAVOC] = 0u64
+    rgSet(c, e, rcid, rgf, rty)
+  }
   // the value is moved into the place (after it was read); the place is live again
   if (c.a1(s) == 0u32) { moveOf(c, e, d - 1u64, c.a2(s)) }
   if (c.a1(s) == 0u32 && c.kindOf(c.a0(s)) == E_IDENT && c.regs[R_QUIET] == 0u64) {
@@ -689,8 +775,17 @@ partial fun xFor(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U3
     xVal(c, e, d - 1u64, hi, t, hv)
   }
   if (!isIntTy(t) && t != TY_ERR) { c.errorNode(s, b"a `for` range needs integers") }
+  // the range analyzer: lo <= i < hi in the body (the bounds are evaluated once, before it)
+  val rlo = if (rgOn(c, e) && intBits(t) > 0u64 && intBits(t) <= 64u64) rgFormT(c, e, lo, t) else NONE
+  val rhi = if (rlo != NONE) rgFormT(c, e, hi, t) else NONE
   e.pushScope()
   val cid = e.declLocal(name, t, LM_VAL)
+  if (rlo != NONE && rhi != NONE && (c.flags(s) & FL_PARLOOP) == 0u32) {
+    val ri = e.rg.freshTy(t)
+    e.rg.setCur(cid, ri)
+    e.rg.addLe(e.rg.lin(rlo, 1i128, ri, 0i128 - 1i128, 0i128))
+    e.rg.addLe(e.rg.lin(ri, 1i128, rhi, 0i128 - 1i128, 1i128))
+  }
   val hk = e.newTmp()
   out.append(b"{ ")
   e.cType(out, t)

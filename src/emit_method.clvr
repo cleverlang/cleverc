@@ -328,7 +328,8 @@ partial fun xConv(c: &mut Ctx, e: &mut Em, d: U64, n: U32, from: U32, to: U32, k
   var v = Bytes()
   xOperand(c, e, d - 1u64, c.a0(n), NONE, v, pre, false)
   var x = Bytes()
-  if (kind == 2u64 || from == TY_BOOL) {
+  // the range analyzer: a checked conversion proven in range is a plain cast
+  if (kind == 2u64 || from == TY_BOOL || (intBits(to) <= 64u64 && intBits(from) <= 64u64 && rgConvOk(c, e, c.a0(n), to))) {
     x.append(b"((")
     e.cType(x, to)
     x.append(b")(")
@@ -679,6 +680,29 @@ partial fun xBufMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, want: U3
     e.setPlace(false)
     return TY_UNIT
   }
+  if (m == S_append && na == 1u64 && el == TY_U8 && isSubView(c, c.a1(c.listAt(args, 0u64))) &&
+      quietType(c, e, d - 1u64, c.a0(c.a1(c.listAt(args, 0u64))), NONE) == TY_BYTES) {
+    // `b.append(x.sub(o, n))`: the bytes straight from x's block (no intermediate copy; the
+    // reference reserves len + n once)
+    var pre = Bytes()
+    var sv = Bytes()
+    val k0 = subViewArgsK(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), pre, sv, false)
+    var bp = Bytes()
+    xMutPlace(c, e, d - 1u64, recv, bp, pre)
+    out.append(b"({ ")
+    out.append(pre)
+    out.append(b"clv_bytes_append_sub(&(")
+    out.append(bp)
+    out.append(b"), ")
+    cTmp(out, k0)
+    out.append(b"p, ")
+    cTmp(out, k0)
+    out.append(b"o, ")
+    cTmp(out, k0)
+    out.append(b"n); })")
+    e.setPlace(false)
+    return TY_UNIT
+  }
   if (m == S_append && na == 1u64) {
     var pre = Bytes()
     var o = Bytes()
@@ -843,11 +867,18 @@ partial fun xBufMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, want: U3
       if (na >= 1u64) { xVal(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), TY_U64, off) }
       out.append(b"((")
       e.cType(out, wt)
-      out.append(b")clv_ldwn(")
-      cLocal(c, out, cb, c.a0(recv))
-      out.append(b"_d, ")
-      cLocal(c, out, cb, c.a0(recv))
-      out.append(b"_n, ")
+      if (na >= 1u64 && rgSpanOk(c, e, recv, c.a1(c.listAt(args, 0u64)), wbits / 8u64)) {
+        // the range analyzer proved the word inside the buffer
+        out.append(b")clv_ldwu(")
+        cLocal(c, out, cb, c.a0(recv))
+        out.append(b"_d, ")
+      } else {
+        out.append(b")clv_ldwn(")
+        cLocal(c, out, cb, c.a0(recv))
+        out.append(b"_d, ")
+        cLocal(c, out, cb, c.a0(recv))
+        out.append(b"_n, ")
+      }
       out.append(off)
       out.append(b", ")
       out.append(nb)
@@ -914,11 +945,17 @@ partial fun xBufMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, want: U3
       out.append(v)
       out.append(b"); ")
       out.append(pre)
-      out.append(b"clv_stwn(")
-      cLocal(c, out, mv, c.a0(recv))
-      out.append(b"_d, ")
-      cLocal(c, out, mv, c.a0(recv))
-      out.append(b"_n, o_, ")
+      if (rgSpanOk(c, e, recv, c.a1(c.listAt(args, 0u64)), wbits / 8u64)) {
+        out.append(b"clv_stwu(")
+        cLocal(c, out, mv, c.a0(recv))
+        out.append(b"_d, o_, ")
+      } else {
+        out.append(b"clv_stwn(")
+        cLocal(c, out, mv, c.a0(recv))
+        out.append(b"_d, ")
+        cLocal(c, out, mv, c.a0(recv))
+        out.append(b"_n, o_, ")
+      }
       out.append(nb)
       out.append(b", v_); })")
       e.setPlace(false)
@@ -1439,6 +1476,11 @@ partial fun isSubView(c: &mut Ctx, a: U32): Bool =
 // `, ptr, len` of a view `X.sub(off, n)` (`off` and `n` checked against X) into C temporaries
 // declared in `pre`; `mutable`: X is made unique first. The base pointer expression into `bp`.
 partial fun subViewArgs(c: &mut Ctx, e: &mut Em, d: U64, a: U32, pre: &mut Buf<U8>, argv: &mut Buf<U8>, mutable: Bool) decreases (d) {
+  val _k = subViewArgsK(c, e, d - 1u64, a, pre, argv, mutable)
+}
+
+// the same; the number of the temporaries `_t<k>p`, `_t<k>o`, `_t<k>n`
+partial fun subViewArgsK(c: &mut Ctx, e: &mut Em, d: U64, a: U32, pre: &mut Buf<U8>, argv: &mut Buf<U8>, mutable: Bool): U64 decreases (d) {
   viewRangeSecrecy(c, e, d - 1u64, a)
   var b = Bytes()
   xPtr(c, e, d - 1u64, c.a0(a), NONE, b, pre, mutable)
@@ -1484,6 +1526,7 @@ partial fun subViewArgs(c: &mut Ctx, e: &mut Em, d: U64, a: U32, pre: &mut Buf<U
   argv.append(b"o : (uint8_t *)\"\"), ")
   cTmp(argv, k)
   argv.append(b"n")
+  k
 }
 
 // `, ptr, len` of a mutable byte buffer argument (a place or a view `X.sub(off, n)`)

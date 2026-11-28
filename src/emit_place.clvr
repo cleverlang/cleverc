@@ -36,6 +36,8 @@ partial fun xMutPlace(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>
       m.append(b"`: it is a `val`")
       c.errorNode(n, m)
     }
+    // the place may change (a `&mut` borrow): the range analyzer forgets its value
+    rgHavoc(c, e, n)
     return xE(c, e, d - 1u64, n, NONE, out)
   }
   if (k == E_FIELD) {
@@ -69,11 +71,13 @@ partial fun xMutPlace(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>
       // an element of a `&mut` view: its cached data pointer and length (emit_range.clvr)
       val el = e.bufElem(bt)
       ensureType(c, e, d - 1u64, el)
-      pre.append(b"clv_chkn(")
-      cTmp(pre, ik)
-      pre.append(b", ")
-      cLocal(c, pre, mv, c.a0(c.a0(n)))
-      pre.append(b"_n); ")
+      if (!rgIndexOk(c, e, c.a0(n), c.a1(n))) {
+        pre.append(b"clv_chkn(")
+        cTmp(pre, ik)
+        pre.append(b", ")
+        cLocal(c, pre, mv, c.a0(c.a0(n)))
+        pre.append(b"_n); ")
+      }
       out.append(b"(((")
       e.cType(out, el)
       out.append(b" *)")
@@ -437,7 +441,18 @@ partial fun xIndex(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>): 
   var x = Bytes()
   var el = TY_ERR
   val cb = cachedBuf(c, e, base)
-  if (e.isBufLike(bt) && cb != NONE) {
+  if (e.isBufLike(bt) && cb != NONE && rgIndexOk(c, e, base, idx)) {
+    // the range analyzer proved the index inside the buffer
+    el = e.bufElem(bt)
+    ensureType(c, e, d - 1u64, el)
+    x.append(b"(((")
+    e.cType(x, el)
+    x.append(b" *)")
+    cLocal(c, x, cb, c.a0(base))
+    x.append(b"_d)[(uint64_t)(")
+    x.append(iv)
+    x.append(b")])")
+  } else if (e.isBufLike(bt) && cb != NONE) {
     el = e.bufElem(bt)
     ensureType(c, e, d - 1u64, el)
     x.append(b"CLV_ATN(")
@@ -452,13 +467,19 @@ partial fun xIndex(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>): 
   } else if (e.isBufLike(bt)) {
     el = e.bufElem(bt)
     ensureType(c, e, d - 1u64, el)
-    x.append(b"CLV_AT(")
+    x.append(if (rgIndexOk(c, e, base, idx)) b"CLV_ATU(" else b"CLV_AT(")
     e.cType(x, el)
     x.append(b", ")
     x.append(b)
     x.append(b", (uint64_t)(")
     x.append(iv)
     x.append(b"))")
+  } else if (e.tk(bt) == K_ARRAY && rgArrOk(c, e, idx, e.tb(bt).toU64())) {
+    el = e.ta(bt)
+    x.append(b)
+    x.append(b".a[(uint64_t)(")
+    x.append(iv)
+    x.append(b")]")
   } else if (e.tk(bt) == K_ARRAY) {
     el = e.ta(bt)
     x.append(b)

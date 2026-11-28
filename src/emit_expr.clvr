@@ -293,7 +293,13 @@ partial fun xE(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut Buf
     out.append(b"0")
     return TY_NULLT
   }
-  if (k == E_ELVIS) { return xElvis(c, e, d - 1u64, n, want, out) }
+  if (k == E_ELVIS) {
+    // the range analyzer: parts evaluated conditionally
+    e.rg.regs[RG_COND] = e.rg.regs[RG_COND] + 1u64
+    val rr = xElvis(c, e, d - 1u64, n, want, out)
+    e.rg.regs[RG_COND] = e.rg.regs[RG_COND] - 1u64
+    return rr
+  }
   if (k == E_TRY) { return xTry(c, e, d - 1u64, n, out) }
   if (k == E_UNWRAP) { return xUnwrap(c, e, d - 1u64, n, out) }
   if (k == E_IS) { return xIs(c, e, d - 1u64, n, out) }
@@ -333,7 +339,13 @@ partial fun xE(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut Buf
   if (k == E_LAMBDA) { return xLambda(c, e, d - 1u64, n, want, true, out) }
   if (k == E_LOCKDEREF) { return xLockDeref(c, e, d - 1u64, n, out) }
   if (k == E_REDUCE) { return xReduce(c, e, d - 1u64, n, out) }
-  if (k == E_SAFE) { return xSafe(c, e, d - 1u64, n, want, out) }
+  if (k == E_SAFE) {
+    // the range analyzer: parts evaluated conditionally
+    e.rg.regs[RG_COND] = e.rg.regs[RG_COND] + 1u64
+    val rr = xSafe(c, e, d - 1u64, n, want, out)
+    e.rg.regs[RG_COND] = e.rg.regs[RG_COND] - 1u64
+    return rr
+  }
   if (k == E_FLOAT) { return xFloat(c, e, n, want, out) }
   c.errorNode(n, b"this expression is not supported by cleverc")
   out.append(b"0")
@@ -752,8 +764,14 @@ partial fun xBin(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut B
     // the right operand sees the smart casts of the left one
     val cm = e.castSym.len
     condCasts(c, e, d - 1u64, l, op == TK_ANDAND)
+    // the range analyzer: the right operand runs when the left one is true (`&&`) / false (`||`)
+    val rfm = e.rg.facts.len
+    rgCond(c, e, l, op == TK_ANDAND, 16u64)
+    e.rg.regs[RG_COND] = e.rg.regs[RG_COND] + 1u64
     var b = Bytes()
     val tb = xE(c, e, d - 1u64, r, TY_BOOL, b)
+    e.rg.regs[RG_COND] = e.rg.regs[RG_COND] - 1u64
+    if (rgOn(c, e)) { e.rg.facts.truncate(rfm) }
     e.popCastsTo(cm)
     if (tb != TY_BOOL && tb != TY_ERR) { mismatch(c, e, r, TY_BOOL, tb) }
     out.append(b"(")
@@ -868,7 +886,12 @@ partial fun xBin(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut B
     if ((op == TK_SHL || op == TK_SHR) && !isIntTy(tb)) {
       c.errorNode(r, b"a shift amount must be an integer")
     }
-    arithText(x, e, op, ta, a, b, tb)
+    // the range analyzer: a checked `+ - *` proven not to overflow is computed plainly
+    if ((op == TK_PLUS || op == TK_MINUS || op == TK_STAR) && rgArithOk(c, e, op, l, r, ta)) {
+      arithText(x, e, if (op == TK_PLUS) TK_PLUSW else if (op == TK_MINUS) TK_MINUSW else TK_STARW, ta, a, b, tb)
+    } else {
+      arithText(x, e, op, ta, a, b, tb)
+    }
     rt = ta
   } else if (isCompare(op)) {
     var tt = ta

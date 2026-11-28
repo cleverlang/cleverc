@@ -1459,6 +1459,28 @@ partial fun pMembers(c: &mut Ctx, d: U64, recvName: U32): U32 {
   c.makeList(ms)
 }
 
+// `cap class X models M { members }` (SPEC-v3 §4.4): in model mode the capability is its
+// model, so X is an alias of M (D_TYPEALIAS, n2 the members); an extern member is M's model
+// function of the same name, the others become members of M
+partial fun pCapClass(c: &mut Ctx, d: U64): U32 {
+  val j = c.bump()
+  c.bump()
+  val name = c.expectIdent(b"a capability class name")
+  if (!c.atIdent(S_models)) {
+    c.perr(c.regs[R_POS], b"expected `models` and the capability's model type")
+    return NONE
+  }
+  c.bump()
+  val mj = c.regs[R_POS]
+  val model = c.expectIdent(b"a model type")
+  val mt = c.node(T_NAMED, mj, model, NONE, NONE)
+  var members = NONE
+  if (c.peekK() == TK_LBRACE) { members = pMembers(c, d - 1u64, model) }
+  val n = c.node(D_TYPEALIAS, j, name, mt, members)
+  c.addFlags(n, FL_CAPMODEL)
+  n
+}
+
 partial fun pData(c: &mut Ctx, d: U64): U32 {
   val j = c.bump()
   val name = c.expectIdent(b"a record name after `data`")
@@ -1891,6 +1913,9 @@ partial fun pDecl(c: &mut Ctx, d: U64): U32 {
     }
     n = c.node(D_DATA, j, name, fields, members)
     c.addFlags(n, if (isActor) FL_ACTOR else FL_LOCKED)
+  }
+  else if (s == S_cap && c.tk(j + 1u64) == TK_IDENT && c.tv(j + 1u64) == S_class) {
+    n = pCapClass(c, d - 1u64)
   }
   else if (s == S_type) {
     c.bump()

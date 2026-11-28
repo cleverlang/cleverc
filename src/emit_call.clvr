@@ -903,6 +903,8 @@ partial fun xCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut 
   }
   val dd = tabGet(e.symData, s)
   if (dd != NONE) { return xRecord(c, e, d - 1u64, n, dd, args, want, out) }
+  val cct = xCapCtor(c, e, d - 1u64, n, s, args, want, out)
+  if (cct != NONE) { return cct }
   if (s == S_Some || s == S_Ok || s == S_Err) { return xWrapCtor(c, e, d - 1u64, n, s, args, want, out) }
   if ((c.symIs(s, b"Map") || c.symIs(s, b"Set")) && c.listLen(args) == 0u64) {
     return xMapCons(c, e, d - 1u64, n, c.symIs(s, b"Set"), want, out)

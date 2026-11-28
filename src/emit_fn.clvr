@@ -227,7 +227,7 @@ partial fun exeEntry(c: &mut Ctx, e: &mut Em, out: &mut Buf<U8>) {
   out.append(b"int main(int argc, char **argv) {\n  clv_set_args(argc, argv);\n  clv_cap_io io;\n  memset(&io, 0, sizeof io);\n  io.out.w[0] = 1;\n  io.err.w[0] = 2;\n  int st = 0;\n  ")
   if (rt != TY_UNIT && rt != TY_NEVER) { out.append(b"st = (int)") }
   cFunName(c, e, out, fi)
-  if (c.listLen(c.a2(mf)) > 0u64) { out.append(b"(&io);\n") } else { out.append(b"();\n") }
+  exeMainArgs(c, e, mf, out)
   out.append(b"  fflush(stdout);\n  if (getenv(\"CLEVERC_HEAP_REPORT\")) fprintf(stderr, \"clv_heap_used=%llu\\n\", (unsigned long long)clv_heap_live());\n  return st;\n}\n")
 }
 

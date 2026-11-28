@@ -1108,6 +1108,11 @@ partial fun storePlace(c: &mut Ctx, e: &mut Em, lw: &mut Lw, p: U32, t: U32, v: 
   if (k == E_IDENT) {
     val li = e.findLocal(c.a0(p))
     if (li == NONE.toU64()) {
+      val tf = thisField(c, e, p)
+      if (tf != NONE) {
+        storePlace(c, e, lw, tf, t, v)
+        return
+      }
       lw.unsupported(c, p, b"an assignment to something that is not a local")
       return
     }
@@ -1376,6 +1381,42 @@ partial fun lx1(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, want: U32, t: U32,
   }
   if (k == E_WHEN) { return lxWhen(c, e, lw, n, want, t) }
   if (k == E_WHENS) { return lxWhenS(c, e, lw, n, want, t) }
+  if (k == E_BUFCONS && isBufRep(e, t)) {
+    val el = bufElemTy(e, t)
+    val esz = elemSize(e, el)
+    val m = c.a1(n)
+    val args = c.a2(n)
+    if (m != NONE && (m == S_withCapacity || m == S_zeros) && c.listLen(args) == 1u64) {
+      val nv = lx(c, e, lw, c.a1(c.listAt(args, 0u64)), TY_U64)
+      val h5001 = lw.toI64(nv, lw.regs[LR_TY].truncU32())
+      val h5002 = lw.w.c64(0x7FFFFFFFu64)
+      val n64 = lw.w.call2(RT_CHKU, VT_I64, h5001, h5002)
+      if (m == S_withCapacity) {
+        val h5003 = lw.w.c32(0u64)
+        return lw.newBuf(h5003, esz)
+      }
+      val h5004 = lw.w.un(OP_I32_WRAP_I64, VT_I32, n64)
+      return lw.newBuf(h5004, esz)
+    }
+    if (m == NONE) {
+      var vals = Buf<U32>()
+      for (i in 0u64 until c.listLen(args)) {
+        val x = lxOwned(c, e, lw, c.a1(c.listAt(args, i)), el)
+        val h5005 = coerce(c, e, lw, x, lw.regs[LR_TY].truncU32(), el)
+        val h5006 = lw.hold(h5005)
+        vals.push(h5006)
+      }
+      val h5007 = lw.w.c32(vals.len)
+      val b = lw.newBuf(h5007, esz)
+      for (i in 0u64 until vals.len) {
+        val h5008 = lw.w.c32(i)
+        val h5009 = lw.elemAddr(b, h5008, esz)
+        val h5010 = lw.w.store(storeOp(el, false), h5009, vals[i], 0u64)
+        lw.emit(h5010)
+      }
+      return b
+    }
+  }
   if (k == E_BUFCONS) {
     if (c.a1(n) == NONE && c.listLen(c.a2(n)) == 0u64 && isBufRep(e, t)) {
       val h194 = lw.w.c32(0u64)
@@ -1474,13 +1515,11 @@ partial fun lxIdent(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, t: U32): U32 {
     if (ci != NONE.toU64()) {
       val ck = e.castKind[ci]
       if (ck == CAST_SOME && e.tk(lt) == K_OPT) { return lw.w.load(loadOp(e.ta(lt), true), vtOf(e, e.ta(lt)), v, 0u64) }
-      if ((ck == CAST_OK || ck == CAST_ERR) && e.tk(lt) == K_RESULT) {
-        val it = if (ck == CAST_OK) e.ta(lt) else e.tb(lt)
-        return lw.w.load(loadOp(it, true), vtOf(e, it), v, 8u64)
-      }
     }
     return v
   }
+  val tf = thisField(c, e, n)
+  if (tf != NONE) { return lx(c, e, lw, tf, t) }
   val cd = tabGet(e.symConst, s)
   if (cd != NONE) {
     val v = lx(c, e, lw, c.a2(cd), t)
@@ -2012,7 +2051,14 @@ partial fun userCall(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, fi: U32, recv
     val mode = c.a1(p)
     val pt = paramTy(c, e, LD, decl, tl, i)
     var a = if (i < slots.len) slots[i] else NONE
-    if (a == NONE) { a = c.a3(p) }
+    if (a == NONE) {
+      a = c.a3(p)
+      if (a != NONE && c.kindOf(a) == E_IDENT) {
+        for (q in 0u64 until i) {
+          if (c.a0(c.listAt(params, q)) == c.a0(a) && q < slots.len && slots[q] != NONE) { a = slots[q] }
+        }
+      }
+    }
     if (e.isCap(pt)) {
       lw.unsupported(c, n, b"a call that passes a capability")
     } else if (a == NONE) {
@@ -2351,6 +2397,33 @@ partial fun lxMethod(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, want: U32, t:
   }
   // r.copy(f = v, ..): a copy of a record (or of a cast variant) with fields replaced
   if (c.symIs(m, b"copy") && na > 0u64 && (e.tk(rt) == K_DATA || e.tk(rt) == K_ENUM)) { return lxCopyWith(c, e, lw, n, rt) }
+  if (m == S_unwrapOr && na == 1u64 && e.tk(rt) == K_OPT) {
+    val h5001 = lx(c, e, lw, recv, NONE)
+    val v = lw.hold(h5001)
+    val inner = e.ta(rt)
+    val r = lw.tmp(vtOf(e, inner))
+    val m1 = lw.f.mark()
+    val x = lw.w.load(loadOp(inner, true), vtOf(e, inner), v, 0u64)
+    val h5002 = copyOf(c, e, lw, x, inner)
+    val h5003 = lw.w.lset(r, h5002)
+    lw.emit(h5003)
+    val l1 = lw.close(m1)
+    val m2 = lw.f.mark()
+    val y = lxOwned(c, e, lw, c.a1(c.listAt(c.a2(n), 0u64)), inner)
+    val h5004 = coerce(c, e, lw, y, lw.regs[LR_TY].truncU32(), inner)
+    val h5005 = lw.w.lset(r, h5004)
+    lw.emit(h5005)
+    val l2 = lw.close(m2)
+    val h5006 = lw.w.node(WK_IF, VT_NONE, v, l1, l2, 0u64)
+    lw.emit(h5006)
+    return lw.w.lget(r, vtOf(e, inner))
+  }
+  if ((c.symIs(m, b"isOk") || c.symIs(m, b"isErr")) && na == 0u64 && e.tk(rt) == K_RESULT) {
+    val v = lx(c, e, lw, recv, NONE)
+    val tag = lw.w.load(OP_I32_LOAD, VT_I32, v, 0u64)
+    if (c.symIs(m, b"isErr")) { return tag }
+    return lw.w.un(OP_I32_EQZ, VT_I32, tag)
+  }
   if ((c.symIs(m, b"isSome") || c.symIs(m, b"isNone")) && na == 0u64 && e.tk(rt) == K_OPT) {
     val v = lx(c, e, lw, recv, NONE)
     val z = lw.w.un(OP_I32_EQZ, VT_I32, v)
@@ -2395,6 +2468,8 @@ partial fun lxBufMethod(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, rt: U32, t
     val h318 = lw.bufLen(b)
     return lw.w.un(OP_I64_EXTEND_I32_U, VT_I64, h318)
   }
+  val r2 = lxBufMethod2(c, e, lw, n, rt, t, b, el, esz)
+  if (r2 != NONE128) { return r2 }
   if (m == S_sub && na == 2u64) { return subView(c, e, lw, b, c.a1(c.listAt(args, 0u64)), c.a1(c.listAt(args, 1u64)), esz) }
   if (c.symIs(m, b"swap") && na == 2u64) {
     val iv = lx(c, e, lw, c.a1(c.listAt(args, 0u64)), TY_U64)
@@ -2487,6 +2562,10 @@ partial fun lxField(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, t: U32): U32 {
     }
   }
   val rt = quietType(c, e, LD, recv, NONE)
+  if ((c.symIs(f, b"value") || c.symIs(f, b"error")) && e.tk(rt) == K_RESULT) {
+    val v = lx(c, e, lw, recv, NONE)
+    return lw.w.load(loadOp(t, true), vtOf(e, t), v, 8u64)
+  }
   if (c.symIs(f, b"value") && e.tk(rt) == K_OPT) {
     val h5015 = lx(c, e, lw, recv, NONE)
     val v = lw.hold(h5015)
@@ -3415,4 +3494,225 @@ partial fun rawOpt(c: &mut Ctx, e: &mut Em, lw: &mut Lw, x: U32): U32 {
     return lw.w.c32(1u64)
   }
   v
+}
+
+// an index argument as a checked i32 element index of buffer b
+partial fun idxArg(c: &mut Ctx, e: &mut Em, lw: &mut Lw, a: U32, b: U32): U32 {
+  val iv = lx(c, e, lw, a, TY_U64)
+  val h5007 = lw.toI64(iv, lw.regs[LR_TY].truncU32())
+  val h5008 = lw.w.call2(RT_IDX, VT_I32, h5007, b)
+  lw.hold(h5008)
+}
+
+// an integer argument as i64
+partial fun i64Arg(c: &mut Ctx, e: &mut Em, lw: &mut Lw, a: U32): U32 {
+  val iv = lx(c, e, lw, a, TY_U64)
+  val h5009 = lw.toI64(iv, lw.regs[LR_TY].truncU32())
+  lw.hold(h5009)
+}
+
+// the width (2, 4, 8) and order (1 big-endian) of a byte-word method `loadLe32` / `storeBe16` ..
+partial fun wWordMethod(c: &Ctx, m: U32, prefix: &Bytes, out: &mut Buf<U64>): Bool {
+  var nm = Bytes()
+  c.appendSym(nm, m)
+  if (nm.len < prefix.len + 4u64 || !bytesEqAt(nm, 0u64, prefix)) { return false }
+  val o = slice(nm, prefix.len, prefix.len + 2u64)
+  val w = slice(nm, prefix.len + 2u64, nm.len)
+  if (bytesEq(o, b"Le")) { out[1] = 0u64 } else if (bytesEq(o, b"Be")) { out[1] = 1u64 } else { return false }
+  if (bytesEq(w, b"16")) { out[0] = 2u64 } else if (bytesEq(w, b"32")) { out[0] = 4u64 } else if (bytesEq(w, b"64")) { out[0] = 8u64 } else { return false }
+  true
+}
+
+// more buffer methods; NONE128: not one of them
+partial fun lxBufMethod2(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, rt: U32, t: U32, b: U32, el: U32, esz: U64): U32 {
+  val m = c.a1(n)
+  val args = c.a2(n)
+  val na = c.listLen(args)
+  val vt = vtOf(e, el)
+  if ((m == S_get || m == S_first) && e.tk(t) == K_OPT) {
+    var i = NONE
+    if (m == S_get && na == 1u64) { i = i64Arg(c, e, lw, c.a1(c.listAt(args, 0u64))) } else { i = lw.w.c64(0u64) }
+    val r = lw.tmp(VT_I32)
+    val mt = lw.f.mark()
+    val h5010 = lw.w.un(OP_I32_WRAP_I64, VT_I32, i)
+    val h5011 = lw.elemAddr(b, h5010, esz)
+    val x = lw.w.load(loadOp(el, false), vt, h5011, 0u64)
+    val bx = lw.alloc(8u64)
+    val h5012 = copyOf(c, e, lw, x, el)
+    val h5013 = lw.w.store(storeOp(el, true), bx, h5012, 0u64)
+    lw.emit(h5013)
+    val h5014 = lw.w.lset(r, bx)
+    lw.emit(h5014)
+    val h5015 = lw.bufLen(b)
+    val h5016 = lw.w.un(OP_I64_EXTEND_I32_U, VT_I64, h5015)
+    val h5017 = lw.w.bin(OP_I64_LT_U, VT_I32, i, h5016)
+    lw.ifSince(h5017, mt)
+    return lw.w.lget(r, VT_I32)
+  }
+  if (c.symIs(m, b"copyFrom") && na == 1u64) {
+    val h5018 = lx(c, e, lw, c.a1(c.listAt(args, 0u64)), NONE)
+    val src = lw.hold(h5018)
+    val h5019 = lw.bufLen(b)
+    val h5020 = lw.bufLen(src)
+    val h5021 = lw.w.bin(OP_I32_NE, VT_I32, h5019, h5020)
+    lw.trapIf(h5021, TR_BOUNDS)
+    val h5022 = lw.bufLen(b)
+    val h5023 = lw.w.c32(esz)
+    val bytes = lw.w.bin(OP_I32_MUL, VT_I32, h5022, h5023)
+    val sd = lw.w.load(OP_I32_LOAD, VT_I32, src, BUF_DATA)
+    val dd = lw.w.load(OP_I32_LOAD, VT_I32, b, BUF_DATA)
+    if (isPtr(c, e, el)) {
+      lw.unsupported(c, n, b"copyFrom of heap elements")
+      return NONE
+    }
+    val h5024 = lw.w.memcopy(dd, sd, bytes)
+    lw.emit(h5024)
+    return NONE
+  }
+  if (c.symIs(m, b"fill") && na == 1u64) {
+    val h5025 = lx(c, e, lw, c.a1(c.listAt(args, 0u64)), el)
+    val v = lw.hold(h5025)
+    val i = lw.tmp(VT_I32)
+    val exit = lw.f.label()
+    val lp = lw.f.label()
+    val h5026 = lw.bufLen(b)
+    val mm = lw.loopOpen(i, h5026, exit, lp)
+    val h5027 = lw.w.lget(i, VT_I32)
+    val h5028 = lw.elemAddr(b, h5027, esz)
+    val h5029 = copyOf(c, e, lw, v, el)
+    val h5030 = lw.w.store(storeOp(el, false), h5028, h5029, 0u64)
+    lw.emit(h5030)
+    lw.loopClose(i, mm, exit, lp)
+    return NONE
+  }
+  if ((c.symIs(m, b"toBuf") && na == 0u64)) {
+    val h5031 = lw.w.c32(esz)
+    return lw.w.call2(RT_BUFCOPY, VT_I32, b, h5031)
+  }
+  if (c.symIs(m, b"copyRange") && na == 2u64) {
+    val view = subView(c, e, lw, b, c.a1(c.listAt(args, 0u64)), c.a1(c.listAt(args, 1u64)), esz)
+    return copyOf(c, e, lw, view, rt)
+  }
+  if ((m == S_insert && na == 2u64) || (m == S_removeAt && na == 1u64)) {
+    val iv = i64Arg(c, e, lw, c.a1(c.listAt(args, 0u64)))
+    val h5032 = lw.bufLen(b)
+    val len = lw.hold(h5032)
+    if (m == S_insert) {
+      // i <= len; push a slot, shift the tail up by one
+      val h5033 = lw.w.un(OP_I64_EXTEND_I32_U, VT_I64, len)
+      val h5034 = lw.w.bin(OP_I64_GT_U, VT_I32, iv, h5033)
+      lw.trapIf(h5034, TR_BOUNDS)
+      val h5035 = lxOwned(c, e, lw, c.a1(c.listAt(args, 1u64)), el)
+      val h5036 = coerce(c, e, lw, h5035, lw.regs[LR_TY].truncU32(), el)
+      val v = lw.hold(h5036)
+      val h5037 = lw.w.c32(esz)
+      val h5038 = lw.w.call2(RT_PUSH, VT_I32, b, h5037)
+      val h5039 = lw.w.drop(h5038)
+      lw.emit(h5039)
+      val h5040 = lw.w.un(OP_I32_WRAP_I64, VT_I32, iv)
+      val i = lw.hold(h5040)
+      val src = lw.elemAddr(b, i, esz)
+      val h5041 = lw.w.c32(1u64)
+      val h5042 = lw.w.bin(OP_I32_ADD, VT_I32, i, h5041)
+      val dst = lw.elemAddr(b, h5042, esz)
+      val h5043 = lw.w.bin(OP_I32_SUB, VT_I32, len, i)
+      val h5044 = lw.w.c32(esz)
+      val h5045 = lw.w.bin(OP_I32_MUL, VT_I32, h5043, h5044)
+      val h5046 = lw.w.memcopy(dst, src, h5045)
+      lw.emit(h5046)
+      val h5047 = lw.elemAddr(b, i, esz)
+      val h5048 = lw.w.store(storeOp(el, false), h5047, v, 0u64)
+      lw.emit(h5048)
+      return NONE
+    }
+    val h5049 = lw.w.call2(RT_IDX, VT_I32, iv, b)
+    val i = lw.hold(h5049)
+    val h5050 = lw.elemAddr(b, i, esz)
+    val h5051 = lw.w.load(loadOp(el, false), vt, h5050, 0u64)
+    val x = lw.hold(h5051)
+    val dst = lw.elemAddr(b, i, esz)
+    val h5052 = lw.w.c32(1u64)
+    val h5053 = lw.w.bin(OP_I32_ADD, VT_I32, i, h5052)
+    val src = lw.elemAddr(b, h5053, esz)
+    val h5054 = lw.w.bin(OP_I32_SUB, VT_I32, len, i)
+    val h5055 = lw.w.c32(1u64)
+    val h5056 = lw.w.bin(OP_I32_SUB, VT_I32, h5054, h5055)
+    val h5057 = lw.w.c32(esz)
+    val h5058 = lw.w.bin(OP_I32_MUL, VT_I32, h5056, h5057)
+    val h5059 = lw.w.memcopy(dst, src, h5058)
+    lw.emit(h5059)
+    val h5060 = lw.w.c32(1u64)
+    val h5061 = lw.w.bin(OP_I32_SUB, VT_I32, len, h5060)
+    val h5062 = lw.w.store(OP_I32_STORE, b, h5061, BUF_LEN)
+    lw.emit(h5062)
+    if (vtOf(e, t) == VT_NONE) { return NONE }
+    return x
+  }
+  var wd = Buf<U64>()
+  wd.push(0u64)
+  wd.push(0u64)
+  if (esz == 1u64 && wWordMethod(c, m, b"load", wd) && na == 1u64) {
+    val off = i64Arg(c, e, lw, c.a1(c.listAt(args, 0u64)))
+    val w = wd[0]
+    val h5063 = lw.bufLen(b)
+    val len = lw.w.un(OP_I64_EXTEND_I32_U, VT_I64, h5063)
+    val h5064 = lw.w.c64(w)
+    val h5065 = lw.w.bin(OP_I64_ADD, VT_I64, off, h5064)
+    val h5066 = lw.w.bin(OP_I64_GT_U, VT_I32, h5065, len)
+    lw.trapIf(h5066, TR_BOUNDS)
+    val h5067 = lw.w.bin(OP_I64_GT_U, VT_I32, off, len)
+    lw.trapIf(h5067, TR_BOUNDS)
+    val h5068 = lw.w.un(OP_I32_WRAP_I64, VT_I32, off)
+    val h5069 = lw.elemAddr(b, h5068, 1u64)
+    val base = lw.hold(h5069)
+    var acc = lw.w.c64(0u64)
+    for (k in 0u64 until w) {
+      val h5070 = lw.w.load(OP_I32_LOAD8_U, VT_I32, base, k)
+      val byte = lw.w.un(OP_I64_EXTEND_I32_U, VT_I64, h5070)
+      val sh = if (wd[1] == 0u64) 8u64 * k else 8u64 * (w - 1u64 - k)
+      val h5071 = lw.w.c64(sh)
+      val h5072 = lw.w.bin(OP_I64_SHL, VT_I64, byte, h5071)
+      val h5073 = lw.w.bin(OP_I64_OR, VT_I64, acc, h5072)
+      acc = lw.hold(h5073)
+    }
+    return lw.fromI64(acc, t)
+  }
+  if (esz == 1u64 && wWordMethod(c, m, b"store", wd) && na == 2u64) {
+    val off = i64Arg(c, e, lw, c.a1(c.listAt(args, 0u64)))
+    val w = wd[0]
+    val vv = lx(c, e, lw, c.a1(c.listAt(args, 1u64)), NONE)
+    val h5074 = lw.toI64(vv, lw.regs[LR_TY].truncU32())
+    val v = lw.hold(h5074)
+    val h5075 = lw.bufLen(b)
+    val len = lw.w.un(OP_I64_EXTEND_I32_U, VT_I64, h5075)
+    val h5076 = lw.w.c64(w)
+    val h5077 = lw.w.bin(OP_I64_ADD, VT_I64, off, h5076)
+    val h5078 = lw.w.bin(OP_I64_GT_U, VT_I32, h5077, len)
+    lw.trapIf(h5078, TR_BOUNDS)
+    val h5079 = lw.w.bin(OP_I64_GT_U, VT_I32, off, len)
+    lw.trapIf(h5079, TR_BOUNDS)
+    val h5080 = lw.w.un(OP_I32_WRAP_I64, VT_I32, off)
+    val h5081 = lw.elemAddr(b, h5080, 1u64)
+    val base = lw.hold(h5081)
+    for (k in 0u64 until w) {
+      val sh = if (wd[1] == 0u64) 8u64 * k else 8u64 * (w - 1u64 - k)
+      val h5082 = lw.w.c64(sh)
+      val h5083 = lw.w.bin(OP_I64_SHR_U, VT_I64, v, h5082)
+      val byte = lw.w.un(OP_I32_WRAP_I64, VT_I32, h5083)
+      val h5084 = lw.w.store(OP_I32_STORE8, base, byte, k)
+      lw.emit(h5084)
+    }
+    return NONE
+  }
+  NONE128
+}
+
+// `x` inside a member function where `x` is a field of the receiver: the node `this.x`
+partial fun thisField(c: &mut Ctx, e: &mut Em, n: U32): U32 {
+  val ti = e.findLocal(S_this)
+  if (ti == NONE.toU64()) { return NONE }
+  val tt = e.lTy[ti]
+  if (e.tk(tt) != K_DATA || c.fieldIndex(e.fieldsOf(c, tt, 0u64), c.a0(n)) == NONE64) { return NONE }
+  val tn = c.node(E_IDENT, c.tokOf(n), S_this, NONE, NONE)
+  c.node(E_FIELD, c.tokOf(n), tn, c.a0(n), NONE)
 }

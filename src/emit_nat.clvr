@@ -299,7 +299,10 @@ partial fun natExpr(w: &Wir, x: &mut Nx, n: U32): U64 {
   val t = w.nt[ni]
   val v = w.nv[ni]
   if (k == WK_CONST) { return x.konst(t, v) }
-  if (k == WK_LGET) { return x.vget(t, w.na[ni].toU64()) }
+  if (k == WK_LGET) {
+    if (w.na[ni] == NONE || t == VT_NONE) { return if (t == VT_NONE) 0u64 else x.konst(t, 0u64) }
+    return x.vget(t, w.na[ni].toU64())
+  }
   if (k == WK_GGET) {
     var as = Buf<U64>()
     as.push(x.konst(VT_I64, w.na[ni].toU64()))
@@ -319,6 +322,12 @@ partial fun natExpr(w: &Wir, x: &mut Nx, n: U32): U64 {
     if (v == OP_I32_LOAD16_U) { return x.op1(b"zext", VT_I32, x.load(NR_I16, p, off)) }
     if (v == OP_I32_LOAD16_S) { return x.op1(b"sext", VT_I32, x.load(NR_I16, p, off)) }
     x.regs[NX_UNSUP] = x.regs[NX_UNSUP] + 1u64
+    return x.konst(t, 0u64)
+  }
+  // an operand left without a value by a construct WIR does not lower (the function traps when
+  // called): a zero of the result type
+  if ((k == WK_BIN || k == WK_UN || k == WK_LOAD || k == WK_SELECT) && (t == VT_NONE || w.vt(w.na[ni]) == VT_NONE || (k == WK_BIN && w.vt(w.nb[ni]) == VT_NONE))) {
+    if (t == VT_NONE) { return 0u64 }
     return x.konst(t, 0u64)
   }
   if (k == WK_BIN) {
@@ -354,6 +363,22 @@ partial fun natExpr(w: &Wir, x: &mut Nx, n: U32): U64 {
     x.ref(a)
     x.body.append(b", ")
     x.ref(b)
+    x.body.push(10u8)
+    return r
+  }
+  if (k == WK_FMA) {
+    val a = natExpr(w, x, w.na[ni])
+    val b = natExpr(w, x, w.nb[ni])
+    val cv = natExpr(w, x, w.nc[ni])
+    val r = x.def()
+    x.body.append(b"fma ")
+    natTy(x.body, t)
+    x.body.push(32u8)
+    x.ref(a)
+    x.body.append(b", ")
+    x.ref(b)
+    x.body.append(b", ")
+    x.ref(cv)
     x.body.push(10u8)
     return r
   }
@@ -511,13 +536,16 @@ partial fun natStmt(w: &Wir, x: &mut Nx, n: U32) {
   val cc = w.nc[ni]
   if (k == WK_LSET) {
     val v = natExpr(w, x, b)
-    x.vset(a.toU64(), v)
+    // (a local of no value type is NONE: the value is evaluated for its effects only)
+    if (a != NONE && w.vt(b) != VT_NONE) { x.vset(a.toU64(), v) }
   } else if (k == WK_GSET) {
     val v = natExpr(w, x, b)
     var as = Buf<U64>()
     as.push(x.konst(VT_I64, a.toU64()))
     as.push(if (w.vt(b) == VT_I32) x.op1(b"zext", VT_I64, v) else v)
     val r = x.callNamed(b"__cb_gset", VT_NONE, as)
+  } else if (k == WK_STORE && (w.vt(a) == VT_NONE || w.vt(b) == VT_NONE)) {
+    // (an operand of a construct WIR does not lower: nothing to store)
   } else if (k == WK_STORE) {
     val av = natExpr(w, x, a)
     val v = natExpr(w, x, b)

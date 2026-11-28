@@ -1341,3 +1341,27 @@ fun __cbh_clever_io_random_fill(cap: U64, d: U64, n: U64): U64 {
   }
   n
 }
+
+// ---- buffers ----
+// buffer b (WIR: [len, cap, data, esz]) resized to n elements of esz bytes; new elements are v;
+// the old length
+fun __cbh_buf_resize(b: U64, n: U64, esz: U64, v: U64): U64 {
+  val len = __cb_ld32(b)
+  val cap = __cb_ld32(b + 4)
+  if (n > cap) {
+    val nc = if (n < 2 * cap) 2 * cap else n
+    val nd = __cb_alloc(nc * esz)
+    __cb_memmove(nd, __cb_ld32(b + 8), len * esz)
+    __cb_st32(b + 8, nd)
+    __cb_st32(b + 4, nc)
+  }
+  val d = __cb_ld32(b + 8)
+  var i = len
+  while (i < n) {
+    val a = d + i * esz
+    if (esz == 8) { __cb_st64(a, v) } else if (esz == 4) { __cb_st32(a, v) } else if (esz == 2) { __cb_st16(a, v) } else { __cb_st8(a, v) }
+    i = i + 1
+  }
+  __cb_st32(b, n)
+  len
+}

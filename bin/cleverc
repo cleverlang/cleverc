@@ -201,6 +201,13 @@ while [ $# -gt 0 ]; do
   esac
 done
 stdopt="$stdopt $flags"
+# `c F --require-noabort`: a library (no `main`) is checked and emitted as `lib` C
+if [ "$cmd" = c ]; then
+  case " $flags " in *" --require-noabort "*)
+    hasmain=""; for f in $files; do grep -qs '^[a-z ]*fun main(' "/$f" && hasmain=1; done
+    [ -n "$hasmain" ] || cmd=lib;;
+  esac
+fi
 case "$cmd" in
   secrets)
     # `cleverc secrets F... [--verify-bin [--opt O1,O2,O3,Os] [--dit] [--json]]` (src/sec_hardening.clvr)

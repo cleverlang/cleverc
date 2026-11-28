@@ -79,6 +79,7 @@ partial fun main(io: Io): U8 {
   var secMeta = false
   var store = Bytes()
   var allPublic = false
+  var requireNoabort = false
   var i = 1u64
   while (i < argc) {
     val a = io.args.bytes(i)
@@ -103,6 +104,9 @@ partial fun main(io: Io): U8 {
     } else if (bytesEq(a, b"--prelude") && i + 1u64 < argc) {
       preludeDir = io.args.bytes(i + 1u64)
       i = i + 2u64
+    } else if (bytesEq(a, b"--require-noabort")) {
+      requireNoabort = true
+      i = i + 1u64
     } else if (bytesEq(a, b"--all-public")) {
       allPublic = true
       i = i + 1u64
@@ -167,9 +171,10 @@ partial fun main(io: Io): U8 {
     return 2u8
   }
   if (bytesEq(cmd, b"secrets")) { mode = MODE_LIB }
+  if (bytesEq(cmd, b"checks")) { mode = MODE_CHECK }
   if (bytesEq(cmd, b"harness")) { mode = MODE_HARNESS }
   if (bytesEq(cmd, b"lib")) { mode = MODE_LIB }
-  if (!bytesEq(cmd, b"check") && mode == MODE_CHECK) {
+  if (!bytesEq(cmd, b"check") && !bytesEq(cmd, b"checks") && mode == MODE_CHECK) {
     io.err.println(b"cleverc: unknown command")
     return 2u8
   }
@@ -182,6 +187,13 @@ partial fun main(io: Io): U8 {
   if (!ok) {
     io.err.write(ctx.errs)
     return 1u8
+  }
+  // trap sites and @noabort obligations (noabort_check.clvr)
+  if (bytesEq(cmd, b"checks") || requireNoabort) {
+    var rep = Bytes()
+    val st = noabortReport(ctx, em, if (bytesEq(cmd, b"checks")) 0u64 else 1u64, rep)
+    io.out.write(rep)
+    if (st != 0u8 || bytesEq(cmd, b"checks") || mode == MODE_CHECK) { return st }
   }
   if (bytesEq(cmd, b"secrets")) {
     var rep = Bytes()

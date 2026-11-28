@@ -130,6 +130,8 @@ partial fun main(io: Io): U8 {
   pkgLoad(ctx, io.fs, stdDir, store)
   if (ctx.fName.len > 0u64) {
     ctx.addSource(b"<prelude>", preludeSource())
+    // the direct backends' 128-bit runtime (wir_rt128.clvr)
+    if (bytesEq(cmd, b"js") || bytesEq(cmd, b"wasm-direct")) { ctx.addSource(b"<wir-rt128>", wirRt128Source()) }
     // the reference's intrinsic prelude (Clever/Prelude): reference implementations of the
     // hardware intrinsics, as source
     if (preludeDir.len > 0u64) {

@@ -185,6 +185,8 @@ partial fun isBoxedE(c: &Ctx, e: &Em, t: U32): Bool = e.tk(t) == K_ENUM && enumH
 
 // is a value of type t a pointer to the heap?
 partial fun isPtr(c: &Ctx, e: &Em, t: U32): Bool {
+  // a 128-bit integer is an immutable box: shared, never copied
+  if (t == TY_U128 || t == TY_I128) { return false }
   if (isScalarTy(t) || t == TY_UNIT || t == TY_NEVER || t == TY_ERR || t == TY_NULLT) { return false }
   if (e.tk(t) == K_ENUM) { return isBoxedE(c, e, t) }
   true
@@ -549,6 +551,7 @@ partial fun eqValues(c: &mut Ctx, e: &mut Em, lw: &mut Lw, a: U32, b: U32, t: U3
   val vt = vtOf(e, t)
   if (vt == VT_I64) { return lw.w.bin(OP_I64_EQ, VT_I32, a, b) }
   if (vt == VT_F64) { return lw.w.bin(OP_F64_EQ, VT_I32, a, b) }
+  if (t == TY_U128 || t == TY_I128) { return rt128(c, e, lw, b"__clv_u128_eq", a, b, VT_I32) }
   if (!isPtr(c, e, t)) { return lw.w.bin(OP_I32_EQ, VT_I32, a, b) }
   if (t == TY_BYTES || t == TY_STRING) { return lw.w.call2(RT_BYTESEQ, VT_I32, a, b) }
   if (!inHelper) {
@@ -1250,8 +1253,8 @@ partial fun lx1(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, want: U32, t: U32,
     return NONE
   }
   if (t == TY_U128 || t == TY_I128) {
-    lw.unsupported(c, n, b"U128 / I128 values")
-    return NONE
+    val v = lx128(c, e, lw, n, t)
+    if (v != NONE128) { return v }
   }
   if (t == TY_F32 || t == TY_F64) {
     lw.unsupported(c, n, b"floating-point values")
@@ -1564,6 +1567,7 @@ partial fun lxBin(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, t: U32): U32 {
       return lw.w.un(OP_I32_EQZ, VT_I32, z)
     }
     val ot = operandTy(c, e, l, r)
+    if ((ot == TY_U128 || ot == TY_I128) && op != TK_EQEQ && op != TK_NE) { return cmp128(c, e, lw, l, r, ot, op) }
     val av = lx(c, e, lw, l, ot)
     val h221 = coerce(c, e, lw, av, lw.regs[LR_TY].truncU32(), ot)
     val a = lw.hold(h221)
@@ -1919,6 +1923,18 @@ partial fun appendShown(c: &mut Ctx, e: &mut Em, lw: &mut Lw, b: U32, v: U32, t:
     lw.emit(h270)
     return
   }
+  if (t == TY_U128 || t == TY_I128) {
+    val hv = lw.hold(v)
+    var args = Buf<U32>()
+    args.push(b)
+    val h5001 = lw.lo128(hv)
+    args.push(h5001)
+    val h5002 = lw.hi128(hv)
+    args.push(h5002)
+    val h5003 = callRt(c, e, lw, if (t == TY_U128) b"__clv_u128_fmt" else b"__clv_i128_fmt", args, VT_NONE)
+    lw.emit(h5003)
+    return
+  }
   if (t == TY_BOOL) {
     val at1 = lw.w.dataBytes(b"true")
     val at2 = lw.w.dataBytes(b"false")
@@ -2133,6 +2149,51 @@ partial fun lxCall(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, want: U32, t: U
   if ((c.symIs(s, b"declassify") || c.symIs(s, b"classify")) && na == 1u64) { return lx(c, e, lw, c.a1(c.listAt(args, 0u64)), want) }
   if ((c.symIs(s, b"rotl") || c.symIs(s, b"rotr")) && na == 2u64 && isIntTy(t)) { return lxRot(c, e, lw, n, t, c.symIs(s, b"rotl")) }
   if ((c.symIs(s, b"clz") || c.symIs(s, b"ctz") || c.symIs(s, b"popcount")) && na == 1u64) { return lxBitCount(c, e, lw, n, t, s) }
+  if ((c.symIs(s, b"uabs") || c.symIs(s, b"abs")) && na == 1u64) { return lxAbs(c, e, lw, n, t, c.symIs(s, b"abs")) }
+  if (c.symIs(s, b"byteSwap") && na == 1u64 && isIntTy(t)) { return lxByteSwap(c, e, lw, n, t) }
+  if ((s == S_addCarry || s == S_subBorrow) && na == 3u64) { return lxCarry(c, e, lw, n, s == S_addCarry) }
+  if (s == S_mulHi && na == 2u64 && isIntTy(t)) { return lxMulHi(c, e, lw, n, t) }
+  if (c.symIs(s, b"mulWide") && na == 2u64 && t == TY_I128) {
+    val h5001 = lx(c, e, lw, c.a1(c.listAt(args, 0u64)), TY_I64)
+    val a1 = lw.hold(h5001)
+    val h5002 = lx(c, e, lw, c.a1(c.listAt(args, 1u64)), TY_I64)
+    val b1 = lw.hold(h5002)
+    val h5003 = lw.w.c64(63u64)
+    val h5004 = lw.w.bin(OP_I64_SHR_S, VT_I64, a1, h5003)
+    val x = lw.mk128(a1, h5004)
+    val h5005 = lw.w.c64(63u64)
+    val h5006 = lw.w.bin(OP_I64_SHR_S, VT_I64, b1, h5005)
+    val y = lw.mk128(b1, h5006)
+    return rt128(c, e, lw, b"__clv_u128_mulw", x, y, VT_I32)
+  }
+  if (c.symIs(s, b"mulWide") && na == 2u64 && t != TY_U128) {
+    val at = quietType(c, e, LD, c.a1(c.listAt(args, 0u64)), NONE)
+    val h5001 = lx(c, e, lw, c.a1(c.listAt(args, 0u64)), NONE)
+    val a = lw.toI64(h5001, at)
+    val h5002 = lx(c, e, lw, c.a1(c.listAt(args, 1u64)), at)
+    val b = lw.toI64(h5002, at)
+    val h5003 = lw.w.bin(OP_I64_MUL, VT_I64, a, b)
+    return lw.fromI64(h5003, t)
+  }
+  if (c.symIs(s, b"mulWide") && na == 2u64) {
+    val a = lx(c, e, lw, c.a1(c.listAt(args, 0u64)), TY_U64)
+    val b = lx(c, e, lw, c.a1(c.listAt(args, 1u64)), TY_U64)
+    var av = Buf<U32>()
+    val h5004 = lw.holdArg(a)
+    av.push(h5004)
+    val h5005 = lw.holdArg(b)
+    av.push(h5005)
+    return callRt(c, e, lw, b"__clv_mulwide", av, VT_I32)
+  }
+  if (c.symIs(s, b"select") && na == 3u64) {
+    val h5006 = lx(c, e, lw, c.a1(c.listAt(args, 0u64)), TY_BOOL)
+    val cv = lw.hold(h5006)
+    val h5007 = lxOwned(c, e, lw, c.a1(c.listAt(args, 1u64)), t)
+    val a = lw.hold(h5007)
+    val h5008 = lxOwned(c, e, lw, c.a1(c.listAt(args, 2u64)), t)
+    val b = lw.hold(h5008)
+    return lw.w.select(vtOf(e, t), a, b, cv)
+  }
   if ((c.symIs(s, b"min") || c.symIs(s, b"max")) && na == 2u64 && isIntTy(t)) {
     val h295 = lx(c, e, lw, c.a1(c.listAt(args, 0u64)), t)
     val a = lw.hold(h295)
@@ -2182,6 +2243,9 @@ partial fun wConvTarget(c: &Ctx, m: U32, checked: &mut Buf<U8>): U32 {
   if (name.len > 2u64 && name[0] == 116u8 && name[1] == 111u8) {
     checked[0] = 1u8
     off = 2u64
+  } else if (name.len > 7u64 && bytesEqAt(name, 0u64, b"checked")) {
+    checked[0] = 1u8
+    off = 7u64
   } else if (name.len > 5u64 && bytesEqAt(name, 0u64, b"trunc")) {
     checked[0] = 0u8
     off = 5u64
@@ -2195,6 +2259,8 @@ partial fun wConvTarget(c: &Ctx, m: U32, checked: &mut Buf<U8>): U32 {
   if (bytesEq(rest, b"I16")) { return TY_I16 }
   if (bytesEq(rest, b"I32")) { return TY_I32 }
   if (bytesEq(rest, b"I64")) { return TY_I64 }
+  if (bytesEq(rest, b"U128")) { return TY_U128 }
+  if (bytesEq(rest, b"I128")) { return TY_I128 }
   TY_ERR
 }
 
@@ -2246,6 +2312,14 @@ partial fun lxMethod(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, want: U32, t:
       if (fi != NONE) { return userCall(c, e, lw, n, fi, recv, args) }
     }
   }
+  // checked conversions: T? (null when the value does not fit)
+  if (isIntTy(rt) && na == 0u64 && c.symLength(m) > 7u64 && c.symByte(m, 0u64) == 99u8 && c.symByte(m, 1u64) == 104u8 && c.symByte(m, 6u64) == 100u8) {
+    val to = e.ta(t)
+    if (e.tk(t) == K_OPT && isIntTy(to)) {
+      val v = lx(c, e, lw, recv, NONE)
+      return checkedConv(c, e, lw, v, rt, to)
+    }
+  }
   // integer conversions
   if (isIntTy(rt) || rt == TY_BOOL) {
     var ck = Buf<U8>()
@@ -2258,6 +2332,7 @@ partial fun lxMethod(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, want: U32, t:
         val h312 = lw.w.un(OP_I64_EXTEND_I32_U, VT_I64, v)
         return lw.fromI64(h312, to)
       }
+      if (from == TY_U128 || from == TY_I128) { return narrow128(c, e, lw, v, from, to, ck[0] == 1u8) }
       return convertInt(c, e, lw, v, from, to, ck[0] == 1u8)
     }
   }
@@ -2788,4 +2863,466 @@ partial fun lxFromDiscr(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, ed: U32, t
     lw.ifSince(h5078, m)
   }
   lw.w.lget(r, VT_I32)
+}
+
+// ---- 128-bit integers (the runtime of wir_rt128.clvr) -----------------------------------------
+
+const NONE128: U32 = 0xFFFFFFFDu32
+
+partial fun Lw.lo128(&mut this, p: U32): U32 = this.w.load(OP_I64_LOAD, VT_I64, p, 0u64)
+partial fun Lw.hi128(&mut this, p: U32): U32 = this.w.load(OP_I64_LOAD, VT_I64, p, 8u64)
+
+// a box of the words lo, hi (i64 nodes)
+partial fun Lw.mk128(&mut this, lo: U32, hi: U32): U32 {
+  val l = this.hold(lo)
+  val h = this.hold(hi)
+  val b = this.alloc(16u64)
+  val h5009 = this.w.store(OP_I64_STORE, b, l, 0u64)
+  this.emit(h5009)
+  val h5010 = this.w.store(OP_I64_STORE, b, h, 8u64)
+  this.emit(h5010)
+  b
+}
+
+// a call of the runtime function `name` (a prelude declaration)
+partial fun callRt(c: &mut Ctx, e: &mut Em, lw: &mut Lw, name: &Bytes, args: &Buf<U32>, vt: U8): U32 {
+  val decl = tabGet(e.symFun, c.internLit(name))
+  if (decl == NONE) {
+    lw.unsupported(c, NONE, b"the 128-bit runtime (no wir_rt128 prelude)")
+    return NONE
+  }
+  val fi = instFor(c, e, decl, NONE)
+  val f = fnOf(c, e, lw, fi)
+  lw.w.call(f, vt, args)
+}
+
+// name(a.lo, a.hi, b.lo, b.hi)
+partial fun rt128(c: &mut Ctx, e: &mut Em, lw: &mut Lw, name: &Bytes, a: U32, b: U32, vt: U8): U32 {
+  val ah = lw.hold(a)
+  val bh = lw.hold(b)
+  var args = Buf<U32>()
+  val h5011 = lw.lo128(ah)
+  args.push(h5011)
+  val h5012 = lw.hi128(ah)
+  args.push(h5012)
+  val h5013 = lw.lo128(bh)
+  args.push(h5013)
+  val h5014 = lw.hi128(bh)
+  args.push(h5014)
+  callRt(c, e, lw, name, args, vt)
+}
+
+// a < b and the other orderings of 128-bit operands
+partial fun cmp128(c: &mut Ctx, e: &mut Em, lw: &mut Lw, l: U32, r: U32, ot: U32, op: U8): U32 {
+  val h5015 = lx(c, e, lw, l, ot)
+  val a = lw.hold(h5015)
+  val h5016 = lx(c, e, lw, r, ot)
+  val b = lw.hold(h5016)
+  val name = if (ot == TY_I128) b"__clv_i128_lt" else b"__clv_u128_lt"
+  if (op == TK_LT) { return rt128(c, e, lw, name, a, b, VT_I32) }
+  if (op == TK_GT) { return rt128(c, e, lw, name, b, a, VT_I32) }
+  if (op == TK_LE) {
+    val h5017 = rt128(c, e, lw, name, b, a, VT_I32)
+    return lw.w.un(OP_I32_EQZ, VT_I32, h5017)
+  }
+  val h5018 = rt128(c, e, lw, name, a, b, VT_I32)
+  lw.w.un(OP_I32_EQZ, VT_I32, h5018)
+}
+
+// a 128-bit value v (type from) to integer type `to`
+partial fun narrow128(c: &mut Ctx, e: &mut Em, lw: &mut Lw, v: U32, from: U32, to: U32, checked: Bool): U32 {
+  val p = lw.hold(v)
+  if (to == TY_U128 || to == TY_I128) {
+    // U128 <-> I128: the top bit changes meaning
+    if (checked && from != to) {
+      val h5019 = lw.hi128(p)
+      val h5020 = lw.w.c64(0u64)
+      val h5021 = lw.w.bin(OP_I64_LT_S, VT_I32, h5019, h5020)
+      lw.trapIf(h5021, TR_OVERFLOW)
+    }
+    return p
+  }
+  val h5022 = lw.lo128(p)
+  val lo = lw.hold(h5022)
+  if (!checked) { return lw.fromI64(lo, to) }
+  val h5023 = lw.hi128(p)
+  val hi = lw.hold(h5023)
+  if (from == TY_U128 || isUnsignedTy(to)) {
+    val h5024 = lw.w.c64(0u64)
+    val h5025 = lw.w.bin(OP_I64_NE, VT_I32, hi, h5024)
+    lw.trapIf(h5025, TR_OVERFLOW)
+    return convertInt(c, e, lw, lo, TY_U64, to, true)
+  }
+  // signed to signed: the high word is the low word's sign
+  val h5026 = lw.w.c64(63u64)
+  val h5027 = lw.w.bin(OP_I64_SHR_S, VT_I64, lo, h5026)
+  val h5028 = lw.w.bin(OP_I64_NE, VT_I32, hi, h5027)
+  lw.trapIf(h5028, TR_OVERFLOW)
+  convertInt(c, e, lw, lo, TY_I64, to, true)
+}
+
+// the expressions whose 128-bit result needs the runtime; NONE128: not one of them (the
+// generic lowering handles locals, fields, calls, ifs, ..)
+partial fun lx128(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, t: U32): U32 {
+  val k = c.kindOf(n)
+  if (k == E_INT) {
+    val id = c.a0(n).toU64()
+    val h5029 = lw.w.c64(c.intLo[id])
+    val h5030 = lw.w.c64(c.intHi[id])
+    return lw.mk128(h5029, h5030)
+  }
+  if (k == E_UNARY && c.a0(n).truncU8() == TK_MINUS) {
+    val x = c.a1(n)
+    if (c.kindOf(x) == E_INT) {
+      val id = c.a0(x).toU64()
+      val lo = c.intLo[id]
+      val hi = c.intHi[id]
+      val nlo = 0u64 -% lo
+      val nhi = (0u64 -% hi) -% (if (lo != 0u64) 1u64 else 0u64)
+      val h5031 = lw.w.c64(nlo)
+      val h5032 = lw.w.c64(nhi)
+      return lw.mk128(h5031, h5032)
+    }
+    val h5033 = lx(c, e, lw, x, t)
+    val v = lw.hold(h5033)
+    val h5034 = lw.w.c64(0u64)
+    val h5035 = lw.w.c64(0u64)
+    val z = lw.mk128(h5034, h5035)
+    return rt128(c, e, lw, b"__clv_i128_sub", z, v, VT_I32)
+  }
+  if (k == E_UNARY && c.a0(n).truncU8() == TK_TILDE) {
+    val h5004 = lx(c, e, lw, c.a1(n), t)
+    val v = lw.hold(h5004)
+    val h5005 = lw.lo128(v)
+    val h5006 = lw.w.c64(0xFFFFFFFFFFFFFFFFu64)
+    val h5007 = lw.w.bin(OP_I64_XOR, VT_I64, h5005, h5006)
+    val h5008 = lw.hi128(v)
+    val h5009 = lw.w.c64(0xFFFFFFFFFFFFFFFFu64)
+    val h5010 = lw.w.bin(OP_I64_XOR, VT_I64, h5008, h5009)
+    return lw.mk128(h5007, h5010)
+  }
+  if (k == E_METHOD && c.listLen(c.a2(n)) == 0u64) {
+    val m = c.a1(n)
+    val isTo = c.symIs(m, b"toU128") || c.symIs(m, b"toI128") || c.symIs(m, b"checkedU128") || c.symIs(m, b"checkedI128")
+    if (isTo || c.symIs(m, b"truncU128") || c.symIs(m, b"truncI128")) {
+      val rt = quietType(c, e, LD, c.a0(n), NONE)
+      val v = lx(c, e, lw, c.a0(n), NONE)
+      if (rt == TY_U128 || rt == TY_I128) { return narrow128(c, e, lw, v, rt, t, isTo) }
+      val h5036 = lw.toI64(v, rt)
+      val x = lw.hold(h5036)
+      if (isSignedTy(rt)) {
+        if (t == TY_U128 && isTo) {
+          val h5037 = lw.w.c64(0u64)
+          val h5038 = lw.w.bin(OP_I64_LT_S, VT_I32, x, h5037)
+          lw.trapIf(h5038, TR_OVERFLOW)
+        }
+        val h5039 = lw.w.c64(63u64)
+        val h5040 = lw.w.bin(OP_I64_SHR_S, VT_I64, x, h5039)
+        return lw.mk128(x, h5040)
+      }
+      val h5041 = lw.w.c64(0u64)
+      return lw.mk128(x, h5041)
+    }
+  }
+  if (k != E_BIN) { return NONE128 }
+  val op = c.a0(n).truncU8()
+  val sg = t == TY_I128
+  if (op == TK_SHL || op == TK_SHR) {
+    val h5042 = lx(c, e, lw, c.a1(n), t)
+    val a = lw.hold(h5042)
+    var bw = NONE
+    if (c.isUntypedLit(c.a2(n))) { bw = TY_U64 }
+    val bv = lx(c, e, lw, c.a2(n), bw)
+    val amt = lw.toI64(bv, lw.regs[LR_TY].truncU32())
+    var args = Buf<U32>()
+    val h5043 = lw.lo128(a)
+    args.push(h5043)
+    val h5044 = lw.hi128(a)
+    args.push(h5044)
+    val h5045 = lw.holdArg(amt)
+    args.push(h5045)
+    if (op == TK_SHL) { return callRt(c, e, lw, b"__clv_u128_shl", args, VT_I32) }
+    val h5046 = lw.w.c32(if (sg) 1u64 else 0u64)
+    args.push(h5046)
+    return callRt(c, e, lw, b"__clv_u128_shr", args, VT_I32)
+  }
+  if (isCompare(op) || op == TK_ANDAND || op == TK_OROR) { return NONE128 }
+  val h5047 = lx(c, e, lw, c.a1(n), t)
+  val a = lw.hold(h5047)
+  val h5048 = lx(c, e, lw, c.a2(n), t)
+  val b = lw.hold(h5048)
+  if (op == TK_AMP || op == TK_PIPE || op == TK_CARET) {
+    val o = if (op == TK_AMP) OP_I64_AND else if (op == TK_PIPE) OP_I64_OR else OP_I64_XOR
+    val h5049 = lw.lo128(a)
+    val h5050 = lw.lo128(b)
+    val h5051 = lw.w.bin(o, VT_I64, h5049, h5050)
+    val h5052 = lw.hi128(a)
+    val h5053 = lw.hi128(b)
+    val h5054 = lw.w.bin(o, VT_I64, h5052, h5053)
+    return lw.mk128(h5051, h5054)
+  }
+  if (op == TK_PLUS) { return rt128(c, e, lw, if (sg) b"__clv_i128_add" else b"__clv_u128_add", a, b, VT_I32) }
+  if (op == TK_MINUS) { return rt128(c, e, lw, if (sg) b"__clv_i128_sub" else b"__clv_u128_sub", a, b, VT_I32) }
+  if (op == TK_STAR) { return rt128(c, e, lw, if (sg) b"__clv_i128_mul" else b"__clv_u128_mul", a, b, VT_I32) }
+  if (op == TK_PLUSW) { return rt128(c, e, lw, b"__clv_u128_addw", a, b, VT_I32) }
+  if (op == TK_MINUSW) { return rt128(c, e, lw, b"__clv_u128_subw", a, b, VT_I32) }
+  if (op == TK_STARW) { return rt128(c, e, lw, b"__clv_u128_mulw", a, b, VT_I32) }
+  if (op == TK_SLASH || op == TK_PERCENT) {
+    val h5055 = rt128(c, e, lw, if (sg) b"__clv_i128_divmod" else b"__clv_u128_divmod", a, b, VT_I32)
+    val q = lw.hold(h5055)
+    // (q.lo, q.hi, r.lo, r.hi): the quotient's words in slots 0 and 1, the remainder's in 2 and 3
+    if (op == TK_SLASH) {
+      val h5056 = lw.w.load(OP_I64_LOAD, VT_I64, q, 0u64)
+      val h5057 = lw.w.load(OP_I64_LOAD, VT_I64, q, 8u64)
+      return lw.mk128(h5056, h5057)
+    }
+    val h5058 = lw.w.load(OP_I64_LOAD, VT_I64, q, 16u64)
+    val h5059 = lw.w.load(OP_I64_LOAD, VT_I64, q, 24u64)
+    return lw.mk128(h5058, h5059)
+  }
+  NONE128
+}
+
+// addCarry(a, b, carry) / subBorrow(a, b, borrow): (T, Bool)
+partial fun lxCarry(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, add: Bool): U32 {
+  val args = c.a1(n)
+  val t = quietType(c, e, LD, c.a1(c.listAt(args, 0u64)), NONE)
+  val h5001 = lx(c, e, lw, c.a1(c.listAt(args, 0u64)), t)
+  val h5002 = lw.toI64(h5001, t)
+  val a = lw.hold(h5002)
+  val h5003 = lx(c, e, lw, c.a1(c.listAt(args, 1u64)), t)
+  val h5004 = lw.toI64(h5003, t)
+  val b = lw.hold(h5004)
+  val h5005 = lx(c, e, lw, c.a1(c.listAt(args, 2u64)), TY_BOOL)
+  val h5006 = lw.w.un(OP_I64_EXTEND_I32_U, VT_I64, h5005)
+  val ci = lw.hold(h5006)
+  var res = NONE
+  var flag = NONE
+  if (vtOf(e, t) == VT_I64) {
+    if (add) {
+      val h5007 = lw.w.bin(OP_I64_ADD, VT_I64, a, b)
+      val s1 = lw.hold(h5007)
+      val h5008 = lw.w.bin(OP_I64_ADD, VT_I64, s1, ci)
+      val s2 = lw.hold(h5008)
+      val h5009 = lw.w.bin(OP_I64_LT_U, VT_I32, s1, a)
+      val h5010 = lw.w.bin(OP_I64_LT_U, VT_I32, s2, s1)
+      flag = lw.w.bin(OP_I32_OR, VT_I32, h5009, h5010)
+      res = s2
+    } else {
+      val h5011 = lw.w.bin(OP_I64_SUB, VT_I64, a, b)
+      val d1 = lw.hold(h5011)
+      val h5012 = lw.w.bin(OP_I64_LT_U, VT_I32, a, b)
+      val h5013 = lw.w.bin(OP_I64_LT_U, VT_I32, d1, ci)
+      flag = lw.w.bin(OP_I32_OR, VT_I32, h5012, h5013)
+      res = lw.w.bin(OP_I64_SUB, VT_I64, d1, ci)
+    }
+  } else {
+    var r = NONE
+    if (add) {
+      val h5014 = lw.w.bin(OP_I64_ADD, VT_I64, a, b)
+      val h5015 = lw.w.bin(OP_I64_ADD, VT_I64, h5014, ci)
+      r = lw.hold(h5015)
+    }
+    else {
+      val h5016 = lw.w.bin(OP_I64_SUB, VT_I64, a, b)
+      val h5017 = lw.w.bin(OP_I64_SUB, VT_I64, h5016, ci)
+      r = lw.hold(h5017)
+    }
+    if (add) {
+      val h5018 = lw.w.c64(tyMaxBits(t))
+      flag = lw.w.bin(OP_I64_GT_U, VT_I32, r, h5018)
+    }
+    else {
+      val h5019 = lw.w.c64(0u64)
+      flag = lw.w.bin(OP_I64_LT_S, VT_I32, r, h5019)
+    }
+    res = lw.fromI64(r, t)
+  }
+  val rv = lw.hold(res)
+  val fv = lw.hold(flag)
+  val tp = lw.alloc(16u64)
+  val h5020 = lw.w.store(storeOp(t, true), tp, rv, 0u64)
+  lw.emit(h5020)
+  val h5021 = lw.w.store(OP_I32_STORE, tp, fv, 8u64)
+  lw.emit(h5021)
+  tp
+}
+
+// mulHi(a, b): the high half of the double-width product
+partial fun lxMulHi(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, t: U32): U32 {
+  val args = c.a1(n)
+  val h5022 = lx(c, e, lw, c.a1(c.listAt(args, 0u64)), t)
+  val a = lw.hold(h5022)
+  val h5023 = lx(c, e, lw, c.a1(c.listAt(args, 1u64)), t)
+  val b = lw.hold(h5023)
+  if (vtOf(e, t) == VT_I64) {
+    var av = Buf<U32>()
+    av.push(a)
+    av.push(b)
+    val h5024 = callRt(c, e, lw, b"__clv_mulwide", av, VT_I32)
+    val p = lw.hold(h5024)
+    val hi = lw.w.load(OP_I64_LOAD, VT_I64, p, 8u64)
+    if (t != TY_I64) { return hi }
+    // signed: subtract b when a < 0 and a when b < 0
+    val z = lw.w.c64(0u64)
+    val h5001 = lw.w.c64(0u64)
+    val h5002 = lw.w.bin(OP_I64_LT_S, VT_I32, a, h5001)
+    val ca = lw.w.select(VT_I64, b, z, h5002)
+    val h5003 = lw.w.c64(0u64)
+    val h5004 = lw.w.c64(0u64)
+    val h5005 = lw.w.bin(OP_I64_LT_S, VT_I32, b, h5004)
+    val cb = lw.w.select(VT_I64, a, h5003, h5005)
+    val h5006 = lw.w.bin(OP_I64_SUB, VT_I64, hi, ca)
+    return lw.w.bin(OP_I64_SUB, VT_I64, h5006, cb)
+  }
+  val h5025 = lw.toI64(a, t)
+  val h5026 = lw.toI64(b, t)
+  val prod = lw.w.bin(OP_I64_MUL, VT_I64, h5025, h5026)
+  val h5027 = lw.w.c64(tyBits(t))
+  val h5028 = lw.w.bin(if (isSignedTy(t)) OP_I64_SHR_S else OP_I64_SHR_U, VT_I64, prod, h5027)
+  lw.fromI64(h5028, t)
+}
+
+// v (type from) as `to`, or null when it does not fit: a T? box
+partial fun checkedConv(c: &mut Ctx, e: &mut Em, lw: &mut Lw, v: U32, from: U32, to: U32): U32 {
+  var x = NONE
+  var ok = NONE
+  if (from == TY_U128 || from == TY_I128) {
+    val p = lw.hold(v)
+    val h5029 = lw.lo128(p)
+    x = lw.hold(h5029)
+    val hi = lw.hi128(p)
+    if (from == TY_U128 || isUnsignedTy(to)) {
+      val h5030 = lw.w.c64(0u64)
+      val h5031 = lw.w.bin(OP_I64_EQ, VT_I32, hi, h5030)
+      ok = lw.hold(h5031)
+      val h5032 = lw.w.c64(tyMaxBits(to))
+      val h5033 = lw.w.bin(OP_I64_LE_U, VT_I32, x, h5032)
+      val h5034 = lw.w.bin(OP_I32_AND, VT_I32, ok, h5033)
+      ok = lw.hold(h5034)
+    } else {
+      val h5035 = lw.w.c64(63u64)
+      val h5036 = lw.w.bin(OP_I64_SHR_S, VT_I64, x, h5035)
+      val h5037 = lw.w.bin(OP_I64_EQ, VT_I32, hi, h5036)
+      ok = lw.hold(h5037)
+      val h5038 = lw.w.c64(tyMinBits(to))
+      val h5039 = lw.w.bin(OP_I64_GE_S, VT_I32, x, h5038)
+      val h5040 = lw.w.c64(tyMaxBits(to))
+      val h5041 = lw.w.bin(OP_I64_LE_S, VT_I32, x, h5040)
+      val h5042 = lw.w.bin(OP_I32_AND, VT_I32, h5039, h5041)
+      val h5043 = lw.w.bin(OP_I32_AND, VT_I32, ok, h5042)
+      ok = lw.hold(h5043)
+    }
+  } else {
+    val h5044 = lw.toI64(v, from)
+    x = lw.hold(h5044)
+    if (isSignedTy(from) && isUnsignedTy(to)) {
+      val h5045 = lw.w.c64(0u64)
+      val h5046 = lw.w.bin(OP_I64_GE_S, VT_I32, x, h5045)
+      val h5047 = lw.w.c64(tyMaxBits(to))
+      val h5048 = lw.w.bin(OP_I64_LE_U, VT_I32, x, h5047)
+      ok = lw.w.bin(OP_I32_AND, VT_I32, h5046, h5048)
+    } else if (isUnsignedTy(from)) {
+      val h5049 = lw.w.c64(tyMaxBits(to))
+      ok = lw.w.bin(OP_I64_LE_U, VT_I32, x, h5049)
+    } else {
+      val h5050 = lw.w.c64(tyMinBits(to))
+      val h5051 = lw.w.bin(OP_I64_GE_S, VT_I32, x, h5050)
+      val h5052 = lw.w.c64(tyMaxBits(to))
+      val h5053 = lw.w.bin(OP_I64_LE_S, VT_I32, x, h5052)
+      ok = lw.w.bin(OP_I32_AND, VT_I32, h5051, h5053)
+    }
+    ok = lw.hold(ok)
+  }
+  val r = lw.tmp(VT_I32)
+  val m = lw.f.mark()
+  var val0 = NONE
+  if (to == TY_U128 || to == TY_I128) {
+    var hiw = lw.w.c64(0u64)
+    if (isSignedTy(from)) {
+      val h5054 = lw.w.c64(63u64)
+      hiw = lw.w.bin(OP_I64_SHR_S, VT_I64, x, h5054)
+    }
+    val0 = lw.mk128(x, hiw)
+  } else {
+    val h5055 = lw.fromI64(x, to)
+    val0 = lw.hold(h5055)
+  }
+  val b = lw.alloc(8u64)
+  val h5056 = lw.w.store(storeOp(to, true), b, val0, 0u64)
+  lw.emit(h5056)
+  val h5057 = lw.w.lset(r, b)
+  lw.emit(h5057)
+  lw.ifSince(ok, m)
+  lw.w.lget(r, VT_I32)
+}
+
+// uabs(x): |x| in the unsigned type of the same width; abs(x): checked |x| in x's type
+partial fun lxAbs(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, t: U32, checked: Bool): U32 {
+  val arg = c.a1(c.listAt(c.a1(n), 0u64))
+  val at = quietType(c, e, LD, arg, NONE)
+  val h5001 = lx(c, e, lw, arg, NONE)
+  val v = lw.hold(h5001)
+  if (at == TY_I128 || at == TY_U128) {
+    val r = lw.tmp(VT_I32)
+    val h5002 = lw.w.lset(r, v)
+    lw.emit(h5002)
+    val m = lw.f.mark()
+    var args = Buf<U32>()
+    val h5003 = lw.lo128(v)
+    args.push(h5003)
+    val h5004 = lw.hi128(v)
+    args.push(h5004)
+    var ng = callRt(c, e, lw, b"__clv_i128_neg", args, VT_I32)
+    if (checked) {
+      val h5005 = lw.w.c64(0u64)
+      val h5006 = lw.w.c64(0u64)
+      val z = lw.mk128(h5005, h5006)
+      ng = rt128(c, e, lw, b"__clv_i128_sub", z, v, VT_I32)
+    }
+    val h5007 = lw.w.lset(r, ng)
+    lw.emit(h5007)
+    val h5008 = lw.hi128(v)
+    val h5009 = lw.w.c64(0u64)
+    val h5010 = lw.w.bin(OP_I64_LT_S, VT_I32, h5008, h5009)
+    lw.ifSince(h5010, m)
+    return lw.w.lget(r, VT_I32)
+  }
+  val h5011 = lw.toI64(v, at)
+  val x = lw.hold(h5011)
+  val h5012 = lw.w.c64(0u64)
+  val neg = lw.w.bin(OP_I64_LT_S, VT_I32, x, h5012)
+  val h5013 = lw.w.c64(0u64)
+  val h5014 = lw.w.bin(OP_I64_SUB, VT_I64, h5013, x)
+  var mag = lw.w.select(VT_I64, h5014, x, neg)
+  if (checked) {
+    if (at == TY_I64) {
+      val h5015 = lw.w.c64(0x8000000000000000u64)
+      val h5016 = lw.w.bin(OP_I64_EQ, VT_I32, x, h5015)
+      lw.trapIf(h5016, TR_OVERFLOW)
+    }
+    return lw.checked(mag, t)
+  }
+  lw.fromI64(mag, t)
+}
+
+// byteSwap(x): the bytes of x in the other order
+partial fun lxByteSwap(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, t: U32): U32 {
+  val h5017 = lx(c, e, lw, c.a1(c.listAt(c.a1(n), 0u64)), t)
+  val h5018 = lw.toI64(h5017, t)
+  val v = lw.hold(h5018)
+  val nb = tyBits(t) / 8u64
+  var acc = lw.w.c64(0u64)
+  for (i in 0u64 until nb) {
+    // byte i moves to position nb - 1 - i
+    val h5019 = lw.w.c64(8u64 * i)
+    val h5020 = lw.w.bin(OP_I64_SHR_U, VT_I64, v, h5019)
+    val h5021 = lw.w.c64(255u64)
+    val byte = lw.w.bin(OP_I64_AND, VT_I64, h5020, h5021)
+    val h5022 = lw.w.c64(8u64 * (nb - 1u64 - i))
+    val h5023 = lw.w.bin(OP_I64_SHL, VT_I64, byte, h5022)
+    val h5024 = lw.w.bin(OP_I64_OR, VT_I64, acc, h5023)
+    acc = lw.hold(h5024)
+  }
+  lw.fromI64(acc, t)
 }

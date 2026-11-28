@@ -324,13 +324,18 @@ performance work was done; the core itself is 47% larger).
   `clever check` (`bin/cleverc verify` / `--verify-with-lean`). The secrecy labels of
   lambda parameters and of tuple components outside destructuring are not tracked (false
   negatives only).
-- **Concurrency is sequential**: `spawn` runs its task at once and `par` / `par for` are
-  sequential; results agree with the reference for these programs, but channel programs whose
-  receiver is spawned before its sender cannot run (`conc_actors`, `conc_heapmsg`), and there
-  is no deadlock detection.
-- **Views** of buffers passed as `&mut` are copied in and out around the call (exact for
-  non-overlapping views, which the language requires; the reference's run-time
-  `overlapping borrows` trap is not implemented). This is also why the cleverc build of
+- **Concurrency runs one task at a time**: each `spawn`ed task is a thread (its body a clang
+  block), but exactly one task runs at any moment (a baton handed over at `send` / `receive`
+  / `await` / scope ends that must wait); a spawned task runs first until it blocks or ends,
+  then its parent. Channels have their capacity, and a program whose tasks are all blocked
+  traps `deadlock` as the reference does. `par` / `par for` remain sequential. A task's
+  `var` captures are pointers into its parent's frame (a `var` declared inside a loop of the
+  scope and borrowed by a task that outlives the iteration would dangle; the reference's
+  task-escape rules are not all checked).
+- **Views** of buffers passed as `&mut` (and record views `X.records<R>(o, n)`, decoded from
+  and encoded back to their packed bytes) are copied in and out around the call; two range
+  views of one buffer borrowed by one call (one `&mut`) get the reference's run-time
+  `overlapping borrows` check, on their byte ranges. This is also why the cleverc build of
   clever-json is slower than the Lean one in its pointer-heavy query loop: every export call
   copies its buffers (1,551 s for the 20,000-input difftest, which is dominated by 802k JSON
   Pointer lookups that each copy the tape).

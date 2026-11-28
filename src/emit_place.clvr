@@ -240,6 +240,9 @@ partial fun fieldOfPlace(c: &mut Ctx, e: &mut Em, d: U64, n: U32, bt: U32, b: &B
 partial fun xField(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut Buf<U8>): U32 decreases (d) {
   val base = c.a0(n)
   val f = c.a1(n)
+  // `R.SIZE` of a record (emit_records.clvr)
+  val rsz = xRecSize(c, e, d - 1u64, n, out)
+  if (rsz != NONE) { return rsz }
   // `E.V`: a unit variant
   if (c.kindOf(base) == E_IDENT && e.findLocal(c.a0(base)) == NONE.toU64()) {
     val bs = c.a0(base)

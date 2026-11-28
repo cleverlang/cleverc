@@ -7,9 +7,9 @@
 //   - the `clever run` harness (a port of the Node runner of `cleverc wasm --direct`): argument
 //     parsing and result printing driven by the descriptor table of emit_nat.clvr
 // Runtime globals (8 bytes each): 16 membase, 17 pages, 18.. WIR globals, 30 argc, 31 argv,
-// 32 descriptor table, 33 name pool.
+// 32 descriptor table, 33 name pool, 34 host scratch (4 KiB), 35 open-descriptor bitmap,
+// 36 stdout buffer, 37 its fill, 38 1: an executable (traps report on stderr).
 
-fun __cb_g(k: U64): U64 = __peek64(__global(k))
 
 fun __cb_init(data: U64, n: U64, heapBase: U64, pages: U64) {
   val mb = __rt_alloc(4295032832u64)
@@ -20,8 +20,16 @@ fun __cb_init(data: U64, n: U64, heapBase: U64, pages: U64) {
 }
 
 fun __cb_membase(): U64 = __peek64(__global(16))
-fun __cb_gget(i: U64): U64 = __peek64(__global(18 + i))
-fun __cb_gset(i: U64, v: U64) { __poke64(__global(18 + i), v) }
+// (`__global(k)` takes a constant k)
+fun __cb_gaddr(i: U64): U64 {
+  if (i == 0) { return __global(18) }
+  if (i == 1) { return __global(19) }
+  if (i == 2) { return __global(20) }
+  if (i == 3) { return __global(21) }
+  __global(22)
+}
+fun __cb_gget(i: U64): U64 = __peek64(__cb_gaddr(i))
+fun __cb_gset(i: U64, v: U64) { __poke64(__cb_gaddr(i), v) }
 fun __cb_memsize(): U64 = __peek64(__global(17))
 
 fun __cb_memgrow(n: U64): U64 {
@@ -70,17 +78,59 @@ fun __cb_memfill(d0: U64, v: U64, n: U64) {
   }
 }
 
-// ---- output ----
-fun __cb_puts(lit: U64) { __rt_write_buf(1, lit, 0) }
+// ---- output: stdout through a 64 KiB buffer ----
+fun __cb_flush() {
+  val n = __peek64(__global(37))
+  if (n > 0) {
+    __rt_write(1, __peek64(__global(36)), n)
+    __poke64(__global(37), 0)
+  }
+}
+fun __cb_write(fd: U64, p: U64, n: U64) {
+  if (fd != 1) {
+    __cb_flush()
+    __rt_write(fd, p, n)
+    return
+  }
+  if (__peek64(__global(36)) == 0) { __poke64(__global(36), __rt_alloc(65536)) }
+  if (n >= 65536) {
+    __cb_flush()
+    __rt_write(1, p, n)
+    return
+  }
+  if (__peek64(__global(37)) + n > 65536) { __cb_flush() }
+  __rt_copy(__peek64(__global(36)) + __peek64(__global(37)), p, n)
+  __poke64(__global(37), __peek64(__global(37)) + n)
+}
+fun __cb_puts(lit: U64) { __cb_write(1, __peek64(lit), __peek64(lit + 8)) }
 fun __cb_putc(c: U64) {
   var b = [0u8; 1]
   b[0] = (c & 255).truncU8()
-  __rt_write(1, b, 1)
+  __cb_write(1, b, 1)
 }
 fun __cb_newline() { __cb_putc(10) }
-fun __cb_flush() { }
+fun __cb_put_u64(x: U64) {
+  var buf = [0u8; 24]
+  var i = 24u64
+  var y = x
+  if (y == 0) {
+    i = 23
+    buf[23] = 48u8
+  }
+  while (y > 0) {
+    i = i - 1
+    buf[i] = (y % 10).truncU8() + 48u8
+    y = y / 10
+  }
+  __cb_write(1, buf + i, 24 - i)
+}
 
 fun __cb_trap(code: U64) {
+  // an executable reports on stderr (as the C runtime does), the harness on stdout
+  if (__peek64(__global(38)) != 0) {
+    __cb_flush()
+    __poke64(__global(36), 0)
+  }
   __cb_puts(b"trap: ")
   if (code == 0) { __cb_puts(b"overflow") }
   else if (code == 1) { __cb_puts(b"division by zero") }
@@ -95,6 +145,12 @@ fun __cb_trap(code: U64) {
   else if (code == 10) { __cb_puts(b"invalid value at a boundary") }
   else { __cb_puts(b"unreachable") }
   __cb_newline()
+  if (__peek64(__global(38)) != 0) {
+    // the message went to the (re-created) buffer: on stderr
+    __rt_write(2, __peek64(__global(36)), __peek64(__global(37)))
+    __poke64(__global(37), 0)
+  }
+  __cb_flush()
   __rt_exit(3)
 }
 
@@ -170,7 +226,7 @@ fun __cb_no_fn() {
   }
   __cb_puts(b"no function named ")
   val s = __cb_argv(1)
-  __rt_write(1, s, __cb_strlen(s))
+  __cb_write(1, s, __cb_strlen(s))
   __cb_newline()
 }
 
@@ -211,7 +267,7 @@ fun __cb_ld(a: U64, d: U64, slot: Bool): U64 {
   __cb_ld32(a)
 }
 
-fun __cb_name(off: U64, len: U64) { __rt_write(1, __peek64(__global(33)) + off, len) }
+fun __cb_name(off: U64, len: U64) { __cb_write(1, __peek64(__global(33)) + off, len) }
 
 fun __cb_sext(v: U64, w: U64): U64 {
   if (w >= 64) { return v }
@@ -242,20 +298,26 @@ fun __cb_show(d: U64, v: U64) {
   if (k == 3) {
     val w = __cb_dw(d, 1)
     if (w == 128) {
+      __cb_flush()
       __rt_print_u128(1, __cb_ld64(v), __cb_ld64(v + 8))
     } else if (w == 64) {
-      __rt_print_u64_raw(1, v)
+      __cb_put_u64(v)
     } else {
-      __rt_print_u64_raw(1, v & ((1u64 << w) - 1))
+      __cb_put_u64(v & ((1u64 << w) - 1))
     }
     return
   }
   if (k == 4) {
     val w = __cb_dw(d, 1)
     if (w == 128) {
+      __cb_flush()
       __rt_print_i128(1, __cb_ld64(v), __cb_ld64(v + 8))
     } else {
-      __rt_print_i64(1, __cb_sext(v, w).truncI64())
+      val x = __cb_sext(v, w)
+      if ((x >> 63) == 1) {
+        __cb_putc(45)
+        __cb_put_u64(0u64 -% x)
+      } else { __cb_put_u64(x) }
     }
     return
   }
@@ -429,7 +491,7 @@ fun __cb_show_cell(d: U64, off: U64, len: U64, c: U64, obj: U64) {
     while (i < n) {
       if (i > 0) { __cb_puts(b", ") }
       if (k == 5) {
-        __rt_print_u64_raw(1, __cb_ld8(dp + i))
+        __cb_put_u64(__cb_ld8(dp + i))
       } else {
         val e = __cb_dw(d, 1)
         __cb_show(e, __cb_ld(dp + i * __cb_esz(e), e, false))
@@ -821,8 +883,9 @@ fun __cb_parse(d: U64, s0: U64, n0: U64): U64 {
     }
     if (found == 0xFFFFFFFFu64) {
       __cb_puts(b"error: no variant ")
-      __rt_write(1, s, n)
+      __cb_write(1, s, n)
       __cb_newline()
+      __cb_flush()
       __rt_exit(1)
     }
     if (boxed == 0) { return found }
@@ -843,6 +906,7 @@ fun __cb_parse(d: U64, s0: U64, n0: U64): U64 {
   }
   __cb_puts(b"error: unsupported argument type")
   __cb_newline()
+  __cb_flush()
   __rt_exit(1)
   0
 }
@@ -850,4 +914,395 @@ fun __cb_parse(d: U64, s0: U64, n0: U64): U64 {
 fun __cb_arg(d: U64, k: U64): U64 {
   val s = __cb_argv(k)
   __cb_parse(d, s, __cb_strlen(s))
+}
+
+// ---- the executable's capabilities (host calls `__cbh_*` of emit_nat.clvr) ----
+
+// the Io record: out 0 (stream 1), err 24 (stream 2), inp 48, fs 64, clock 96, rng 112, net 128,
+// args 144; its WIR address
+fun __cb_new_io(): U64 {
+  __poke64(__global(38), 1)
+  val io = __cb_alloc(152)
+  __cb_st64(io, 1)
+  __cb_st64(io + 24, 2)
+  io
+}
+fun __cb_new_zero(): U64 = __cb_alloc(64)
+
+// native address of linear (data, len)
+fun __cb_nat(a: U64): U64 = __peek64(__global(16)) + a
+
+fun __cbh_out_write(cap: U64, d: U64, n: U64) {
+  val fd = if (__cb_ld64(cap) == 2) 2u64 else 1u64
+  __cb_write(fd, __cb_nat(d), n)
+  __cb_st64(cap + 8, __cb_ld64(cap + 8) + n)
+}
+fun __cbh_out_println(cap: U64, d: U64, n: U64) {
+  val fd = if (__cb_ld64(cap) == 2) 2u64 else 1u64
+  if (fd == 2) {
+    // one write: the line and its newline together
+    val t = __rt_alloc(n + 1)
+    __rt_copy(t, __cb_nat(d), n)
+    __poke8(t + n, 10u8)
+    __cb_write(2, t, n + 1)
+  } else {
+    __cb_write(1, __cb_nat(d), n)
+    __cb_newline()
+  }
+  __cb_st64(cap + 8, __cb_ld64(cap + 8) + n + 1)
+  __cb_st64(cap + 16, __cb_ld64(cap + 16) + 1)
+}
+fun __cbh_out_print_u64(cap: U64, x: U64) {
+  var buf = [0u8; 25]
+  var i = 24u64
+  var y = x
+  buf[24] = 10u8
+  if (y == 0) {
+    i = 23
+    buf[23] = 48u8
+  }
+  while (y > 0) {
+    i = i - 1
+    buf[i] = (y % 10).truncU8() + 48u8
+    y = y / 10
+  }
+  val fd = if (__cb_ld64(cap) == 2) 2u64 else 1u64
+  __cb_write(fd, buf + i, 25 - i)
+}
+
+fun __cbh_in_read(cap: U64, d: U64, n: U64): U64 {
+  if (n == 0) { return 0 }
+  __cb_flush()
+  var got = 0u64
+  while (got < n) {
+    val r = __syscall(CB_SYS_READ, 0, __cb_nat(d) + got, n - got)
+    if (r == 0 || r > n - got) { return got }
+    got = got + r
+  }
+  got
+}
+fun __cbh_in_read_byte(cap: U64): U64 {
+  __cb_flush()
+  var b = [0u8; 1]
+  val r = __syscall(CB_SYS_READ, 0, b, 1)
+  if (r != 1) { return 256 }
+  b[0].toU64()
+}
+
+// ---- Args: the program's arguments after its name ----
+fun __cbh_args_len(): U64 {
+  val n = __peek64(__global(30))
+  if (n == 0) { return 0 }
+  n - 1
+}
+fun __cbh_args_bytes(i: U64): U64 {
+  var s = 0u64
+  var n = 0u64
+  if (i + 1 < __peek64(__global(30))) {
+    s = __cb_argv(i + 1)
+    n = __cb_strlen(s)
+  }
+  val b = __cb_mkbuf(n, 1)
+  val dp = __cb_ld32(b + 8)
+  __rt_copy(__cb_nat(dp), s, n)
+  b
+}
+// the environment variable named by (d, n): a T? box of Bytes (0: none)
+fun __cbh_args_env(d: U64, n: U64): U64 {
+  val argc = __peek64(__global(30))
+  var ep = __peek64(__global(31)) + 8 * (argc + 1)
+  val nm = __cb_nat(d)
+  while (__peek64(ep) != 0) {
+    val e = __peek64(ep)
+    var same = true
+    var i = 0u64
+    while (same && i < n) {
+      if (__peek8(e + i) != __peek8(nm + i)) { same = false }
+      i = i + 1
+    }
+    if (same && __peek8(e + n) == 61u8) {
+      val v = e + n + 1
+      val m = __cb_strlen(v)
+      val b = __cb_mkbuf(m, 1)
+      __rt_copy(__cb_nat(__cb_ld32(b + 8)), v, m)
+      val box = __cb_alloc(8)
+      __cb_st32(box, b)
+      return box
+    }
+    ep = ep + 8
+  }
+  0
+}
+
+// ---- Fs: paths relative to the working directory, no symbolic links ----
+fun __cb_scratch4k(): U64 {
+  if (__peek64(__global(34)) == 0) { __poke64(__global(34), __rt_alloc(8192)) }
+  __peek64(__global(34))
+}
+// the NUL-terminated copy of path (d, n) in the scratch (0: not a valid relative path)
+fun __cb_path(d: U64, n: U64): U64 {
+  if (n == 0 || n >= 4000) { return 0 }
+  val p = __cb_nat(d)
+  if (__peek8(p) == 47u8) { return 0 }
+  val s = __cb_scratch4k()
+  __rt_copy(s, p, n)
+  __poke8(s + n, 0u8)
+  s
+}
+// the open-descriptor bitmap (descriptors this runtime opened)
+fun __cb_fdmap(): U64 {
+  if (__peek64(__global(35)) == 0) { __poke64(__global(35), __rt_alloc(8192)) }
+  __peek64(__global(35))
+}
+fun __cb_fd_is_open(fd: U64): Bool {
+  if (fd >= 65536) { return false }
+  ((__peek8(__cb_fdmap() + fd / 8).toU64() >> (fd % 8)) & 1) == 1
+}
+fun __cb_fd_mark(fd: U64, on: Bool) {
+  if (fd >= 65536) { return }
+  val a = __cb_fdmap() + fd / 8
+  val bit = (1u64 << (fd % 8))
+  val cur = __peek8(a).toU64()
+  __poke8(a, (if (on) (cur | bit) else (cur & (255 - bit))).truncU8())
+}
+// a system call's new descriptor: the descriptor + 1 (a handle), or 0 when it failed
+fun __cb_newfd(r: U64): U64 {
+  if (r >= 0xFFFFFFFFFFFFF000u64 || r < 3 || r >= 65536 || __cb_fd_is_open(r)) { return 0 }
+  __cb_fd_mark(r, true)
+  r + 1
+}
+
+fun __cbh_clever_fs_open(cap: U64, d: U64, n: U64, mode: U64): U64 {
+  __cb_st64(cap + 16, __cb_ld64(cap + 16) + 1)
+  if (mode > 3) { return 0 }
+  val p = __cb_path(d, n)
+  if (p == 0) { return 0 }
+  var fl = CB_O_NOFOLLOW | CB_O_CLOEXEC
+  if (mode == 1) { fl = fl | CB_O_WRONLY | CB_O_CREAT | CB_O_TRUNC }
+  if (mode == 2) { fl = fl | CB_O_WRONLY | CB_O_CREAT | CB_O_APPEND }
+  if (mode == 3) { fl = fl | CB_O_RDWR | CB_O_CREAT }
+  val h = __cb_newfd(__syscall(CB_SYS_OPEN, p, fl, 420))
+  if (h == 0) { return 0 }
+  // a regular file only
+  val (ok, md, sz, ms, mn) = __cb_sys_lstat(p, __cb_scratch4k() + 4096)
+  if (ok == 0 || (md & 0xF000) != 0x8000) {
+    val c = __syscall(CB_SYS_CLOSE, h - 1)
+    __cb_fd_mark(h - 1, false)
+    return 0
+  }
+  h
+}
+fun __cbh_clever_fs_read(cap: U64, h: U64, d: U64, n: U64): U64 {
+  if (h == 0 || !__cb_fd_is_open(h - 1)) { return 0xFFFFFFFFFFFFFFFFu64 }
+  var got = 0u64
+  while (got < n) {
+    val r = __syscall(CB_SYS_READ, h - 1, __cb_nat(d) + got, n - got)
+    if (r == 0 || r > n - got) { return got }
+    got = got + r
+  }
+  got
+}
+fun __cbh_clever_fs_write(cap: U64, h: U64, d: U64, n: U64): U64 {
+  if (h == 0 || !__cb_fd_is_open(h - 1)) { return 0xFFFFFFFFFFFFFFFFu64 }
+  var put = 0u64
+  while (put < n) {
+    val r = __syscall(CB_SYS_WRITE, h - 1, __cb_nat(d) + put, n - put)
+    if (r == 0 || r > n - put) {
+      if (put == 0) { return 0xFFFFFFFFFFFFFFFFu64 }
+      return put
+    }
+    put = put + r
+  }
+  put
+}
+fun __cbh_clever_fs_close(cap: U64, h: U64): U64 {
+  if (h == 0 || !__cb_fd_is_open(h - 1)) { return 0xFFFFFFFFFFFFFFFFu64 }
+  __cb_fd_mark(h - 1, false)
+  if (__syscall(CB_SYS_CLOSE, h - 1) == 0) { return 0 }
+  0xFFFFFFFFFFFFFFFFu64
+}
+fun __cbh_clever_fs_size(cap: U64, d: U64, n: U64): U64 {
+  val p = __cb_path(d, n)
+  if (p == 0) { return 0xFFFFFFFFFFFFFFFFu64 }
+  val (ok, md, sz, ms, mn) = __cb_sys_lstat(p, __cb_scratch4k() + 4096)
+  if (ok == 0 || (md & 0xF000) != 0x8000) { return 0xFFFFFFFFFFFFFFFFu64 }
+  sz
+}
+fun __cbh_clever_fs_file_size(cap: U64, d: U64, n: U64): U64 {
+  val p = __cb_path(d, n)
+  if (p == 0) { return 0xFFFFFFFFFFFFFFFFu64 }
+  val (ok, md, sz, ms, mn) = __cb_sys_lstat(p, __cb_scratch4k() + 4096)
+  if (ok == 0) { return 0xFFFFFFFFFFFFFFFEu64 }
+  if ((md & 0xF000) != 0x8000) { return 0xFFFFFFFFFFFFFFFFu64 }
+  sz
+}
+fun __cbh_clever_fs_is_dir(cap: U64, d: U64, n: U64): U64 {
+  val p = __cb_path(d, n)
+  if (p == 0) { return 0 }
+  val (ok, md, sz, ms, mn) = __cb_sys_lstat(p, __cb_scratch4k() + 4096)
+  if (ok != 0 && (md & 0xF000) == 0x4000) { return 1 }
+  0
+}
+fun __cbh_clever_fs_mtime(cap: U64, d: U64, n: U64): U64 {
+  val p = __cb_path(d, n)
+  if (p == 0) { return 0xFFFFFFFFFFFFFFFFu64 }
+  val (ok, md, sz, ms, mn) = __cb_sys_lstat(p, __cb_scratch4k() + 4096)
+  if (ok == 0) { return 0xFFFFFFFFFFFFFFFFu64 }
+  ms *% 1000000000u64 +% mn
+}
+fun __cbh_clever_fs_mkdir(cap: U64, d: U64, n: U64): U64 {
+  val p = __cb_path(d, n)
+  if (p == 0) { return 0xFFFFFFFFFFFFFFFFu64 }
+  if (__syscall(CB_SYS_MKDIR, p, 511) == 0) { return 0 }
+  0xFFFFFFFFFFFFFFFFu64
+}
+fun __cbh_clever_fs_remove(cap: U64, d: U64, n: U64): U64 {
+  val p = __cb_path(d, n)
+  if (p == 0) { return 0xFFFFFFFFFFFFFFFFu64 }
+  val (ok, md, sz, ms, mn) = __cb_sys_lstat(p, __cb_scratch4k() + 4096)
+  if (ok == 0 || (md & 0xF000) == 0xA000) { return 0xFFFFFFFFFFFFFFFFu64 }
+  val r = if ((md & 0xF000) == 0x4000) __syscall(CB_SYS_RMDIR, p) else __syscall(CB_SYS_UNLINK, p)
+  if (r == 0) { return 0 }
+  0xFFFFFFFFFFFFFFFFu64
+}
+fun __cbh_clever_fs_rename(cap: U64, d: U64, n: U64, d2: U64, n2: U64): U64 {
+  val p = __cb_path(d, n)
+  if (p == 0 || n2 == 0 || n2 >= 4000) { return 0xFFFFFFFFFFFFFFFFu64 }
+  val q = __cb_scratch4k() + 4096 + 256
+  __rt_copy(q, __cb_nat(d2), n2)
+  __poke8(q + n2, 0u8)
+  if (__peek8(q) == 47u8) { return 0xFFFFFFFFFFFFFFFFu64 }
+  if (__syscall(CB_SYS_RENAME, p, q) == 0) { return 0 }
+  0xFFFFFFFFFFFFFFFFu64
+}
+fun __cbh_clever_fs_seek(cap: U64, h: U64, off: U64): U64 {
+  if (h == 0 || !__cb_fd_is_open(h - 1)) { return 0xFFFFFFFFFFFFFFFFu64 }
+  val r = __syscall(CB_SYS_LSEEK, h - 1, off, 0)
+  if (r == off) { return 0 }
+  0xFFFFFFFFFFFFFFFFu64
+}
+fun __cbh_clever_fs_read_at(cap: U64, h: U64, off: U64, d: U64, n: U64): U64 {
+  if (__cbh_clever_fs_seek(cap, h, off) != 0) { return 0xFFFFFFFFFFFFFFFFu64 }
+  __cbh_clever_fs_read(cap, h, d, n)
+}
+fun __cbh_clever_fs_write_at(cap: U64, h: U64, off: U64, d: U64, n: U64): U64 {
+  if (__cbh_clever_fs_seek(cap, h, off) != 0) { return 0xFFFFFFFFFFFFFFFFu64 }
+  __cbh_clever_fs_write(cap, h, d, n)
+}
+fun __cbh_clever_fs_truncate(cap: U64, h: U64, len: U64): U64 {
+  if (h == 0 || !__cb_fd_is_open(h - 1)) { return 0xFFFFFFFFFFFFFFFFu64 }
+  if (__syscall(CB_SYS_FTRUNCATE, h - 1, len) == 0) { return 0 }
+  0xFFFFFFFFFFFFFFFFu64
+}
+fun __cbh_clever_fs_sync(cap: U64, h: U64): U64 {
+  if (h == 0 || !__cb_fd_is_open(h - 1)) { return 0xFFFFFFFFFFFFFFFFu64 }
+  if (__syscall(CB_SYS_FSYNC, h - 1) == 0) { return 0 }
+  0xFFFFFFFFFFFFFFFFu64
+}
+fun __cbh_clever_fs_sync_dir(cap: U64, d: U64, n: U64): U64 = 0
+
+// entry k (sorted by name, without . and ..) of directory (d, n): its name's length, the name's
+// first m bytes into (nd, m); FAIL past the end
+fun __cbh_clever_fs_entry(cap: U64, d: U64, n: U64, k: U64, nd: U64, m: U64): U64 {
+  var p = 0u64
+  if (n == 1 && __peek8(__cb_nat(d)) == 46u8) {
+    p = __cb_scratch4k()
+    __poke8(p, 46u8)
+    __poke8(p + 1, 0u8)
+  } else { p = __cb_path(d, n) }
+  if (p == 0) { return 0xFFFFFFFFFFFFFFFFu64 }
+  val fd = __syscall(CB_SYS_OPEN, p, CB_O_DIRECTORY | CB_O_CLOEXEC, 0)
+  val h = __cb_newfd(fd)
+  if (h == 0) { return 0xFFFFFFFFFFFFFFFFu64 }
+  // the names, then pick the k-th smallest
+  val names = __rt_buf_new(0, 16)
+  val buf = __rt_alloc(65536)
+  val basep = __rt_alloc(8)
+  var go = true
+  while (go) {
+    val r = __cb_sys_getdents(h - 1, buf, 65536, basep)
+    if (r == 0) { go = false }
+    var q = 0u64
+    while (q < r) {
+      val (na, nl, rl) = __cb_sys_dirent(buf + q)
+      if (rl == 0) { q = r } else {
+        val dot = nl == 1 && __peek8(na) == 46u8
+        val dotdot = nl == 2 && __peek8(na) == 46u8 && __peek8(na + 1) == 46u8
+        if (!dot && !dotdot) {
+          val copy = __rt_alloc(nl + 1)
+          __rt_copy(copy, na, nl)
+          val slot = __rt_buf_push(names, 16)
+          __poke64(slot, copy)
+          __poke64(slot + 8, nl)
+        }
+        q = q + rl
+      }
+    }
+  }
+  val c = __syscall(CB_SYS_CLOSE, h - 1)
+  __cb_fd_mark(h - 1, false)
+  val cnt = __peek64(names + 8)
+  if (k >= cnt) { return 0xFFFFFFFFFFFFFFFFu64 }
+  // selection: sort by name (insertion sort of the pairs)
+  val a = __peek64(names)
+  var i = 1u64
+  while (i < cnt) {
+    val kp = __peek64(a + 16 * i)
+    val kl = __peek64(a + 16 * i + 8)
+    var j = i
+    var moving = true
+    while (moving && j > 0) {
+      if (__cb_cmp(__peek64(a + 16 * (j - 1)), __peek64(a + 16 * (j - 1) + 8), kp, kl) > 0) {
+        __poke64(a + 16 * j, __peek64(a + 16 * (j - 1)))
+        __poke64(a + 16 * j + 8, __peek64(a + 16 * (j - 1) + 8))
+        j = j - 1
+      } else { moving = false }
+    }
+    __poke64(a + 16 * j, kp)
+    __poke64(a + 16 * j + 8, kl)
+    i = i + 1
+  }
+  val np = __peek64(a + 16 * k)
+  val nl = __peek64(a + 16 * k + 8)
+  val cp = if (nl < m) nl else m
+  __rt_copy(__cb_nat(nd), np, cp)
+  nl
+}
+// strcmp-like order of byte strings: 1 if a > b, 0 if equal, else 2
+fun __cb_cmp(a: U64, an: U64, b: U64, bn: U64): U64 {
+  var i = 0u64
+  while (i < an && i < bn) {
+    val x = __peek8(a + i)
+    val y = __peek8(b + i)
+    if (x > y) { return 1 }
+    if (x < y) { return 2 }
+    i = i + 1
+  }
+  if (an > bn) { return 1 }
+  if (an == bn) { return 0 }
+  2
+}
+fun __cbh_clever_fs_open_dir(cap: U64, d: U64, n: U64): U64 = __cbh_clever_fs_is_dir(cap, d, n)
+
+// ---- Clock, Rng ----
+fun __cbh_clever_io_clock_now(cap: U64): U64 = __cb_sys_mono_ns(__cb_scratch4k() + 4096 + 512)
+fun __cbh_clever_io_wall_now(cap: U64): U64 = __cb_sys_wall_ns(__cb_scratch4k() + 4096 + 512)
+fun __cbh_clever_io_clock_deadline(cap: U64, ms: U64): U64 = __cbh_clever_io_clock_now(cap) + ms * 1000000
+fun __cbh_clv_cap_sleep_ms(cap: U64, ms: U64) {
+  val dl = __cbh_clever_io_clock_deadline(cap, ms)
+  while (__cbh_clever_io_clock_now(cap) < dl) { }
+}
+fun __cbh_clever_io_random(cap: U64): U64 {
+  val b = __cb_scratch4k() + 4096 + 1024
+  val r = __syscall(CB_SYS_GETENTROPY, b, 8)
+  __peek64(b)
+}
+fun __cbh_clever_io_random_fill(cap: U64, d: U64, n: U64): U64 {
+  var off = 0u64
+  while (off < n) {
+    val k = if (n - off > 256) 256u64 else n - off
+    val r = __syscall(CB_SYS_GETENTROPY, __cb_nat(d) + off, k)
+    off = off + k
+  }
+  n
 }

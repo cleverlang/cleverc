@@ -235,6 +235,7 @@ partial fun main(io: Io): U8 {
       return 2u8
     }
     var lw = newLw()
+    if (bytesEq(cmd, b"nat")) { lw.regs[LR_EXE] = 1u64 }
     lowerProgram(ctx, em, lw)
     if (lw.unsup.len > 0u64) {
       var m = Bytes()

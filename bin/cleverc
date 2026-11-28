@@ -247,7 +247,7 @@ case " $flags " in *" --backend=nat "*)
   nopt="-O2"; case " $flags " in *" -O0 "*|*" --nat-O0 "*) nopt="-O0";; *" --nat-O1 "*) nopt="-O1";; esac
   stdopt=$(printf '%s' "$stdopt" | sed 's/ --backend=nat//; s/ --target=x64//; s/ --nat-O[012]//')
   NATC=${NAT_COMPILE_IR:-$here/out/natir-core}
-  NRT=${NAT_RT:-$here/out/nat-rt.clvr}
+  NRT=${NAT_RT:-$here/out/nat-rt.clvr}; [ -n "$ntgt" ] && [ -z "$NAT_RT" ] && NRT=$here/out/nat-rt-x64.clvr
   relv "$out.natir"; nir=$R
   (cd / && "$CORE" $natsub $stdopt $files -o "$nir") || exit $?
   relv "$out"; nout=$R

@@ -23,6 +23,7 @@ else
 fi
 rm -f "$src/main.clvr" "$src/vectest.clvr" "$src/x64_selftest.clvr"
 cp "$here"/natbridge/*.clvr "$src/"
-cat "$here/out/natrt.base.clvr" "$here/rt/cbnat_rt.clvr" > "$here/out/nat-rt.clvr"
+cat "$here/out/natrt.base.clvr" "$here/rt/cbnat_sys_a64.clvr" "$here/rt/cbnat_rt.clvr" > "$here/out/nat-rt.clvr"
+cat "$here/out/natrt.base.clvr" "$here/rt/cbnat_sys_x64.clvr" "$here/rt/cbnat_rt.clvr" > "$here/out/nat-rt-x64.clvr"
 cd "$src" && "$CLEVER" c main.clvr --exe -o "$here/out/natir-core" </dev/null
 echo "built out/natir-core (clever-nat $REV + natbridge)"

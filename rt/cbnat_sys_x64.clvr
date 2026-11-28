@@ -1,0 +1,50 @@
+// cleverc native bridge: the system interface of Linux on x86-64 (errors are -errno)
+const CB_SYS_READ: U64 = 0
+const CB_SYS_WRITE: U64 = 1
+const CB_SYS_OPEN: U64 = 2
+const CB_SYS_CLOSE: U64 = 3
+const CB_SYS_UNLINK: U64 = 87
+const CB_SYS_RMDIR: U64 = 84
+const CB_SYS_MKDIR: U64 = 83
+const CB_SYS_RENAME: U64 = 82
+const CB_SYS_LSEEK: U64 = 8
+const CB_SYS_FTRUNCATE: U64 = 77
+const CB_SYS_FSYNC: U64 = 74
+const CB_SYS_GETENTROPY: U64 = 318
+const CB_SYS_GETTIMEOFDAY: U64 = 96
+const CB_O_WRONLY: U64 = 1
+const CB_O_RDWR: U64 = 2
+const CB_O_APPEND: U64 = 0x400
+const CB_O_CREAT: U64 = 0x40
+const CB_O_TRUNC: U64 = 0x200
+const CB_O_NOFOLLOW: U64 = 0x20000
+const CB_O_DIRECTORY: U64 = 0x10000
+const CB_O_CLOEXEC: U64 = 0x80000
+
+fun __cb_sys_lstat(path: U64, buf: U64): (U64, U64, U64, U64, U64) {
+  val r = __syscall(6, path, buf)
+  if (r != 0) { return (0, 0, 0, 0, 0) }
+  val mode = __peek64(buf + 24) & 0xFFFFFFFF
+  (1, mode, __peek64(buf + 48), __peek64(buf + 88), __peek64(buf + 96))
+}
+
+fun __cb_sys_getdents(fd: U64, buf: U64, n: U64, basep: U64): U64 {
+  val r = __syscall(217, fd, buf, n)
+  if (r > 0xFFFFFFFFFFFFF000u64) { return 0 }
+  r
+}
+fun __cb_sys_dirent(p: U64): (U64, U64, U64) {
+  val reclen = __peek64(p + 16) & 0xFFFF
+  var n = 0u64
+  while (__peek8(p + 19 + n) != 0u8) { n = n + 1 }
+  (p + 19, n, reclen)
+}
+
+fun __cb_sys_mono_ns(buf: U64): U64 {
+  val r = __syscall(228, 1, buf)
+  __peek64(buf) *% 1000000000u64 +% __peek64(buf + 8)
+}
+fun __cb_sys_wall_ns(buf: U64): U64 {
+  val r = __syscall(228, 0, buf)
+  __peek64(buf) *% 1000000000u64 +% __peek64(buf + 8)
+}

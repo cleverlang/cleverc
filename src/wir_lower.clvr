@@ -44,6 +44,7 @@ const LR_RETVT: U64 = 0u64
 const LR_RETTY: U64 = 1u64
 const LR_ERRS: U64 = 2u64
 const LR_TY: U64 = 3u64
+const LR_EXE: U64 = 4u64     // 1: an executable (main is lowered too)
 
 const HW_COPY: U64 = 1u64
 const HW_EQ: U64 = 2u64
@@ -365,7 +366,7 @@ partial fun helperFn(c: &mut Ctx, e: &mut Em, lw: &mut Lw, t: U32, what: U64): U
 
 // a copy of the value v of type t (a new owner): heap values are copied deeply
 partial fun copyOf(c: &mut Ctx, e: &mut Em, lw: &mut Lw, v: U32, t: U32): U32 {
-  if (!isPtr(c, e, t)) { return v }
+  if (!isPtr(c, e, t) || e.isCap(t)) { return v }
   val f = helperFn(c, e, lw, t, HW_COPY)
   lw.w.call1(f, VT_I32, v)
 }
@@ -716,7 +717,7 @@ partial fun Lw.slotCell(&this, cid: U32): Bool = cid.toU64() < this.lCell.len &&
 
 // may the callee of a `&mut T` parameter change the caller's value in place (an object
 // pointer is passed)? Otherwise (scalars, payload-free enums, `T?`) a cell is passed.
-partial fun inPlace(c: &Ctx, e: &Em, t: U32): Bool = isPtr(c, e, t) && e.tk(t) != K_OPT
+partial fun inPlace(c: &Ctx, e: &Em, t: U32): Bool = (isPtr(c, e, t) && e.tk(t) != K_OPT) || e.isCap(t)
 
 // the wasm type of a parameter (mode 0 own, 1 `&`, 2 `&mut`) of type pt
 partial fun paramVt(c: &Ctx, e: &Em, pt: U32, mode: U32): U8 {
@@ -747,7 +748,7 @@ partial fun fnOf(c: &mut Ctx, e: &mut Em, lw: &mut Lw, fi: U32): U32 {
   for (i in 0u64 until c.listLen(params)) {
     val pt = paramTy(c, e, LD, decl, tl, i)
     val vt = paramVt(c, e, pt, c.a1(c.listAt(params, i)))
-    if (vt != VT_NONE && !e.isCap(pt)) { ps.push(vt) }
+    if (vt != VT_NONE) { ps.push(vt) }
   }
   val rt = retTy(c, e, LD, fi)
   var nm = Bytes()
@@ -790,7 +791,7 @@ partial fun lowerInstance(c: &mut Ctx, e: &mut Em, lw: &mut Lw, fi: U32) {
     val pt = resolveType(c, e, LD, c.a2(p))
     pts.push(pt)
     val vt = paramVt(c, e, pt, c.a1(p))
-    if (vt != VT_NONE && !e.isCap(pt)) {
+    if (vt != VT_NONE) {
       pis.push(ps.len.truncU32())
       ps.push(vt)
     } else {
@@ -2086,8 +2087,10 @@ partial fun userCall(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, fi: U32, recv
         }
       }
     }
-    if (e.isCap(pt)) {
-      lw.unsupported(c, n, b"a call that passes a capability")
+    if (e.isCap(pt) && a != NONE) {
+      // a capability: the address of its model record (passed as is)
+      val v = lx(c, e, lw, a, pt)
+      argv.push(lw.holdArg(v))
     } else if (a == NONE) {
       lw.unsupported(c, n, b"a missing argument")
     } else if (vtOf(e, pt) == VT_NONE) {
@@ -2398,6 +2401,7 @@ partial fun lxMethod(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, want: U32, t:
       if (fi != NONE) { return userCall(c, e, lw, n, fi, recv, args) }
     }
   }
+  if (e.isCap(rt)) { return lxCapCall(c, e, lw, n, rt) }
   // checked conversions: T? (null when the value does not fit)
   if (isIntTy(rt) && na == 0u64 && c.symLength(m) > 7u64 && c.symByte(m, 0u64) == 99u8 && c.symByte(m, 1u64) == 104u8 && c.symByte(m, 6u64) == 100u8) {
     val to = e.ta(t)
@@ -2605,6 +2609,21 @@ partial fun lxField(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, t: U32): U32 {
     val v = lx(c, e, lw, recv, NONE)
     return lxDiscr(c, e, lw, v, rt, t)
   }
+  if (rt == TY_IO) {
+    // the capabilities of Io, inline in its record: out 0, err 24, inp 48, fs 64, clock 96,
+    // rng 112, net 128, args 144 (rt/cbnat_rt.clvr builds it)
+    var off = NONE64
+    if (f == S_out) { off = 0u64 } else if (f == S_err) { off = 24u64 } else if (f == S_inp) { off = 48u64 }
+    else if (f == S_fs) { off = 64u64 } else if (c.symIs(f, b"clock")) { off = 96u64 } else if (c.symIs(f, b"rng")) { off = 112u64 }
+    else if (c.symIs(f, b"net")) { off = 128u64 } else if (f == S_args) { off = 144u64 }
+    if (off == NONE64) {
+      lw.unsupported(c, n, b"this capability of Io")
+      return NONE
+    }
+    val b = lx(c, e, lw, recv, NONE)
+    val h5100 = lw.w.c32(off)
+    return lw.w.bin(OP_I32_ADD, VT_I32, b, h5100)
+  }
   if (f == S_len && isBufRep(e, rt)) {
     val b = lx(c, e, lw, recv, NONE)
     val h336 = lw.bufLen(b)
@@ -2624,7 +2643,7 @@ partial fun lowerProgram(c: &mut Ctx, e: &mut Em, lw: &mut Lw) {
   val nfi = e.fiNode.len
   for (fi in 0u64 until nfi) {
     val decl = e.fiNode[fi]
-    if (c.isPlainFun(decl) && c.isRootDecl(decl) && c.a0(decl) != S_main && !c.isPreludeDecl(decl)) {
+    if (c.isPlainFun(decl) && c.isRootDecl(decl) && (c.a0(decl) != S_main || lw.regs[LR_EXE] != 0u64) && !c.isPreludeDecl(decl)) {
       val f = fnOf(c, e, lw, fi.truncU32())
       lw.w.fnExport[f.toU64()] = 1u8
       var nm = Bytes()
@@ -3742,4 +3761,83 @@ partial fun thisField(c: &mut Ctx, e: &mut Em, n: U32): U32 {
   if (e.tk(tt) != K_DATA || c.fieldIndex(e.fieldsOf(c, tt, 0u64), c.a0(n)) == NONE.toU64()) { return NONE }
   val tn = c.node(E_IDENT, c.tokOf(n), S_this, NONE, NONE)
   c.node(E_FIELD, c.tokOf(n), tn, c.a0(n), NONE)
+}
+
+// ---- host capabilities (the native backend: host calls of rt/cbnat_rt.clvr) ------------------
+
+// the (data, length) of a `&Bytes` argument as two i32 values
+partial fun hostBytesArgs(c: &mut Ctx, e: &mut Em, lw: &mut Lw, a: U32, out: &mut Buf<U32>) {
+  val h0 = lx(c, e, lw, a, TY_BYTES)
+  val b = lw.hold(h0)
+  val h2 = lw.w.load(OP_I32_LOAD, VT_I32, b, BUF_DATA)
+  out.push(lw.hold(h2))
+  val h4 = lw.w.load(OP_I32_LOAD, VT_I32, b, BUF_LEN)
+  out.push(lw.hold(h4))
+}
+
+// a member call of a host capability (Out, In, Fs, Clock, Rng, Net, Args)
+partial fun lxCapCall(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, rt: U32): U32 {
+  val recv = c.a0(n)
+  val m = c.a1(n)
+  val args = c.a2(n)
+  val na = c.listLen(args)
+  var hv = Buf<U32>()
+  if (rt == TY_ARGS) {
+    if (m == S_len) { return lw.w.host(b"args_len", VT_I64, hv) }
+    if (m == S_bytes && na == 1u64) {
+      val v = lx(c, e, lw, c.a1(c.listAt(args, 0u64)), TY_U64)
+      hv.push(coerce(c, e, lw, v, lw.regs[LR_TY].truncU32(), TY_U64))
+      return lw.w.host(b"args_bytes", VT_I32, hv)
+    }
+    if (c.symIs(m, b"env") && na == 1u64) {
+      hostBytesArgs(c, e, lw, c.a1(c.listAt(args, 0u64)), hv)
+      return lw.w.host(b"args_env", VT_I32, hv)
+    }
+    lw.unsupported(c, n, b"this Args member")
+    return NONE
+  }
+  val h0 = lx(c, e, lw, recv, NONE)
+  hv.push(lw.hold(h0))
+  if (rt == TY_OUT && (m == S_println || m == S_write) && na == 1u64) {
+    hostBytesArgs(c, e, lw, c.a1(c.listAt(args, 0u64)), hv)
+    val r = lw.w.host(if (m == S_println) b"out_println" else b"out_write", VT_NONE, hv)
+    lw.emit(r)
+    return NONE
+  }
+  if (rt == TY_OUT && m == S_printU64 && na == 1u64) {
+    val v = lx(c, e, lw, c.a1(c.listAt(args, 0u64)), TY_U64)
+    hv.push(coerce(c, e, lw, v, lw.regs[LR_TY].truncU32(), TY_U64))
+    val r = lw.w.host(b"out_print_u64", VT_NONE, hv)
+    lw.emit(r)
+    return NONE
+  }
+  if (rt == TY_IN && c.symIs(m, b"readByte") && na == 0u64) { return lw.w.host(b"in_read_byte", VT_I64, hv) }
+  if (rt == TY_IN && m == S_read && na == 1u64) {
+    hostBytesArgs(c, e, lw, c.a1(c.listAt(args, 0u64)), hv)
+    return lw.w.host(b"in_read", VT_I64, hv)
+  }
+  // the table members (emit_caps.clvr capTable)
+  val cap = capLetter(rt)
+  var sym = Bytes()
+  var sig = Bytes()
+  val rk = if (cap == 0u8) 0u8 else capLookup(c, cap, m, sym, sig)
+  if (rk == 0u8 || na != sig.len) {
+    lw.unsupported(c, n, b"this capability member")
+    return NONE
+  }
+  for (i in 0u64 until na) {
+    val a = c.a1(c.listAt(args, i))
+    val k = sig[i]
+    if (k == 98u8 || k == 109u8) { hostBytesArgs(c, e, lw, a, hv) }
+    else {
+      val v = lx(c, e, lw, a, TY_U64)
+      hv.push(lw.holdArg(coerce(c, e, lw, v, lw.regs[LR_TY].truncU32(), TY_U64)))
+    }
+  }
+  val r = lw.w.host(sym, if (rk == 118u8) VT_NONE else VT_I64, hv)
+  if (rk == 118u8) {
+    lw.emit(r)
+    return NONE
+  }
+  r
 }

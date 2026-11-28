@@ -332,6 +332,25 @@ partial fun natExpr(w: &Wir, x: &mut Nx, n: U32): U64 {
     x.body.push(10u8)
     return r
   }
+  if (k == WK_HOST) {
+    // a host call: i32 arguments widen to i64; the result narrows back
+    var as = Buf<U64>()
+    val l = w.nb[ni]
+    for (i in 0u64 until w.listLen(l)) {
+      val av = natExpr(w, x, w.listAt(l, i))
+      as.push(if (w.vt(w.listAt(l, i)) == VT_I32) x.op1(b"zext", VT_I64, av) else av)
+    }
+    var nm = Bytes()
+    nm.append(b"__cbh_")
+    nm.append(w.hostName.at(w.na[ni].toU64()))
+    if (t == VT_NONE) {
+      val r0 = x.callNamed(nm, VT_NONE, as)
+      return 0u64
+    }
+    val r = x.callNamed(nm, VT_I64, as)
+    if (t == VT_I32) { return x.op1(b"trunc", VT_I32, r) }
+    return r
+  }
   if (k == WK_MEMSIZE) {
     var as = Buf<U64>()
     return x.op1(b"trunc", VT_I32, x.callNamed(b"__cb_memsize", VT_I64, as))
@@ -691,9 +710,15 @@ partial fun natExeEntry(c: &mut Ctx, e: &mut Em, lw: &Lw, out: &mut Buf<U8>) {
   if (mf == NONE) {
     natTrap(x, TR_UNREACH)
   } else {
+    // main(io: Io, ..): the Io record (rt/cbnat_rt.clvr __cb_new_io), further capabilities as
+    // zero model records
     var as = Buf<U64>()
     val ps = lw.w.fnParams[mf.toU64()]
-    for (i in 0u64 until lw.w.listLen(ps)) { as.push(x.konst(lw.w.listAt(ps, i).truncU8(), 0u64)) }
+    for (i in 0u64 until lw.w.listLen(ps)) {
+      var na0 = Buf<U64>()
+      val rec = x.callNamed(if (i == 0u64) b"__cb_new_io" else b"__cb_new_zero", VT_I64, na0)
+      as.push(if (lw.w.listAt(ps, i).truncU8() == VT_I32) x.op1(b"trunc", VT_I32, rec) else rec)
+    }
     var nm = Bytes()
     natFnName(nm, lw.w, mf.toU64())
     val rt = lw.w.fnRet[mf.toU64()]

@@ -36,6 +36,8 @@ const WK_MEMGROW: U8 = 21u8  // na pages
 const WK_MEMSIZE: U8 = 22u8
 const WK_MEMCOPY: U8 = 23u8  // na destination, nb source, nc length
 const WK_MEMFILL: U8 = 24u8  // na destination, nb byte, nc length
+const WK_HOST: U8 = 25u8     // na host function (Wir.hostName), nb argument list: a call of the
+                             // host (the native backend's runtime: capabilities, system calls)
 
 // opcodes (the WebAssembly encoding)
 const OP_I32_LOAD: U64 = 0x28u64
@@ -131,7 +133,7 @@ const OP_I32_EXTEND8_S: U64 = 0xC0u64
 const OP_I32_EXTEND16_S: U64 = 0xC1u64
 const OP_I64_EXTEND32_S: U64 = 0xC4u64
 
-data Wir( val nk: Buf<U8>, val nt: Buf<U8>, val na: Buf<U32>, val nb: Buf<U32>, val nc: Buf<U32>, val nv: Buf<U64>, val lst: Buf<U32>, val fnName: SL, val fnParams: Buf<U32>, val fnRet: Buf<U8>, val fnLocals: Buf<U32>, val fnBody: Buf<U32>, val fnExport: Buf<U8>, val dataSeg: Bytes, val regs: Buf<U64> )
+data Wir( val nk: Buf<U8>, val nt: Buf<U8>, val na: Buf<U32>, val nb: Buf<U32>, val nc: Buf<U32>, val nv: Buf<U64>, val lst: Buf<U32>, val fnName: SL, val fnParams: Buf<U32>, val fnRet: Buf<U8>, val fnLocals: Buf<U32>, val fnBody: Buf<U32>, val fnExport: Buf<U8>, val dataSeg: Bytes, val hostName: SL, val regs: Buf<U64> )
 
 const WR_HEAPBASE: U64 = 0u64
 const DATA_BASE: U64 = 1024u64
@@ -139,7 +141,7 @@ const DATA_BASE: U64 = 1024u64
 partial fun newWir(): Wir {
   var r = Buf<U64>()
   for (i in 0u64 until 8u64) { r.push(0u64) }
-  Wir(Buf<U8>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U64>(), Buf<U32>(), newSL(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Bytes(), r)
+  Wir(Buf<U8>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U64>(), Buf<U32>(), newSL(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Bytes(), newSL(), r)
 }
 
 partial fun Wir.node(&mut this, k: U8, t: U8, a: U32, b: U32, cc: U32, v: U64): U32 {
@@ -204,6 +206,17 @@ partial fun Wir.call3(&mut this, f: U32, t: U8, a: U32, b: U32, x: U32): U32 {
   args.push(b)
   args.push(x)
   this.call(f, t, args)
+}
+
+// a host call (the native backend: `__cbh_NAME` of rt/cbnat_rt.clvr)
+partial fun Wir.host(&mut this, name: &Bytes, t: U8, args: &Buf<U32>): U32 {
+  var h = this.hostName.find(name)
+  if (h == NONE64) {
+    this.hostName.add(name)
+    h = this.hostName.size() - 1u64
+  }
+  val l = this.mkList(args, 0u64)
+  this.node(WK_HOST, t, h.truncU32(), l, NONE, 0u64)
 }
 
 // ---- statement builders ----

@@ -971,7 +971,9 @@ partial fun castSome(c: &mut Ctx, e: &mut Em, s: U32) {
 }
 
 // smart-cast local `s` by the pattern `is q1[.q2]`
-partial fun castIs(c: &mut Ctx, e: &mut Em, d: U64, s: U32, q1: U32, q2: U32) {
+partial fun castIs(c: &mut Ctx, e: &mut Em, d: U64, s: U32, q10: U32, q2: U32) {
+  // `Result.Ok` / `Option.Some`: the variant
+  val q1 = if (q2 != NONE && (q10 == S_Result || q10 == S_Option)) q2 else q10
   val li = e.findLocal(s)
   if (li == NONE.toU64()) { return }
   val t = e.lTy[li]
@@ -1007,7 +1009,8 @@ partial fun xIs(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>): U32
 }
 
 // the C test that subject `v` of type `t` matches `is q1[.q2]`
-partial fun patTest(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, v: &Bytes, q1: U32, q2: U32, out: &mut Buf<U8>) {
+partial fun patTest(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, v: &Bytes, q10: U32, q2: U32, out: &mut Buf<U8>) {
+  val q1 = if (q2 != NONE && (q10 == S_Result || q10 == S_Option) && (e.tk(t) == K_OPT || e.tk(t) == K_RESULT)) q2 else q10
   if (e.tk(t) == K_OPT) {
     if (q1 == S_Some) {
       out.append(b"(")

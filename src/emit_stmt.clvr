@@ -7,6 +7,10 @@ package cleverc
 partial fun xInto(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, sink: U32, out: &mut Buf<U8>): U32 decreases (d) {
   val k = c.kindOf(n)
   if (k == E_BLOCK) { return xBlockInto(c, e, d - 1u64, c.a0(n), want, sink, out) }
+  if (k == E_CALL && c.a0(n) == S_unsafe && tabGet(e.symFun, S_unsafe) == NONE && c.listLen(c.a1(n)) == 1u64 && c.kindOf(c.a1(c.listAt(c.a1(n), 0u64))) == E_BLOCK) {
+    // `unsafe { .. }`: the block (the permission discipline is the reference checker's)
+    return xBlockInto(c, e, d - 1u64, c.a0(c.a1(c.listAt(c.a1(n), 0u64))), want, sink, out)
+  }
   if (k == E_IF) { return xIfInto(c, e, d - 1u64, n, want, sink, out) }
   if (k == E_WHEN) { return xWhenInto(c, e, d - 1u64, n, want, sink, out) }
   if (k == E_WHENS) { return xWhenSInto(c, e, d - 1u64, n, want, sink, out) }

@@ -320,7 +320,8 @@ partial fun Em.markLambdas(&mut this, c: &Ctx) {
     }
   }
   for (n in 0u64 until c.nk.len) {
-    if (c.nk[n] == S_ASSIGN && inLam[c.ntok[n].toU64()] == 1u8) {
+    // assigned, or the receiver of a method (which may update it: `b.push(x)`)
+    if ((c.nk[n] == S_ASSIGN || c.nk[n] == E_METHOD) && inLam[c.ntok[n].toU64()] == 1u8) {
       var x = c.n0[n]
       var guard = 0u64
       while (x != NONE && (c.kindOf(x) == E_INDEX || c.kindOf(x) == E_FIELD || c.kindOf(x) == E_TUPFIELD) && guard < 64u64) {

@@ -31,7 +31,9 @@ const TY_CLOCK: U32 = 23u32
 const TY_RNG: U32 = 24u32
 const TY_NET: U32 = 25u32
 const TY_ARGS: U32 = 26u32
-const TY_FIXED: U32 = 27u32
+const TY_RAWPTR: U32 = 27u32   // unsafe code's address (SPEC-v3 §11.4)
+const TY_PERM: U32 = 28u32     // its permission token (a ghost: one byte, never read)
+const TY_FIXED: U32 = 29u32
 
 // composite kinds (tyK)
 const K_SCALAR: U8 = 0u8
@@ -213,6 +215,8 @@ partial fun Em.cType(&this, out: &mut Buf<U8>, t: U32) {
   else if (t == TY_RNG) { out.append(b"clv_cap_rng") }
   else if (t == TY_NET) { out.append(b"clv_cap_net") }
   else if (t == TY_ARGS) { out.append(b"clv_cap_args") }
+  else if (t == TY_RAWPTR) { out.append(b"uint8_t *") }
+  else if (t == TY_PERM) { out.append(b"uint8_t") }
   else if (this.tk(t) == K_BUF || this.tk(t) == K_MAP || this.tk(t) == K_SET) { out.append(b"clv_buf *") }
   else if (this.tyBox[t.toU64()] == 1u8) {
     out.append(b"struct clv_t")

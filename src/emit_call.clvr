@@ -883,6 +883,11 @@ partial fun xCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut 
       return if (s == S_Bytes) TY_BYTES else TY_STRING
     }
   }
+  if (s == S_unsafe && c.listLen(args) == 1u64 && c.kindOf(c.a1(c.listAt(args, 0u64))) == E_BLOCK) {
+    return xStmtExpr(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), want, out)
+  }
+  val ur = xUnsafeCall(c, e, d - 1u64, n, s, args, targs, out)
+  if (ur != NONE) { return ur }
   val cr = xConcCall(c, e, d - 1u64, n, s, args, targs, want, out)
   if (cr != NONE) { return cr }
   return xIntrinsic(c, e, d - 1u64, n, s, args, want, out)

@@ -69,6 +69,8 @@ partial fun resolveType(c: &mut Ctx, e: &mut Em, d: U64, n: U32): U32 decreases 
     if (s == S_Rng) { return TY_RNG }
     if (s == S_Net) { return TY_NET }
     if (s == S_Args) { return TY_ARGS }
+    if (c.symIs(s, b"RawPtr")) { return TY_RAWPTR }
+    if (c.symIs(s, b"Perm") && tabGet(e.symData, s) == NONE) { return TY_PERM }
     if (s == S_This) {
       val st = e.regs[X_SELFTY]
       if (st != NONE.toU64()) { return st.truncU32() }

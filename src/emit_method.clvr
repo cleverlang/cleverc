@@ -166,6 +166,7 @@ partial fun xMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mu
   }
   if (m == S_copy) { return xCopy(c, e, d - 1u64, n, rt0, want, out) }
   if (e.isCap(rt0)) { return xCapCall(c, e, d - 1u64, n, rt0, out) }
+  if (rt0 == TY_PERM) { return xPermMethod(c, e, d - 1u64, n, out) }
   if (c.symIs(m, b"copyFrom") && na == 1u64 && (e.isBufLike(rt0) || e.tk(rt0) == K_ARRAY)) { return xCopyFrom(c, e, d - 1u64, n, out) }
   if (e.isVec(rt0)) { return xVecMethod(c, e, d - 1u64, n, rt0, out) }
   if (e.tk(rt0) == K_ARRAY && m == S_sub && na == 2u64) { return xArraySub(c, e, d - 1u64, n, rt0, out) }
@@ -902,13 +903,13 @@ partial fun xBufMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, want: U3
     e.setPlace(false)
     return TY_UNIT
   }
-  if (((c.symIs(m, b"fill") || m == S_push) && na == 1u64) || (m == S_insert && na == 2u64) || (c.symIs(m, b"resize") && na == 2u64)) {
+  if (((c.symIs(m, b"fill") || m == S_push) && na == 1u64) || (m == S_insert && na == 2u64) || ((c.symIs(m, b"resize") || c.symIs(m, b"resizeUninit")) && na == 2u64)) {
     val va = c.a1(c.listAt(args, na - 1u64))
     if (anySec(secOf(c, e, d - 1u64, va)) && (secOf(c, e, d - 1u64, recv) & SEC_ELEMS) == 0u8) {
       secReject(c, va, b"no leak by typing", b"secret value stored into public memory")
     }
   }
-  if ((c.symIs(m, b"fill") && na == 1u64) || (c.symIs(m, b"resize") && na == 2u64) || (m == S_insert && na == 2u64)) {
+  if ((c.symIs(m, b"fill") && na == 1u64) || ((c.symIs(m, b"resize") || c.symIs(m, b"resizeUninit")) && na == 2u64) || (m == S_insert && na == 2u64)) {
     // fill(v): every element; resize(n, v): to length n with copies of v; insert(i, v)
     val isFill = c.symIs(m, b"fill")
     val isInsert = m == S_insert

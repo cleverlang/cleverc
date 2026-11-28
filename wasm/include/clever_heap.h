@@ -47,3 +47,10 @@ static __attribute__((unused)) uint8_t *clv_hrealloc(uint8_t *p, uint64_t size) 
   clv_hfree(p);
   return q;
 }
+/* a zeroed block (runtime/clever_heap.h's clv_halloc; the alignment is the heap's own) */
+static __attribute__((unused)) uint8_t *clv_halloc(uint64_t size, uint32_t align) {
+  (void)align;
+  uint8_t *p = clv_w_alloc(size);
+  __builtin_memset(p, 0, size);
+  return p;
+}

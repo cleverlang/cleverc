@@ -9,7 +9,7 @@ package cleverc
 // reference checker's (`clever check`); a program declaring a function of one of these names
 // calls its own.
 
-partial fun unsafeElemTy(c: &mut Ctx, e: &mut Em, d: U64, n: U32, targs: U32): U32 decreases (d) {
+partial fun unsafeElemTy(c: &mut Ctx, e: &mut Em, d: U64, n: U32, targs: U32): U32 {
   if (targs == NONE || c.listLen(targs) != 1u64) {
     c.errorNode(n, b"`load` / `store` take the type they read or write: `load<U64>(..)`")
     return TY_ERR

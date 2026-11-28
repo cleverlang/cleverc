@@ -238,6 +238,13 @@ partial fun xCapMember(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, out: &mu
 // the runtime unit's blocking stand-ins for the reference's suspending members (cleverc runs
 // tasks on one sequential schedule, so waiting for readiness blocks the run)
 partial fun appendCapRuntime(out: &mut Buf<U8>) {
+  // (not on wasm32: the freestanding wasm build of cleverc has no sockets, poll or sleep)
+  out.append(b"#if !defined(__wasm__)\n")
+  appendCapRuntime1(out)
+  out.append(b"#endif\n")
+}
+
+partial fun appendCapRuntime1(out: &mut Buf<U8>) {
   out.append(b"/* blocking forms of Clock.sleepMs and the Net.*Async members */\n")
   out.append(b"static void clv_cap_wait_fd(uint64_t fd, short ev) { struct pollfd p_; p_.fd = (int)fd; p_.events = ev; p_.revents = 0; while (poll(&p_, 1, -1) < 0 && errno == EINTR) {} }\n")
   out.append(b"void clv_cap_wait_read(uint64_t fd) { clv_cap_wait_fd(fd, POLLIN); }\n")

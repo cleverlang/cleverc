@@ -1,9 +1,0 @@
-7ee2bde45d5b27572122d654cdb0dc731ffd780285590459a7ca4d0fc3ab8dd3  c1.natir
-7ee2bde45d5b27572122d654cdb0dc731ffd780285590459a7ca4d0fc3ab8dd3  c2.natir
-7ee2bde45d5b27572122d654cdb0dc731ffd780285590459a7ca4d0fc3ab8dd3  c3.natir
-d205d3aa78e02edfd22f41ed0aed4478f4e23c4a39dc2cc6a4128d2e6b426934  stage2
-d205d3aa78e02edfd22f41ed0aed4478f4e23c4a39dc2cc6a4128d2e6b426934  stage3
-NatIR fixpoint: c1 == c2 == c3
-binary fixpoint: stage2 == stage3 (-O0, 1526855 bytes)
-zero clang / cc / ld invocations in the native stages (guard log empty)
-time: stage1->stage2 48 s, stage2->stage3 (+check) 102 s

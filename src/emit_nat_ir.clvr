@@ -1,0 +1,242 @@
+package cleverc
+
+// A builder of NatIR text (clever-nat docs/NATIR_FORMAT.md) for one function: values `%N`,
+// blocks `bN`, pre-SSA variables, stack slots, calls. Used by the direct native backend
+// (emit_nat_direct.clvr). Calls of any argument count use clever-nat's own convention (more
+// than 8 arguments go on the stack).
+
+data Nx(
+  val body: Buf<U8>,       // the blocks of the function being emitted
+  val decls: Buf<U8>,      // its stack slots
+  val regs: Buf<U64>
+)
+
+const NX_VAL: U64 = 0u64     // next value number
+const NX_BLK: U64 = 1u64     // next block number
+const NX_DEAD: U64 = 2u64    // 1: the current block is terminated
+const NX_SLOT: U64 = 3u64    // next stack slot
+
+partial fun newNx(): Nx {
+  var r = Buf<U64>()
+  for (i in 0u64 until 8u64) { r.push(0u64) }
+  Nx(Buf<U8>(), Buf<U8>(), r)
+}
+
+partial fun natTy(out: &mut Buf<U8>, t: U8) {
+  if (t == VT_I32) { out.append(b"i32") }
+  else if (t == VT_I64) { out.append(b"i64") }
+  else if (t == VT_F32) { out.append(b"f32") }
+  else if (t == VT_F64) { out.append(b"f64") }
+  else if (t == 0x80u8) { out.append(b"i1") }
+  else if (t == 0x81u8) { out.append(b"i8") }
+  else if (t == 0x82u8) { out.append(b"i16") }
+  else { out.append(b"void") }
+}
+
+// a symbol-safe function name: @wN_name
+partial fun Nx.newVal(&mut this): U64 {
+  this.regs[NX_VAL] = this.regs[NX_VAL] + 1u64
+  this.regs[NX_VAL]
+}
+
+partial fun Nx.newBlk(&mut this): U64 {
+  this.regs[NX_BLK] = this.regs[NX_BLK] + 1u64
+  this.regs[NX_BLK]
+}
+
+// start block b (the previous one must be terminated)
+partial fun Nx.label(&mut this, b: U64) {
+  this.body.append(b"  b")
+  appendU64(this.body, b)
+  this.body.append(b":\n")
+  this.regs[NX_DEAD] = 0u64
+}
+
+// `    %N = ` for a new value N
+partial fun Nx.def(&mut this): U64 {
+  val v = this.newVal()
+  this.body.append(b"    %")
+  appendU64(this.body, v)
+  this.body.append(b" = ")
+  v
+}
+
+partial fun Nx.ref(&mut this, v: U64) {
+  this.body.append(b"%")
+  appendU64(this.body, v)
+}
+
+partial fun Nx.konst(&mut this, t: U8, bits: U64): U64 {
+  val v = this.def()
+  this.body.append(b"const ")
+  natTy(this.body, t)
+  this.body.append(b" #")
+  appendU64(this.body, bits)
+  this.body.push(10u8)
+  v
+}
+
+// %N = OP T %a[, %b]
+partial fun Nx.op2(&mut this, op: &Bytes, t: U8, a: U64, b: U64): U64 {
+  val v = this.def()
+  this.body.append(op)
+  this.body.push(32u8)
+  natTy(this.body, t)
+  this.body.push(32u8)
+  this.ref(a)
+  if (b != 0u64) {
+    this.body.append(b", ")
+    this.ref(b)
+  }
+  this.body.push(10u8)
+  v
+}
+
+partial fun Nx.op1(&mut this, op: &Bytes, t: U8, a: U64): U64 = this.op2(op, t, a, 0u64)
+
+// %N = icmp i1 CC %a, %b
+partial fun Nx.icmp(&mut this, cc: &Bytes, a: U64, b: U64): U64 {
+  val v = this.def()
+  this.body.append(b"icmp i1 ")
+  this.body.append(cc)
+  this.body.push(32u8)
+  this.ref(a)
+  this.body.append(b", ")
+  this.ref(b)
+  this.body.push(10u8)
+  v
+}
+
+partial fun Nx.fcmp(&mut this, cc: &Bytes, a: U64, b: U64): U64 {
+  val v = this.def()
+  this.body.append(b"fcmp i1 ")
+  this.body.append(cc)
+  this.body.push(32u8)
+  this.ref(a)
+  this.body.append(b", ")
+  this.ref(b)
+  this.body.push(10u8)
+  v
+}
+
+// an i32 0/1 from an i1
+partial fun Nx.b32(&mut this, c: U64): U64 = this.op1(b"zext", VT_I32, c)
+
+// an i1 from an i32 / i64 truth value
+partial fun Nx.truth(&mut this, x: U64, t: U8): U64 {
+  val z = this.konst(t, 0u64)
+  this.icmp(b"ne", x, z)
+}
+
+partial fun Nx.vget(&mut this, t: U8, k: U64): U64 {
+  val v = this.def()
+  this.body.append(b"vget ")
+  natTy(this.body, t)
+  this.body.append(b" #")
+  appendU64(this.body, k)
+  this.body.push(10u8)
+  v
+}
+
+partial fun Nx.vset(&mut this, k: U64, x: U64) {
+  this.body.append(b"    vset #")
+  appendU64(this.body, k)
+  this.body.push(32u8)
+  this.ref(x)
+  this.body.push(10u8)
+}
+
+// a call of a named function: the result value (0 for void)
+partial fun Nx.callNamed(&mut this, name: &Bytes, rt: U8, args: &Buf<U64>): U64 {
+  var v = 0u64
+  if (rt != VT_NONE) {
+    v = this.def()
+    this.body.append(b"call ")
+    natTy(this.body, rt)
+    this.body.append(b" @")
+  } else {
+    this.body.append(b"    call @")
+  }
+  this.body.append(name)
+  for (i in 0u64 until args.len) {
+    this.body.append(if (i == 0u64) b" " else b", ")
+    this.ref(args[i])
+  }
+  this.body.push(10u8)
+  v
+}
+
+partial fun Nx.br(&mut this, b: U64) {
+  this.body.append(b"    br b")
+  appendU64(this.body, b)
+  this.body.push(10u8)
+  this.regs[NX_DEAD] = 1u64
+}
+
+partial fun Nx.cbr(&mut this, c: U64, t: U64, f: U64) {
+  this.body.append(b"    cbr ")
+  this.ref(c)
+  this.body.append(b", b")
+  appendU64(this.body, t)
+  this.body.append(b", b")
+  appendU64(this.body, f)
+  this.body.push(10u8)
+  this.regs[NX_DEAD] = 1u64
+}
+
+partial fun Nx.load(&mut this, t: U8, p: U64, off: U64): U64 {
+  val v = this.def()
+  this.body.append(b"load ")
+  natTyRaw(this.body, t)
+  this.body.append(b" #")
+  appendU64(this.body, off)
+  this.body.push(32u8)
+  this.ref(p)
+  this.body.push(10u8)
+  v
+}
+
+partial fun Nx.store(&mut this, x: U64, p: U64, off: U64) {
+  this.body.append(b"    store #")
+  appendU64(this.body, off)
+  this.body.push(32u8)
+  this.ref(x)
+  this.body.append(b", ")
+  this.ref(p)
+  this.body.push(10u8)
+}
+
+// raw NatIR type codes for memory accesses: 1 i8, 2 i16, 3 i32, 4 i64, 5 f32, 6 f64
+partial fun natTyRaw(out: &mut Buf<U8>, t: U8) {
+  pickWordC(out, b"void i8 i16 i32 i64 f32 f64", t.toU64())
+}
+
+partial fun pickWordC(out: &mut Buf<U8>, words: &Bytes, k: U64) {
+  var i = 0u64
+  var n = 0u64
+  while (i < words.len) {
+    var j = i
+    while (j < words.len && words[j] != 32u8) { j = j + 1u64 }
+    if (n == k) {
+      for (q in i until j) { out.push(words[q]) }
+      return
+    }
+    n = n + 1u64
+    i = j + 1u64
+  }
+}
+
+const NR_I8: U8 = 1u8
+const NR_I16: U8 = 2u8
+const NR_I32: U8 = 3u8
+const NR_I64: U8 = 4u8
+const NR_F32: U8 = 5u8
+const NR_F64: U8 = 6u8
+
+
+// ---- expressions ------------------------------------------------------------------------------
+partial fun appendHexBytes(out: &mut Buf<U8>, b: &Bytes) {
+  for (i in 0u64 until b.len) { appendHex2(out, b[i]) }
+}
+
+// a read-only global: `global #id align 16 hex "..."`

@@ -1,10 +1,9 @@
-CFAIL diverging: cleverc: warning: 12 function(s) use constructs the direct native backend does not lower yet (they trap if called)
-CFAIL sgn_arith_16: cleverc: warning: 2 function(s) use constructs the direct native backend does not lower yet (they trap if called)
-CFAIL sgn_arith_32: cleverc: warning: 2 function(s) use constructs the direct native backend does not lower yet (they trap if called)
-CFAIL sgn_arith_64: cleverc: warning: 1 function(s) use constructs the direct native backend does not lower yet (they trap if called)
-CFAIL sgn_arith_8: cleverc: warning: 2 function(s) use constructs the direct native backend does not lower yet (they trap if called)
-CFAIL sgn_misc: cleverc: warning: 3 function(s) use constructs the direct native backend does not lower yet (they trap if called)
-CFAIL vec_tbl16: cleverc: warning: 2 function(s) use constructs the direct native backend does not lower yet (they trap if called)
+CFAIL diverging: cleverc: warning: 12 function(s) use constructs the native backend does not lower yet (they trap if called)
+CFAIL sgn_arith_16: cleverc: warning: 2 function(s) use constructs the native backend does not lower yet (they trap if called)
+CFAIL sgn_arith_32: cleverc: warning: 2 function(s) use constructs the native backend does not lower yet (they trap if called)
+CFAIL sgn_arith_64: cleverc: warning: 1 function(s) use constructs the native backend does not lower yet (they trap if called)
+CFAIL sgn_arith_8: cleverc: warning: 2 function(s) use constructs the native backend does not lower yet (they trap if called)
+CFAIL sgn_misc: cleverc: warning: 3 function(s) use constructs the native backend does not lower yet (they trap if called)
 FAIL adt_boundary (75/75 wrong) area Shape.Circle(2) => got [] want [12|]
 FAIL adt_copy (11/11 wrong) retag 0 1 => got [] want [Msg.Ping|]
 FAIL adt_enum (78/78 wrong) codeOf 0 => got [trap: unreachable|] want [1|]
@@ -105,7 +104,7 @@ FAIL gpu_u128 (19/19 wrong) wide [0,0,0,0,0,0,0,0,0,0] [18446744073709551615,184
 FAIL gpu_warp (28/28 wrong) gemv [f32:0x0] [] [] => got [] want [()|y = [f32:0x00000000]|]
 FAIL hashmap_slots_hidden (12/12 wrong) peekSlots 0 => got [trap: unreachable|] want [281474983710672|]
 FAIL heap_append_value (5/5 wrong) lits 0 => got [trap: unreachable|] want [99162327|]
-FAIL heap_basic (22/46 wrong) build 5 => got [4417503232|] want [x"0001020304"|]
+FAIL heap_basic (22/46 wrong) build 5 => got [4377624576|] want [x"0001020304"|]
 FAIL heap_cow (13/27 wrong) viaSliceParam 4 => got [trap: unreachable|] want [10000|]
 FAIL heap_cow_facts (19/39 wrong) calleeWrites 2 => got [trap: unreachable|] want [3000110|]
 FAIL heap_elem_deep (3/3 wrong) deep 0 => got [trap: unreachable|] want [1|]
@@ -229,6 +228,7 @@ FAIL vec_ops (295/295 wrong) cons32 [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
 FAIL vec_partial (156/156 wrong) load8 [9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9] [252,22,167,253,46,197,81,250,230,224,72,185,118,224,174,244,44,248,86,207,210,121,132,211] 0 0 => got [] want [()|out = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]|]
 FAIL vec_reduce (1024/1024 wrong) red8x16 [0,0,0,0,0,0] [12,197,208,65,105,3,149,211,143,111,0,35,32,227,62,57] => got [] want [()|out = [1, 0, 255, 227, 0, 8646]|]
 FAIL vec_split (54/54 wrong) pop128 [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0] [157,244,63,33,168,62,200,21,5,25,122,129,63,105,136,0] => got [] want [()|out = [5, 5, 6, 2, 3, 5, 3, 3, 2, 3, 5, 2, 6, 4, 2, 0, 10, 0, 8, 0, 8, 0, 6, ]
+FAIL vec_tbl16 (33/33 wrong) one [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0] [182,58,125,56,107,4,97,212,135,90,112,110,30,38,79,186] [0,1,14,15,16,17,31,32,127,128,129,143,144,240,254,255] => got [] want [()|out = [182, 58, 79, 186, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]|]
 FAIL view_alias (76/76 wrong) mutRef [1,2,3,4,5,6,7,8,9,10] 0 4 4 4 => got [] want [26|s = [6, 8, 10, 12, 5, 6, 7, 8, 9, 10]|]
 FAIL view_readfirst (13/15 wrong) moveRot [10,11,12,13,14,15,16,17] 0 0 => got [] want [()|s = [11, 12, 13, 10, 14, 15, 16, 17]|]
 FAIL view_records (131/131 wrong) recSize => got [trap: unreachable|] want [32|]

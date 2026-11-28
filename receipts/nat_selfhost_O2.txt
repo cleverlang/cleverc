@@ -1,7 +1,0 @@
-scripts/selfhost_nat.sh out/dev/cleverc-core -O2 (clever-nat f4ae3db compile-ir), frozen sources
-d1e0ac110a7d6335724b69ce2f5480f330c5986aa2e05b5c26e3c5f8d2e3d961  c1.natir   (stage1, clang-built core)
-d1e0ac110a7d6335724b69ce2f5480f330c5986aa2e05b5c26e3c5f8d2e3d961  c2.natir   (stage2, -O2 native, zero clang)
-b118c7509c1cebf851c83877e57604255959cb6a09096c10df11705f18a033f7  stage2     (4,186,247 bytes)
-NatIR fixpoint: c1 == c2
-guard log: 0 clang / cc / ld invocations
-the run was terminated externally (exit 144) while compiling stage3; stage3 was not built

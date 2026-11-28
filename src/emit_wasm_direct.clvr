@@ -1,0 +1,611 @@
+package cleverc
+
+// `cleverc wasm --direct F -o F.wasm`: WIR (wir.clvr, lowered by wir_lower.clvr) encoded as a
+// WebAssembly 2.0 binary module, without clang or LLVM: MVP instructions, sign extension
+// (i32.extend8_s / extend16_s) and bulk memory (memory.copy / memory.fill). The module
+// imports `env.trap(i32)` (the host throws the reason) and exports `memory`, `rt_alloc` and
+// every root function of the program as `x_NAME`. Next to it, F.wasm.mjs runs it in Node as
+// `clever run` does: `node F.wasm.mjs fn args...` prints the result (or `trap: reason`).
+
+// unsigned LEB128
+partial fun leb(out: &mut Buf<U8>, v0: U64) {
+  var v = v0
+  while (true) {
+    val b = (v & 127u64).truncU8()
+    v = v >> 7u64
+    if (v == 0u64) {
+      out.push(b)
+      return
+    }
+    out.push(b | 128u8)
+  }
+}
+
+// signed LEB128 of the 64-bit two's complement `bits`
+partial fun sleb(out: &mut Buf<U8>, bits: U64) {
+  var v = bits
+  while (true) {
+    val b = (v & 127u64).truncU8()
+    // arithmetic shift right by 7
+    val neg = (v >> 63u64) != 0u64
+    v = v >> 7u64
+    if (neg) { v = v | 0xFE00000000000000u64 }
+    val signBit = (b & 64u8) != 0u8
+    if ((v == 0u64 && !signBit) || (v == 0xFFFFFFFFFFFFFFFFu64 && signBit)) {
+      out.push(b)
+      return
+    }
+    out.push(b | 128u8)
+  }
+}
+
+partial fun vtByte(t: U8): U8 = if (t == VT_I32) 0x7Fu8 else if (t == VT_I64) 0x7Eu8 else if (t == VT_F32) 0x7Du8 else 0x7Cu8
+
+// a section: id, size, contents
+partial fun section(out: &mut Buf<U8>, id: U8, body: &Bytes) {
+  out.push(id)
+  leb(out, body.len)
+  out.append(body)
+}
+
+partial fun wname(out: &mut Buf<U8>, s: &Bytes) {
+  leb(out, s.len)
+  out.append(s)
+}
+
+// the natural alignment (log2) of a load / store opcode
+fun memAlign(op: U64): U64 =
+  if (op == OP_I32_LOAD8_S || op == OP_I32_LOAD8_U || op == OP_I32_STORE8) 0u64
+  else if (op == OP_I32_LOAD16_S || op == OP_I32_LOAD16_U || op == OP_I32_STORE16) 1u64
+  else if (op == OP_I64_LOAD || op == OP_I64_STORE || op == OP_F64_LOAD || op == OP_F64_STORE) 3u64
+  else 2u64
+
+// the depth of label `l` in the stack of enclosing labels
+partial fun labelDepth(labels: &Buf<U32>, l: U32): U64 {
+  var i = labels.len
+  while (i > 0u64) {
+    i = i - 1u64
+    if (labels[i] == l) { return labels.len - 1u64 - i }
+  }
+  0u64
+}
+
+partial fun encExpr(w: &Wir, n: U32, out: &mut Buf<U8>) {
+  if (n == NONE) {
+    out.push(0u8)
+    return
+  }
+  val k = w.nk[n.toU64()]
+  val t = w.nt[n.toU64()]
+  val v = w.nv[n.toU64()]
+  if (k == WK_CONST) {
+    if (t == VT_I32) {
+      out.push(0x41u8)
+      // sign-extend the 32-bit value
+      val sx = if ((v & 0x80000000u64) != 0u64) v | 0xFFFFFFFF00000000u64 else v
+      sleb(out, sx)
+    } else if (t == VT_I64) {
+      out.push(0x42u8)
+      sleb(out, v)
+    } else if (t == VT_F64) {
+      out.push(0x44u8)
+      for (i in 0u64 until 8u64) { out.push(((v >> (8u64 * i)) & 255u64).truncU8()) }
+    } else {
+      out.push(0x43u8)
+      for (i in 0u64 until 4u64) { out.push(((v >> (8u64 * i)) & 255u64).truncU8()) }
+    }
+    return
+  }
+  if (k == WK_LGET) {
+    out.push(0x20u8)
+    leb(out, w.na[n.toU64()].toU64())
+    return
+  }
+  if (k == WK_GGET) {
+    out.push(0x23u8)
+    leb(out, w.na[n.toU64()].toU64())
+    return
+  }
+  if (k == WK_LOAD) {
+    encExpr(w, w.na[n.toU64()], out)
+    out.push(v.truncU8())
+    leb(out, memAlign(v))
+    leb(out, w.nc[n.toU64()].toU64())
+    return
+  }
+  if (k == WK_BIN) {
+    encExpr(w, w.na[n.toU64()], out)
+    encExpr(w, w.nb[n.toU64()], out)
+    out.push(v.truncU8())
+    return
+  }
+  if (k == WK_UN) {
+    encExpr(w, w.na[n.toU64()], out)
+    out.push(v.truncU8())
+    return
+  }
+  if (k == WK_CALL) {
+    val l = w.nb[n.toU64()]
+    for (i in 0u64 until w.listLen(l)) { encExpr(w, w.listAt(l, i), out) }
+    out.push(0x10u8)
+    leb(out, w.na[n.toU64()].toU64())
+    return
+  }
+  if (k == WK_SELECT) {
+    encExpr(w, w.na[n.toU64()], out)
+    encExpr(w, w.nb[n.toU64()], out)
+    encExpr(w, w.nc[n.toU64()], out)
+    out.push(0x1Bu8)
+    return
+  }
+  if (k == WK_MEMSIZE) {
+    out.push(0x3Fu8)
+    out.push(0u8)
+    return
+  }
+  if (k == WK_MEMGROW) {
+    encExpr(w, w.na[n.toU64()], out)
+    out.push(0x40u8)
+    out.push(0u8)
+    return
+  }
+  // a statement in expression position: an internal error, encoded as unreachable
+  out.push(0u8)
+}
+
+partial fun encList(w: &Wir, l: U32, labels: &mut Buf<U32>, out: &mut Buf<U8>) {
+  for (i in 0u64 until w.listLen(l)) { encStmt(w, w.listAt(l, i), labels, out) }
+}
+
+partial fun encStmt(w: &Wir, n: U32, labels: &mut Buf<U32>, out: &mut Buf<U8>) {
+  if (n == NONE) { return }
+  val k = w.nk[n.toU64()]
+  val a = w.na[n.toU64()]
+  val b = w.nb[n.toU64()]
+  val cc = w.nc[n.toU64()]
+  if (k == WK_LSET) {
+    encExpr(w, b, out)
+    out.push(0x21u8)
+    leb(out, a.toU64())
+  } else if (k == WK_GSET) {
+    encExpr(w, b, out)
+    out.push(0x24u8)
+    leb(out, a.toU64())
+  } else if (k == WK_STORE) {
+    encExpr(w, a, out)
+    encExpr(w, b, out)
+    val op = w.nv[n.toU64()]
+    out.push(op.truncU8())
+    leb(out, memAlign(op))
+    leb(out, cc.toU64())
+  } else if (k == WK_BLOCK || k == WK_LOOP) {
+    out.push(if (k == WK_BLOCK) 0x02u8 else 0x03u8)
+    out.push(0x40u8)
+    labels.push(b)
+    encList(w, a, labels, out)
+    labels.pop()
+    out.push(0x0Bu8)
+  } else if (k == WK_IF) {
+    encExpr(w, a, out)
+    out.push(0x04u8)
+    out.push(0x40u8)
+    labels.push(NONE)
+    encList(w, b, labels, out)
+    if (cc != NONE && w.listLen(cc) > 0u64) {
+      out.push(0x05u8)
+      encList(w, cc, labels, out)
+    }
+    labels.pop()
+    out.push(0x0Bu8)
+  } else if (k == WK_BR) {
+    out.push(0x0Cu8)
+    leb(out, labelDepth(labels, a))
+  } else if (k == WK_BRIF) {
+    encExpr(w, b, out)
+    out.push(0x0Du8)
+    leb(out, labelDepth(labels, a))
+  } else if (k == WK_RET) {
+    if (a != NONE) { encExpr(w, a, out) }
+    out.push(0x0Fu8)
+  } else if (k == WK_TRAP) {
+    out.push(0x41u8)
+    sleb(out, w.nv[n.toU64()])
+    out.push(0x10u8)
+    leb(out, RT_TRAP.toU64())
+    out.push(0u8)
+  } else if (k == WK_DROP) {
+    encExpr(w, a, out)
+    out.push(0x1Au8)
+  } else if (k == WK_CALL) {
+    encExpr(w, n, out)
+    if (w.nt[n.toU64()] != VT_NONE) { out.push(0x1Au8) }
+  } else if (k == WK_MEMCOPY || k == WK_MEMFILL) {
+    encExpr(w, a, out)
+    encExpr(w, b, out)
+    encExpr(w, cc, out)
+    out.push(0xFCu8)
+    leb(out, if (k == WK_MEMCOPY) 10u64 else 11u64)
+    out.push(0u8)
+    if (k == WK_MEMCOPY) { out.push(0u8) }
+  } else {
+    // an expression as a statement
+    encExpr(w, n, out)
+    if (w.nt[n.toU64()] != VT_NONE) { out.push(0x1Au8) }
+  }
+}
+
+// the signature key of function f: params then `>` then the result
+partial fun sigKey(w: &Wir, f: U64): Bytes {
+  var k = Bytes()
+  val ps = w.fnParams[f]
+  for (i in 0u64 until w.listLen(ps)) { k.push(w.listAt(ps, i).truncU8() + 48u8) }
+  k.push(62u8)
+  k.push(w.fnRet[f] + 48u8)
+  k
+}
+
+// the module's bytes; `heapBase` is where the heap starts (after the data)
+partial fun encodeModule(w: &Wir, out: &mut Buf<U8>) {
+  out.push(0u8)
+  out.push(97u8)
+  out.push(115u8)
+  out.push(109u8)
+  out.push(1u8)
+  out.push(0u8)
+  out.push(0u8)
+  out.push(0u8)
+  val nf = w.fnRet.len
+  // types
+  var keys = newSL()
+  var fty = Buf<U64>()
+  for (f in 0u64 until nf) {
+    val key = sigKey(w, f)
+    var idx = keys.find(key)
+    if (idx == NONE64) {
+      keys.add(key)
+      idx = keys.size() - 1u64
+    }
+    fty.push(idx)
+  }
+  var sec = Bytes()
+  leb(sec, keys.size())
+  for (i in 0u64 until keys.size()) {
+    val key = keys.at(i)
+    sec.push(0x60u8)
+    var np = 0u64
+    while (key[np] != 62u8) { np = np + 1u64 }
+    leb(sec, np)
+    for (q in 0u64 until np) { sec.push(vtByte(key[q] - 48u8)) }
+    val r = key[np + 1u64] - 48u8
+    if (r == VT_NONE) { sec.push(0u8) } else {
+      sec.push(1u8)
+      sec.push(vtByte(r))
+    }
+  }
+  section(out, 1u8, sec)
+  // imports: env.trap
+  sec.clear()
+  leb(sec, 1u64)
+  wname(sec, b"env")
+  wname(sec, b"trap")
+  sec.push(0u8)
+  leb(sec, fty[0])
+  section(out, 2u8, sec)
+  // functions
+  sec.clear()
+  leb(sec, nf - 1u64)
+  for (f in 1u64 until nf) { leb(sec, fty[f]) }
+  section(out, 3u8, sec)
+  // memory: enough pages for the data and a first heap
+  val heapBase = ((DATA_BASE + w.dataSeg.len + 15u64) / 16u64) * 16u64
+  sec.clear()
+  leb(sec, 1u64)
+  sec.push(0u8)
+  leb(sec, heapBase / 65536u64 + 2u64)
+  section(out, 5u8, sec)
+  // global 0: the heap pointer
+  sec.clear()
+  leb(sec, 1u64)
+  sec.push(0x7Fu8)
+  sec.push(1u8)
+  sec.push(0x41u8)
+  sleb(sec, heapBase)
+  sec.push(0x0Bu8)
+  section(out, 6u8, sec)
+  // exports
+  sec.clear()
+  var ne = 2u64
+  for (f in 1u64 until nf) {
+    if (w.fnExport[f] == 1u8 && f != RT_ALLOC.toU64()) { ne = ne + 1u64 }
+  }
+  leb(sec, ne)
+  wname(sec, b"memory")
+  sec.push(2u8)
+  leb(sec, 0u64)
+  wname(sec, b"rt_alloc")
+  sec.push(0u8)
+  leb(sec, RT_ALLOC.toU64())
+  for (f in 1u64 until nf) {
+    if (w.fnExport[f] == 1u8 && f != RT_ALLOC.toU64()) {
+      wname(sec, w.fnName.at(f))
+      sec.push(0u8)
+      leb(sec, f)
+    }
+  }
+  section(out, 7u8, sec)
+  // code
+  sec.clear()
+  leb(sec, nf - 1u64)
+  for (f in 1u64 until nf) {
+    var body = Bytes()
+    // the locals after the parameters, run-length grouped
+    val ls = w.fnLocals[f]
+    val np = w.listLen(w.fnParams[f])
+    var groups = Bytes()
+    var ng = 0u64
+    var i = np
+    while (i < w.listLen(ls)) {
+      val t = w.listAt(ls, i)
+      var j = i
+      while (j < w.listLen(ls) && w.listAt(ls, j) == t) { j = j + 1u64 }
+      leb(groups, j - i)
+      groups.push(vtByte(t.truncU8()))
+      ng = ng + 1u64
+      i = j
+    }
+    leb(body, ng)
+    body.append(groups)
+    var labels = Buf<U32>()
+    if (w.fnBody[f] != NONE) { encList(w, w.fnBody[f], labels, body) }
+    if (w.fnRet[f] != VT_NONE) { body.push(0u8) }
+    body.push(0x0Bu8)
+    leb(sec, body.len)
+    sec.append(body)
+  }
+  section(out, 10u8, sec)
+  // data
+  if (w.dataSeg.len > 0u64) {
+    sec.clear()
+    leb(sec, 1u64)
+    sec.push(0u8)
+    sec.push(0x41u8)
+    sleb(sec, DATA_BASE)
+    sec.push(0x0Bu8)
+    leb(sec, w.dataSeg.len)
+    sec.append(w.dataSeg)
+    section(out, 11u8, sec)
+  }
+}
+
+// ---- the harness: type descriptors and the Node runner ------------------------------------
+
+// the descriptor index of type t (added to `descs`, a JS array literal's items)
+partial fun descOf(c: &mut Ctx, e: &mut Em, t: U32, keys: &mut Buf<U32>, descs: &mut Buf<U8>, depth: U64): U64 {
+  for (i in 0u64 until keys.len) {
+    if (keys[i] == t) { return i }
+  }
+  val id = keys.len
+  keys.push(t)
+  // a placeholder so a recursive type refers to itself
+  var d = Bytes()
+  val k = e.tk(t)
+  if (depth == 0u64) { d.append(b"{k:'?'}") }
+  else if (t == TY_BOOL) { d.append(b"{k:'b'}") }
+  else if (t == TY_UNIT || t == TY_NEVER) { d.append(b"{k:'unit'}") }
+  else if (isUnsignedTy(t)) {
+    d.append(b"{k:'u',w:")
+    appendU64(d, intBits(t))
+    d.append(b"}")
+  } else if (isSignedTy(t)) {
+    d.append(b"{k:'i',w:")
+    appendU64(d, intBits(t))
+    d.append(b"}")
+  } else if (t == TY_BYTES) { d.append(b"{k:'bytes'}") }
+  else if (t == TY_STRING) { d.append(b"{k:'str'}") }
+  else if (k == K_BUF || k == K_ARRAY) {
+    val ed = descOf(c, e, e.ta(t), keys, descs, depth - 1u64)
+    d.append(if (k == K_BUF) b"{k:'buf',e:" else b"{k:'arr',e:")
+    appendU64(d, ed)
+    d.append(b"}")
+  } else if (k == K_OPT) {
+    val ed = descOf(c, e, e.ta(t), keys, descs, depth - 1u64)
+    d.append(b"{k:'opt',e:")
+    appendU64(d, ed)
+    d.append(b"}")
+  } else if (k == K_RESULT) {
+    val o = descOf(c, e, e.ta(t), keys, descs, depth - 1u64)
+    val r = descOf(c, e, e.tb(t), keys, descs, depth - 1u64)
+    d.append(b"{k:'res',o:")
+    appendU64(d, o)
+    d.append(b",r:")
+    appendU64(d, r)
+    d.append(b"}")
+  } else if (k == K_TUPLE || k == K_DATA) {
+    var cts = Buf<U32>()
+    compTypes(c, e, t, 0u64, cts)
+    var ids = Bytes()
+    for (i in 0u64 until cts.len) {
+      if (i > 0u64) { ids.push(44u8) }
+      appendU64(ids, descOf(c, e, cts[i], keys, descs, depth - 1u64))
+    }
+    if (k == K_TUPLE) { d.append(b"{k:'tup',f:[") } else {
+      d.append(b"{k:'rec',n:'")
+      c.appendDeclName(d, e.ta(t))
+      d.append(b"',f:[")
+    }
+    d.append(ids)
+    d.append(b"]}")
+  } else if (k == K_ENUM) {
+    val ed = e.ta(t)
+    d.append(b"{k:'enum',n:'")
+    c.appendDeclName(d, ed)
+    d.append(if (isBoxedE(c, e, t)) b"',boxed:1,v:[" else b"',boxed:0,v:[")
+    val vs = c.a1(ed)
+    for (vi in 0u64 until c.listLen(vs)) {
+      if (vi > 0u64) { d.push(44u8) }
+      d.append(b"['")
+      c.appendSym(d, c.a0(c.listAt(vs, vi)))
+      d.append(b"',[")
+      var cts = Buf<U32>()
+      compTypes(c, e, t, vi, cts)
+      for (i in 0u64 until cts.len) {
+        if (i > 0u64) { d.push(44u8) }
+        appendU64(d, descOf(c, e, cts[i], keys, descs, depth - 1u64))
+      }
+      d.append(b"]]")
+    }
+    d.append(b"]}")
+  } else { d.append(b"{k:'?'}") }
+  // the descriptors in index order: placeholders until filled
+  descSet(descs, id, d)
+  id
+}
+
+// set item `id` of the newline-separated descriptor list
+partial fun descSet(descs: &mut Buf<U8>, id: U64, d: &Bytes) {
+  // count the lines; append empty ones up to id
+  var lines = 0u64
+  for (i in 0u64 until descs.len) {
+    if (descs[i] == 10u8) { lines = lines + 1u64 }
+  }
+  while (lines <= id) {
+    descs.push(10u8)
+    lines = lines + 1u64
+  }
+  // replace line `id` (the text between the id-th and the (id+1)-th newline)
+  var start = 0u64
+  var seen = 0u64
+  var i = 0u64
+  while (i < descs.len && seen < id) {
+    if (descs[i] == 10u8) { seen = seen + 1u64 }
+    i = i + 1u64
+  }
+  start = i
+  var end = start
+  while (end < descs.len && descs[end] != 10u8) { end = end + 1u64 }
+  var r = Bytes()
+  r.append(slice(descs, 0u64, start))
+  r.append(d)
+  r.append(slice(descs, end, descs.len))
+  descs.clear()
+  descs.append(r)
+}
+
+// the signature table of the exports: `NAME: {p: [[mode, desc, 'pname']...], r: desc}` lines
+partial fun harnessTable(c: &mut Ctx, e: &mut Em, lw: &Lw, out: &mut Buf<U8>) {
+  var keys = Buf<U32>()
+  var descs = Bytes()
+  var sigs = Bytes()
+  for (fi in 0u64 until e.fiNode.len) {
+    val decl = e.fiNode[fi]
+    if (fi < lw.fiFn.len && lw.fiFn[fi] != NONE && lw.w.fnExport[lw.fiFn[fi].toU64()] == 1u8) {
+      sigs.append(b"  '")
+      c.appendSym(sigs, c.a0(decl))
+      sigs.append(b"': {x: '")
+      sigs.append(lw.w.fnName.at(lw.fiFn[fi].toU64()))
+      sigs.append(b"', p: [")
+      val ps = c.a2(decl)
+      for (i in 0u64 until c.listLen(ps)) {
+        val p = c.listAt(ps, i)
+        val pt = paramTy(c, e, LD, decl, NONE, i)
+        if (i > 0u64) { sigs.append(b", ") }
+        sigs.append(b"[")
+        val mode = c.a1(p)
+        // 0 own, 1 &, 2 &mut in place (object pointer), 3 &mut through a cell
+        appendU64(sigs, if (mode == 2u32 && !inPlace(c, e, pt)) 3u64 else mode.toU64())
+        sigs.append(b", ")
+        appendU64(sigs, descOf(c, e, pt, keys, descs, 24u64))
+        sigs.append(b", '")
+        c.appendSym(sigs, c.a0(p))
+        sigs.append(b"']")
+      }
+      sigs.append(b"], r: ")
+      val rtt = retTy(c, e, LD, fi.truncU32())
+      appendU64(sigs, descOf(c, e, rtt, keys, descs, 24u64))
+      sigs.append(b"},\n")
+    }
+  }
+  out.append(b"const DESC = [\n")
+  var i = 0u64
+  while (i < descs.len) {
+    var j = i
+    while (j < descs.len && descs[j] != 10u8) { j = j + 1u64 }
+    if (j > i) {
+      out.append(b"  ")
+      out.append(slice(descs, i, j))
+      out.append(b",\n")
+    } else if (j < descs.len) { out.append(b"  null,\n") }
+    i = j + 1u64
+  }
+  out.append(b"];\nconst SIGS = {\n")
+  out.append(sigs)
+  out.append(b"};\n")
+}
+
+// the host side shared by the wasm runner and the JS module: argument parsing and value
+// rendering as `clever run` does, over the instance's memory
+partial fun appendHarnessJs(out: &mut Buf<U8>) {
+  out.append(b"const TRAPS = ['overflow', 'division by zero', 'index out of bounds', 'shift amount out of range', 'unwrapped an empty value', 'unreachable', 'precondition failed', 'out of memory', 'loop measure did not decrease', 'recursion measure did not decrease', 'invalid value at a boundary'];\n")
+  out.append(b"class CleverTrap extends Error { constructor(code) { super('trap: ' + (TRAPS[code] || 'trap ' + code)); this.code = code; } }\n")
+  out.append(b"function esz(d) { const t = DESC[d]; if (t.k === 'b' || ((t.k === 'u' || t.k === 'i') && t.w === 8)) return 1; if ((t.k === 'u' || t.k === 'i') && t.w === 16) return 2; if ((t.k === 'u' || t.k === 'i') && t.w === 64) return 8; return 4; }\n")
+  out.append(b"function ld(mem, a, d, slot) { const v = new DataView(mem.buffer); const t = DESC[d];\n")
+  out.append(b"  if ((t.k === 'u' || t.k === 'i') && t.w === 64) return v.getBigInt64(a, true);\n")
+  out.append(b"  if (slot) return v.getInt32(a, true);\n")
+  out.append(b"  const n = esz(d); if (n === 1) return t.k === 'i' ? v.getInt8(a) : v.getUint8(a); if (n === 2) return t.k === 'i' ? v.getInt16(a, true) : v.getUint16(a, true); return v.getInt32(a, true); }\n")
+  out.append(b"function u32(mem, a) { return new DataView(mem.buffer).getUint32(a, true); }\n")
+  out.append(b"function bytesOf(mem, p) { const n = u32(mem, p), d = u32(mem, p + 8); return new Uint8Array(mem.buffer.slice(d, d + n)); }\n")
+  out.append(b"function show(mem, d, v) { const t = DESC[d];\n")
+  out.append(b"  switch (t.k) {\n")
+  out.append(b"  case 'b': return v ? 'true' : 'false';\n")
+  out.append(b"  case 'unit': return '()';\n")
+  out.append(b"  case 'u': return t.w === 64 ? BigInt.asUintN(64, BigInt(v)).toString() : String(t.w === 32 ? Number(v) >>> 0 : Number(v) & ((1 << t.w) - 1)) ;\n")
+  out.append(b"  case 'i': return t.w === 64 ? BigInt.asIntN(64, BigInt(v)).toString() : String(Number(v) | 0);\n")
+  out.append(b"  case 'bytes': { const b = bytesOf(mem, v); let s = 'x\"'; for (const c of b) s += c.toString(16).padStart(2, '0'); return s + '\"'; }\n")
+  out.append(b"  case 'str': { const b = bytesOf(mem, v); let s = '\"'; for (const c of b) { if (c === 34) s += '\\\\\"'; else if (c === 92) s += '\\\\\\\\'; else if (c === 10) s += '\\\\n'; else if (c === 13) s += '\\\\r'; else if (c === 9) s += '\\\\t'; else if (c === 8) s += '\\\\b'; else if (c === 12) s += '\\\\f'; else if (c < 32) s += '\\\\u00' + c.toString(16).padStart(2, '0'); else s += String.fromCharCode(c); } return s + '\"'; }\n")
+  out.append(b"  case 'buf': case 'arr': { const n = u32(mem, v), dp = u32(mem, v + 8), w = esz(t.e); const xs = []; for (let i = 0; i < n; i++) xs.push(show(mem, t.e, ld(mem, dp + i * w, t.e, false))); return (t.k === 'buf' ? 'Buf[' : '[') + xs.join(', ') + ']'; }\n")
+  out.append(b"  case 'opt': return v === 0 ? 'None' : 'Some(' + show(mem, t.e, ld(mem, v, t.e, true)) + ')';\n")
+  out.append(b"  case 'res': { const tag = u32(mem, v); return tag === 0 ? 'Ok(' + show(mem, t.o, ld(mem, v + 8, t.o, true)) + ')' : 'Err(' + show(mem, t.r, ld(mem, v + 8, t.r, true)) + ')'; }\n")
+  out.append(b"  case 'tup': return '(' + t.f.map((f, i) => show(mem, f, ld(mem, v + 8 * i, f, true))).join(', ') + ')';\n")
+  out.append(b"  case 'rec': return t.n + '(' + t.f.map((f, i) => show(mem, f, ld(mem, v + 8 * i, f, true))).join(', ') + ')';\n")
+  out.append(b"  case 'enum': { const tag = t.boxed ? u32(mem, v) : v; const vr = t.v[tag]; if (!vr) return t.n + '.?'; if (vr[1].length === 0) return t.n + '.' + vr[0]; return t.n + '.' + vr[0] + '(' + vr[1].map((f, i) => show(mem, f, ld(mem, v + 8 * (i + 1), f, true))).join(', ') + ')'; }\n")
+  out.append(b"  }\n  return '?'; }\n")
+  // argument parsing
+  out.append(b"function rdNum(s) { s = s.replace(/_/g, ''); let neg = false; if (s[0] === '-') { neg = true; s = s.slice(1); } let v = s.startsWith('0x') || s.startsWith('0X') ? BigInt(s) : BigInt(s.match(/^[0-9]*/)[0] || '0'); return neg ? -v : v; }\n")
+  out.append(b"function rdBytes(s) { const out = []; if (s.startsWith('x\"')) { for (let i = 2; i + 1 < s.length && s[i] !== '\"'; i += 2) out.push(parseInt(s.substr(i, 2), 16)); }\n")
+  out.append(b"  else if (s.startsWith('b\"')) { for (let i = 2; i < s.length && s[i] !== '\"'; i++) out.push(s.charCodeAt(i) & 255); }\n")
+  out.append(b"  else if (s.startsWith('[')) { for (const p of s.slice(1, s.indexOf(']')).split(',')) if (p.trim()) out.push(Number(rdNum(p.trim())) & 255); }\n")
+  out.append(b"  return out; }\n")
+  out.append(b"function rdStr(s) { const out = []; if (s[0] !== '\"') { for (const c of Buffer.from(s, 'utf8')) out.push(c); return out; } for (let i = 1; i < s.length && s[i] !== '\"'; i++) { let c = s[i];\n")
+  out.append(b"    if (c === '\\\\') { const n = s[++i]; if (n === 'n') out.push(10); else if (n === 't') out.push(9); else if (n === 'r') out.push(13); else if (n === '0') out.push(0); else if (n === 'u') { const cp = parseInt(s.substr(i + 1, 4), 16); i += 4; for (const b of Buffer.from(String.fromCodePoint(cp), 'utf8')) out.push(b); } else if (n === 'x') { out.push(parseInt(s.substr(i + 1, 2), 16)); i += 2; } else out.push(n.charCodeAt(0)); }\n")
+  out.append(b"    else for (const b of Buffer.from(c, 'utf8')) out.push(b); } return out; }\n")
+  out.append(b"function mkBuf(inst, bytes, w) { const ex = inst.exports; const h = ex.rt_alloc(16); const d = ex.rt_alloc(Math.max(bytes.length, 1) * w); const v = new DataView(ex.memory.buffer); v.setUint32(h, bytes.length, true); v.setUint32(h + 4, bytes.length, true); v.setUint32(h + 8, d, true); v.setUint32(h + 12, w, true); return [h, d]; }\n")
+  out.append(b"function arg(inst, d, s) { const t = DESC[d]; const ex = inst.exports;\n")
+  out.append(b"  if (t.k === 'b') return s === 'true' ? 1 : 0;\n")
+  out.append(b"  if (t.k === 'u' || t.k === 'i') { const v = rdNum(s); return t.w === 64 ? BigInt.asIntN(64, v) : Number(BigInt.asIntN(32, v)); }\n")
+  out.append(b"  if (t.k === 'bytes' || t.k === 'str') { const bs = t.k === 'bytes' ? rdBytes(s) : rdStr(s); const [h, dp] = mkBuf(inst, bs, 1); new Uint8Array(ex.memory.buffer).set(bs, dp); return h; }\n")
+  out.append(b"  if ((t.k === 'buf' || t.k === 'arr') && (DESC[t.e].k === 'u' || DESC[t.e].k === 'i' || DESC[t.e].k === 'b')) { const xs = s.startsWith('x\"') || s.startsWith('b\"') ? rdBytes(s) : s.replace(/^[A-Za-z]*\\[/, '').replace(/\\].*$/, '').split(',').filter(p => p.trim()).map(p => p.trim() === 'true' ? 1n : p.trim() === 'false' ? 0n : rdNum(p.trim())); const w = esz(t.e); const [h, dp] = mkBuf(inst, xs, w); const v = new DataView(ex.memory.buffer); xs.forEach((x, i) => { if (w === 8) v.setBigInt64(dp + 8 * i, BigInt(x), true); else if (w === 4) v.setInt32(dp + 4 * i, Number(BigInt.asIntN(32, BigInt(x))), true); else if (w === 2) v.setInt16(dp + 2 * i, Number(BigInt.asIntN(16, BigInt(x))), true); else v.setInt8(dp + i, Number(BigInt.asIntN(8, BigInt(x)))); }); return h; }\n")
+  out.append(b"  throw new Error('unsupported argument type ' + t.k); }\n")
+  out.append(b"function cellOut(inst, d, v) { const ex = inst.exports; const c = ex.rt_alloc(8); const dv = new DataView(ex.memory.buffer); if (typeof v === 'bigint') dv.setBigInt64(c, v, true); else dv.setInt32(c, v, true); return c; }\n")
+  // one call: the result line, the `&mut` parameters, or the trap
+  out.append(b"function callText(inst, name, argv) { const sig = SIGS[name]; if (!sig) return 'no function named ' + name;\n")
+  out.append(b"  if (argv.length !== sig.p.length) return 'wrong argument count';\n")
+  out.append(b"  const ex = inst.exports; let text;\n")
+  out.append(b"  try { const vals = [], cells = []; sig.p.forEach(([m, d, pn], i) => { if (DESC[d].k === 'unit') return; let v = arg(inst, d, argv[i]); if (m === 3) { v = cellOut(inst, d, v); cells.push([v, d, pn]); } else if (m === 2) cells.push([v, d, pn, 1]); vals.push(v); });\n")
+  out.append(b"    const r = ex[sig.x](...vals); const mem = ex.memory; text = show(mem, sig.r, DESC[sig.r].k === 'unit' ? 0 : r);\n")
+  out.append(b"    for (const [c, d, pn, obj] of cells) { const t = DESC[d]; let v = obj ? c : ld(mem, c, d, true); text += '\\n' + pn + ' = ' + ((t.k === 'buf' || t.k === 'bytes') && obj ? (() => { const n = u32(mem, c), dp = u32(mem, c + 8); const e = t.k === 'bytes' ? null : t.e; const xs = []; for (let i = 0; i < n; i++) xs.push(e === null ? String(new Uint8Array(mem.buffer)[dp + i]) : show(mem, e, ld(mem, dp + i * esz(e), e, false))); return '[' + xs.join(', ') + ']'; })() : show(mem, d, v)); }\n")
+  out.append(b"  } catch (err) { if (err instanceof CleverTrap) text = err.message; else if (err instanceof RangeError && /stack/i.test(err.message)) text = 'trap: stack overflow'; else throw err; }\n")
+  out.append(b"  return text; }\n")
+  out.append(b"function runCall(inst, name, argv) { process.stdout.write(Buffer.from(callText(inst, name, argv) + '\\n', 'latin1')); }\n")
+  out.append(b"function runBatch(mk, file) { const lines = require_fs().readFileSync(file, 'latin1').split('\\n').filter(l => l.trim()); let out = ''; for (const l of lines) { const w = l.trim().split(/\\s+/); let t; try { t = callText(mk(), w[0], w.slice(1)); } catch (e) { t = 'error: ' + e.message; } out += t + '\\n\\u0000\\n'; } process.stdout.write(Buffer.from(out, 'latin1')); }\n")
+}
+
+// the Node runner of a direct wasm module (F.wasm.mjs)
+partial fun wasmRunner(c: &mut Ctx, e: &mut Em, lw: &Lw, wasmName: &Bytes, out: &mut Buf<U8>) {
+  out.append(b"// Generated by cleverc (wasm --direct): runs F.wasm as `clever run` does:\n//   node F.wasm.mjs FN ARGS...\nimport { readFileSync } from 'node:fs';\nconst require_fs = () => ({ readFileSync });\nimport { fileURLToPath } from 'node:url';\nimport { dirname, join } from 'node:path';\n")
+  harnessTable(c, e, lw, out)
+  appendHarnessJs(out)
+  out.append(b"const bytes = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '")
+  out.append(wasmName)
+  out.append(b"'));\nconst mod = new WebAssembly.Module(bytes);\nconst mk = () => new WebAssembly.Instance(mod, { env: { trap: (code) => { throw new CleverTrap(code); } } });\n")
+  out.append(b"if (process.argv[2] === '--batch') runBatch(mk, process.argv[3]); else runCall(mk(), process.argv[2], process.argv.slice(3));\n")
+}

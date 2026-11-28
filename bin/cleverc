@@ -201,6 +201,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 stdopt="$stdopt $flags"
+# the direct backends: `wasm --direct F -o F.wasm` (and F.wasm.mjs), `js F -o F.mjs`
+case "$cmd" in
+  wasm) case " $flags " in *" --direct "*) cmd=wasm-direct; stdopt=$(printf '%s' "$stdopt" | sed 's/ --direct//');; *) echo "cleverc wasm: only --direct (no clang) is built in; the LLVM route is scripts/wasm_selfhost.sh" >&2; exit 2;; esac;;
+  harness-js) cmd=js;;
+esac
 # `c F --require-noabort`: a library (no `main`) is checked and emitted as `lib` C
 if [ "$cmd" = c ]; then
   case " $flags " in *" --require-noabort "*)

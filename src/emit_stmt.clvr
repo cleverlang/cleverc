@@ -530,6 +530,8 @@ partial fun xFor(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U3
   if (c.a4(s) != NONE) { t = resolveType(c, e, d - 1u64, c.a4(s)) }
   var lv = Bytes()
   var hv = Bytes()
+  // both bounds untyped literals: U64
+  if (t == NONE && c.isUntypedLit(lo) && c.isUntypedLit(hi)) { t = TY_U64 }
   if (t == NONE && c.isUntypedLit(lo)) {
     val th = xVal(c, e, d - 1u64, hi, NONE, hv)
     t = th
@@ -706,6 +708,23 @@ partial fun xValTuple(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>
   val pats = c.a0(s)
   var v = Bytes()
   val t = xVal(c, e, d - 1u64, c.a1(s), NONE, v)
+  if (t == TY_IO) {
+    // `val (out, err, inp, fs, clock, rng, net, args) = io`: the capabilities
+    for (i in 0u64 until c.listLen(pats)) {
+      val p = c.listAt(pats, i)
+      if (p != NONE && i < 8u64) {
+        val ft = TY_OUT + (if (i == 0u64) { 0u32 } else { i.truncU32() - 1u32 })
+        val cid = e.declLocal(p, ft, LM_VAR)
+        declC(c, e, d - 1u64, out, ft, cid, p)
+        out.append(b" = (")
+        out.append(v)
+        out.append(b").")
+        out.append(ioField(i))
+        out.append(b";\n")
+      }
+    }
+    return TY_UNIT
+  }
   if (e.tk(t) != K_TUPLE) {
     c.errorNode(s, b"`val (..) =` needs a tuple")
     return TY_UNIT
@@ -865,4 +884,11 @@ partial fun mutablePlace(c: &Ctx, e: &Em, n: U32): Bool {
   if (li == NONE.toU64()) { return false }
   val m = e.lMode[li]
   m == LM_VAR || m == LM_MUT
+}
+
+// the C field of capability `i` of `Io` in `val (out, err, inp, fs, clock, rng, net, args) = io`
+fun ioField(i: U64): Bytes {
+  if (i == 0u64) { b"out" } else if (i == 1u64) { b"err" } else if (i == 2u64) { b"inp" }
+  else if (i == 3u64) { b"fs" } else if (i == 4u64) { b"clock" } else if (i == 5u64) { b"rng" }
+  else if (i == 6u64) { b"net" } else { b"args" }
 }

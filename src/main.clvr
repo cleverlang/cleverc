@@ -45,6 +45,9 @@ partial fun Ctx.addFile(&mut this, fs: &mut Fs, path: &Bytes): Bool {
   this.src.append(content)
   val stop = this.src.len
   this.fEnd.push(stop.truncU32())
+  this.fTok.push(this.tkKind.len.truncU32())
+  this.fPkg.push(0u32)
+  this.fRoot.push(1u8)
   lexRange(this, 64u64, start, stop, true)
   true
 }
@@ -52,18 +55,26 @@ partial fun Ctx.addFile(&mut this, fs: &mut Fs, path: &Bytes): Bool {
 partial fun main(io: Io): U8 {
   val argc = io.args.len()
   if (argc < 2u64) {
-    io.err.println(b"usage: cleverc (lex|parse|ast|check|c|split|harness) FILE... [-o OUT]")
+    io.err.println(b"usage: cleverc (lex|parse|ast|check|c|split|harness|lib) FILE... [-o OUT]")
     return 2u8
   }
   val cmd = io.args.bytes(0u64)
   var ctx = newCtx()
   ctx.initSyms()
   var out = Bytes()
+  var stdDir = Bytes()
+  var preludeDir = Bytes()
   var i = 1u64
   while (i < argc) {
     val a = io.args.bytes(i)
     if (bytesEq(a, b"-o") && i + 1u64 < argc) {
       out = io.args.bytes(i + 1u64)
+      i = i + 2u64
+    } else if (bytesEq(a, b"--prelude") && i + 1u64 < argc) {
+      preludeDir = io.args.bytes(i + 1u64)
+      i = i + 2u64
+    } else if (bytesEq(a, b"--std") && i + 1u64 < argc) {
+      stdDir = io.args.bytes(i + 1u64)
       i = i + 2u64
     } else {
       if (!ctx.addFile(io.fs, a)) {
@@ -74,6 +85,16 @@ partial fun main(io: Io): U8 {
         return 2u8
       }
       i = i + 1u64
+    }
+  }
+  loadPackages(ctx, io.fs, stdDir)
+  if (ctx.fName.len > 0u64) {
+    ctx.addSource(b"<prelude>", preludeSource())
+    // the reference's intrinsic prelude (Clever/Prelude): reference implementations of the
+    // hardware intrinsics, as source
+    if (preludeDir.len > 0u64) {
+      ctx.addPreludeFile(io.fs, preludeDir, b"hw.clvr")
+      ctx.addPreludeFile(io.fs, preludeDir, b"gpu.clvr")
     }
   }
   if (ctx.regs[R_NERR] != 0u64) {
@@ -106,6 +127,7 @@ partial fun main(io: Io): U8 {
   var mode = MODE_CHECK
   if (bytesEq(cmd, b"c") || bytesEq(cmd, b"split")) { mode = MODE_EXE }
   if (bytesEq(cmd, b"harness")) { mode = MODE_HARNESS }
+  if (bytesEq(cmd, b"lib")) { mode = MODE_LIB }
   if (!bytesEq(cmd, b"check") && mode == MODE_CHECK) {
     io.err.println(b"cleverc: unknown command")
     return 2u8
@@ -129,7 +151,10 @@ partial fun main(io: Io): U8 {
     return 2u8
   }
   var entry = Bytes()
-  if (mode == MODE_EXE) { exeEntry(ctx, em, entry) } else { harnessEntry(ctx, em, 100000u64, entry) }
+  var header = Bytes()
+  if (mode == MODE_EXE) { exeEntry(ctx, em, entry) }
+  else if (mode == MODE_LIB) { libEntry(ctx, em, 100000u64, entry, header) }
+  else { harnessEntry(ctx, em, 100000u64, entry) }
   if (ctx.regs[R_NERR] != 0u64) {
     io.err.write(ctx.errs)
     return 1u8
@@ -179,6 +204,14 @@ partial fun main(io: Io): U8 {
     all.append(em.cFuns)
     all.append(entry)
     okw = okw && writeFile(io.fs, out, all)
+    if (mode == MODE_LIB) {
+      // the header next to the C: OUT.h for OUT.c
+      var hp = Bytes()
+      hp.append(out)
+      if (endsWith(hp, b".c")) { hp.truncate(hp.len - 2u64) }
+      hp.append(b".h")
+      okw = okw && writeFile(io.fs, hp, header)
+    }
   }
   if (!okw) {
     io.err.println(b"cleverc: cannot write the output")

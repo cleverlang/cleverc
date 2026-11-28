@@ -313,6 +313,7 @@ partial fun xE(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut Buf
     return ft
   }
   if (k == E_BUFCONS) { return xBufCons(c, e, d - 1u64, n, out) }
+  if (k == E_VECCONS) { return xVecCons(c, e, d - 1u64, n, want, out) }
   if (k == E_SAFE) { return xSafe(c, e, d - 1u64, n, want, out) }
   if (k == E_FLOAT) { return xFloat(c, e, n, want, out) }
   c.errorNode(n, b"this expression is not supported by cleverc")
@@ -582,6 +583,10 @@ partial fun xUnary(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut
     c.errorNode(n, b"unary `-` needs an integer")
     return TY_ERR
   }
+  if (op == TK_TILDE && !c.isUntypedLit(a)) {
+    val qt = quietType(c, e, d - 1u64, a, NONE)
+    if (e.isVec(qt)) { return xVecNot(c, e, d - 1u64, a, out) }
+  }
   if (op == TK_BANG) {
     var v = Bytes()
     val t = xE(c, e, d - 1u64, a, TY_BOOL, v)
@@ -728,6 +733,10 @@ partial fun xBin(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut B
     wrapPre(out, pre, tx)
     e.setPlace(false)
     return TY_BOOL
+  }
+  if (!c.isUntypedLit(l)) {
+    val qt = quietType(c, e, d - 1u64, l, NONE)
+    if (e.isVec(qt)) { return xVecBin(c, e, d - 1u64, n, op, out) }
   }
   val hoist = !c.isTrivial(l) && !c.isTrivial(r)
   var pre = Bytes()

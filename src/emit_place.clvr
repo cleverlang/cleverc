@@ -805,6 +805,28 @@ partial fun xBufCons(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>)
   // `withCapacity(n)` and the like: the argument is evaluated, the buffer starts empty
   var v = Bytes()
   xVal(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), TY_U64, v)
+  if (m == S_zeros) {
+    // `Buf<T>.zeros(n)`: n zero elements (scalars and records of them)
+    if (isHeap(c, e, d - 1u64, el)) {
+      c.errorNode(n, b"`Buf<T>.zeros` needs an element type without heap values")
+      return TY_ERR
+    }
+    out.append(b"clv_buf_zeros(")
+    out.append(v)
+    out.append(b", sizeof(")
+    e.cType(out, el)
+    out.append(b"))")
+    e.setPlace(false)
+    return bt
+  }
+  if (m != S_withCapacity) {
+    var msg = Bytes()
+    msg.append(b"unknown buffer constructor `")
+    c.appendSym(msg, m)
+    msg.append(b"`")
+    c.errorNode(n, msg)
+    return TY_ERR
+  }
   out.append(b"((void)(")
   out.append(v)
   out.append(b"), (clv_buf *)0)")

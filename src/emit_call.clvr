@@ -339,6 +339,7 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
   if (useLocals) { e.pushScope() }
   var pre = Bytes()
   var argv = Bytes()
+  var post = Bytes()
   var nargs = 0u64
   for (i in 0u64 until np) {
     val p = c.listAt(params, i)
@@ -377,6 +378,8 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
         e.lTy.push(pt)
         e.lMode.push(if (byPtr) (if (mode == 2u32) LM_MUT else LM_REF) else LM_VAL)
         e.lCid.push(cid)
+      } else if (mode == 2u32 && mutViewArg(c, e, d - 1u64, a, pt, pre, argv, post)) {
+        // copied in and out
       } else if (mode != 0u32 || e.isCap(pt)) {
         var pv = Bytes()
         xPtr(c, e, d - 1u64, a, pt, pv, pre, mode == 2u32)
@@ -405,6 +408,33 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
   e.regs[X_CSELF] = savedCs
   ensureType(c, e, d - 1u64, rt)
   var x = Bytes()
+  if (post.len > 0u64) {
+    // copy the views back after the call
+    if (e.isVoid(rt)) {
+      cFunName(c, e, x, fi)
+      x.append(b"(")
+      x.append(argv)
+      x.append(b"); ")
+      x.append(post)
+      out.append(b"({ ")
+      out.append(pre)
+      out.append(x)
+      out.append(b"(void)0; })")
+    } else {
+      out.append(b"({ ")
+      out.append(pre)
+      e.cType(out, rt)
+      out.append(b" r_ = ")
+      cFunName(c, e, out, fi)
+      out.append(b"(")
+      out.append(argv)
+      out.append(b"); ")
+      out.append(post)
+      out.append(b"r_; })")
+    }
+    e.setPlace(false)
+    return rt
+  }
   cFunName(c, e, x, fi)
   x.append(b"(")
   x.append(argv)
@@ -739,6 +769,8 @@ partial fun xIntrinsic(c: &mut Ctx, e: &mut Em, d: U64, n: U32, s: U32, args: U3
     items.push(c.a1(c.listAt(args, i)))
     wants.push(NONE)
   }
+  val vr = xVecIntrinsic(c, e, d - 1u64, n, s, args, want, out)
+  if (vr != NONE) { return vr }
   if ((c.symIs(s, b"declassify") || c.symIs(s, b"classify")) && na == 1u64) {
     return xVal(c, e, d - 1u64, items[0u64], want, out)
   }

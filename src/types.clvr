@@ -45,6 +45,7 @@ const K_TUPLE: U8 = 36u8    // a tlist
 const K_TPARAM: U8 = 37u8   // a sym
 const K_FN: U8 = 38u8       // a params tlist, b ret
 const K_MAP: U8 = 39u8      // a the entry tuple (K, V): a sorted buffer of entries
+const K_VEC: U8 = 41u8      // a lane type, b lane count
 const K_SET: U8 = 40u8      // a K: a sorted buffer of keys
 
 partial fun Em.tk(&this, t: U32): U8 = this.tyK[t.toU64()]

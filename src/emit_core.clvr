@@ -145,6 +145,12 @@ partial fun typeName(c: &mut Ctx, e: &mut Em, d: U64, out: &mut Buf<U8>, t: U32)
       out.append(b", ")
       typeName(c, e, d - 1u64, out, e.tb(t))
       out.append(b">")
+    } else if (k == K_VEC) {
+      out.append(b"Vec<")
+      typeName(c, e, d - 1u64, out, e.ta(t))
+      out.append(b", ")
+      appendU64(out, e.tb(t).toU64())
+      out.append(b">")
     } else if (k == K_ARRAY) {
       out.append(b"Array<")
       typeName(c, e, d - 1u64, out, e.ta(t))

@@ -1,0 +1,344 @@
+package cleverc
+
+// Names across packages (SPEC-v3 §8.1; the rules of the reference's `Pkg.Resolve`). Every
+// top-level declaration gets one global name (gname):
+//   * a declaration of a root file (the files of the command line) or a public one of `std`
+//     keeps its source name; so does an `extern`;
+//   * a `private` declaration of any file but the first is `pkg::file::name`;
+//   * any other declaration of a dependency is `pkg::name`.
+// A name written in file F of package P resolves, in order, to: a declaration of F (any
+// visibility), a public or `internal` one of another file of P, an explicitly imported one,
+// a public one of a package imported with `.*` (two such: ambiguous). Names that resolve to
+// nothing stay as written (built-ins, locals). Locals shadow: a name bound anywhere in a
+// declaration (parameter, `val`, `var`, loop variable, field, type parameter) is not
+// renamed inside that declaration. The pass rewrites the AST's name operands in place.
+
+const VIS_PUB: U8 = 0u8
+const VIS_INTERNAL: U8 = 1u8
+const VIS_PRIV: U8 = 2u8
+
+data Rs(
+  val head: Buf<U32>,    // symbol -> first declaration entry
+  val eNext: Buf<U32>,
+  val eFile: Buf<U32>,
+  val ePkg: Buf<U32>,
+  val eVis: Buf<U8>,
+  val eG: Buf<U32>,
+  val bHead: Buf<U32>,   // symbol -> first binding entry
+  val bNext: Buf<U32>,
+  val bDecl: Buf<U32>,
+  val iFile: Buf<U32>,   // imports: file, package, name (NONE: `.*`)
+  val iPkg: Buf<U32>,
+  val iName: Buf<U32>,
+  val dTok: Buf<U32>     // first token of each top-level declaration
+)
+
+partial fun newRs(): Rs =
+  Rs(Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U32>(),
+    Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>())
+
+// the file of token `t`
+partial fun Ctx.fileOfTok(&this, t: U64): U64 {
+  var lo = 0u64
+  var hi = this.fTok.len
+  while (hi - lo > 1u64) {
+    val mid = (lo + hi) / 2u64
+    if (this.fTok[mid].toU64() <= t) { lo = mid } else { hi = mid }
+  }
+  lo
+}
+
+partial fun Ctx.fileOfNode(&this, n: U32): U64 = this.fileOfTok(this.tokOf(n))
+
+// is `dn` a declaration of a root file (or is the build one package)?
+partial fun Ctx.isRootDecl(&this, dn: U32): Bool {
+  if (this.fRoot.len == 0u64) { return true }
+  this.fRoot[this.fileOfNode(dn)] == 1u8
+}
+
+// a named top-level declaration: its name operand is n0
+partial fun Ctx.isNamedDecl(&this, dn: U32): Bool {
+  val k = this.kindOf(dn)
+  (k == D_FUN && this.a1(dn) == NONE) || k == D_DATA || k == D_ENUM || k == D_CONST ||
+    k == D_TRAIT || k == D_TYPEALIAS
+}
+
+// the stem of the file `f`'s name (no directory, no `.clvr`)
+partial fun Ctx.fileStem(&this, f: U64): Bytes {
+  val p = this.fileName(f)
+  var a = 0u64
+  for (i in 0u64 until p.len) { if (p[i] == 47u8) { a = i + 1u64 } }
+  var b = p.len
+  if (endsWith(p, b".clvr")) { b = b - 5u64 }
+  var r = Bytes()
+  for (i in a until b) { r.push(p[i]) }
+  r
+}
+
+partial fun Ctx.packageId(&mut this, name: &Bytes): U32 {
+  val s = this.intern(name, 0u64, name.len)
+  for (k in 0u64 until this.pkName.len) {
+    if (this.pkName[k] == s) { return k.truncU32() }
+  }
+  NONE
+}
+
+// the enclosing top-level declaration (index into dTok) of token `t`
+partial fun Rs.declOfTok(&this, t: U64): U32 {
+  if (this.dTok.len == 0u64 || this.dTok[0].toU64() > t) { return NONE }
+  var lo = 0u64
+  var hi = this.dTok.len
+  while (hi - lo > 1u64) {
+    val mid = (lo + hi) / 2u64
+    if (this.dTok[mid].toU64() <= t) { lo = mid } else { hi = mid }
+  }
+  lo.truncU32()
+}
+
+partial fun Rs.bind(&mut this, s: U32, decl: U32) {
+  if (s == NONE || decl == NONE) { return }
+  while (this.bHead.len <= s.toU64()) { this.bHead.push(NONE) }
+  this.bNext.push(this.bHead[s.toU64()])
+  this.bDecl.push(decl)
+  this.bHead[s.toU64()] = (this.bDecl.len - 1u64).truncU32()
+}
+
+partial fun Rs.isBound(&this, s: U32, decl: U32): Bool {
+  if (s.toU64() >= this.bHead.len) { return false }
+  var e = this.bHead[s.toU64()]
+  while (e != NONE) {
+    if (this.bDecl[e.toU64()] == decl) { return true }
+    e = this.bNext[e.toU64()]
+  }
+  false
+}
+
+partial fun Rs.declare(&mut this, s: U32, f: U32, p: U32, vis: U8, g: U32) {
+  while (this.head.len <= s.toU64()) { this.head.push(NONE) }
+  this.eNext.push(this.head[s.toU64()])
+  this.eFile.push(f)
+  this.ePkg.push(p)
+  this.eVis.push(vis)
+  this.eG.push(g)
+  this.head[s.toU64()] = (this.eG.len - 1u64).truncU32()
+}
+
+// the gname that `s` written in file `f` resolves to (`s` itself when nothing declares it);
+// an ambiguity is reported at node `at`
+partial fun Rs.resolve(&this, c: &mut Ctx, f: U64, s: U32, at: U32): U32 {
+  if (s.toU64() >= this.head.len) { return s }
+  val p = c.fPkg[f]
+  var best = s
+  var level = 9u64
+  var other = NONE
+  var e = this.head[s.toU64()]
+  while (e != NONE) {
+    val ei = e.toU64()
+    val vis = this.eVis[ei]
+    if (this.eFile[ei].toU64() == f) {
+      return this.eG[ei]
+    }
+    if (this.ePkg[ei] == p) {
+      if (vis != VIS_PRIV && level > 2u64) {
+        best = this.eG[ei]
+        level = 2u64
+      }
+    } else if (vis == VIS_PUB) {
+      for (k in 0u64 until this.iFile.len) {
+        if (this.iFile[k].toU64() == f && this.iPkg[k] == this.ePkg[ei]) {
+          if (this.iName[k] == s && level > 3u64) {
+            best = this.eG[ei]
+            level = 3u64
+          } else if (this.iName[k] == NONE) {
+            if (level > 4u64) {
+              best = this.eG[ei]
+              level = 4u64
+            } else if (level == 4u64 && best != this.eG[ei]) {
+              other = this.eG[ei]
+            }
+          }
+        }
+      }
+    }
+    e = this.eNext[ei]
+  }
+  if (level == 4u64 && other != NONE) {
+    var m = Bytes()
+    m.append(b"`")
+    c.appendSym(m, s)
+    m.append(b"` is ambiguous: two packages imported with `.*` declare it")
+    c.errorNode(at, m)
+  }
+  best
+}
+
+// resolve every name of the program `prog` (see the top of this file)
+partial fun resolveNames(c: &mut Ctx, prog: U32) {
+  if (c.pkName.len <= 1u64) {
+    // one package: only private names of files other than the first can need renaming
+    var any = false
+    for (i in 0u64 until c.listLen(prog)) {
+      val dn = c.listAt(prog, i)
+      if ((c.flags(dn) & FL_PRIVATE) != 0u32 && c.isNamedDecl(dn) && c.fileOfNode(dn) != 0u64) { any = true }
+    }
+    if (!any) { return }
+  }
+  var r = newRs()
+  val nd = c.listLen(prog)
+  for (i in 0u64 until nd) { r.dTok.push(c.ntok[c.listAt(prog, i).toU64()]) }
+  val stdSym = c.internLit(b"std")
+  // declarations and their gnames; imports
+  for (i in 0u64 until nd) {
+    val dn = c.listAt(prog, i)
+    val f = c.fileOfNode(dn)
+    val p = c.fPkg[f]
+    val fl = c.flags(dn)
+    if (c.kindOf(dn) == D_IMPORT) {
+      val path = c.a0(dn)
+      val len = c.listLen(path)
+      val names = c.a1(dn)
+      val explicitLast = names == NONE && (fl & FL_WILDCARD) == 0u32
+      val plen = if (explicitLast && len > 1u64) { len - 1u64 } else { len }
+      var nm = Bytes()
+      for (k in 0u64 until plen) {
+        if (k > 0u64) { nm.push(46u8) }
+        c.appendSym(nm, c.listAt(path, k))
+      }
+      val pk = c.packageId(nm)
+      if (pk != NONE && pk != p) {
+        if (explicitLast) {
+          r.iFile.push(f.truncU32())
+          r.iPkg.push(pk)
+          r.iName.push(c.listAt(path, len - 1u64))
+        } else if (names != NONE) {
+          for (k in 0u64 until c.listLen(names)) {
+            r.iFile.push(f.truncU32())
+            r.iPkg.push(pk)
+            r.iName.push(c.listAt(names, k))
+          }
+        } else {
+          r.iFile.push(f.truncU32())
+          r.iPkg.push(pk)
+          r.iName.push(NONE)
+        }
+      }
+    } else if (c.isNamedDecl(dn)) {
+      val s = c.a0(dn)
+      val vis = if ((fl & FL_PRIVATE) != 0u32) { VIS_PRIV } else if ((fl & FL_INTERNAL) != 0u32) { VIS_INTERNAL } else { VIS_PUB }
+      var g = s
+      if ((fl & FL_EXTERN) != 0u32) {
+        g = s
+      } else if (vis == VIS_PRIV) {
+        if (f != 0u64) {
+          var t = Bytes()
+          if (c.pkName[p.toU64()] != NONE) { c.appendSym(t, c.pkName[p.toU64()]) }
+          t.append(b"::")
+          t.append(c.fileStem(f))
+          t.append(b"::")
+          c.appendSym(t, s)
+          g = c.intern(t, 0u64, t.len)
+        }
+      } else if (c.fRoot[f] == 0u8 && c.pkName[p.toU64()] != stdSym) {
+        var t = Bytes()
+        c.appendSym(t, c.pkName[p.toU64()])
+        t.append(b"::")
+        c.appendSym(t, s)
+        g = c.intern(t, 0u64, t.len)
+      }
+      r.declare(s, f.truncU32(), p, vis, g)
+    }
+  }
+  // explicit imports name public declarations
+  for (k in 0u64 until r.iFile.len) {
+    val s = r.iName[k]
+    if (s != NONE) {
+      var found = false
+      var vis = VIS_PUB
+      if (s.toU64() < r.head.len) {
+        var e = r.head[s.toU64()]
+        while (e != NONE) {
+          if (r.ePkg[e.toU64()] == r.iPkg[k]) {
+            if (!found || r.eVis[e.toU64()] == VIS_PUB) { vis = r.eVis[e.toU64()] }
+            found = true
+          }
+          e = r.eNext[e.toU64()]
+        }
+      }
+      if (!found || vis != VIS_PUB) {
+        var m = Bytes()
+        m.append(b"package `")
+        c.appendSym(m, c.pkName[r.iPkg[k].toU64()])
+        if (!found) { m.append(b"` declares no `") } else if (vis == VIS_PRIV) { m.append(b"`: `") } else { m.append(b"`: `") }
+        c.appendSym(m, s)
+        if (!found) { m.append(b"`") } else if (vis == VIS_PRIV) { m.append(b"` is private") } else { m.append(b"` is internal to its package") }
+        // the import's position: the first declaration of that file that is an import
+        var at = NONE
+        for (i in 0u64 until nd) {
+          val dn = c.listAt(prog, i)
+          if (at == NONE && c.kindOf(dn) == D_IMPORT && c.fileOfNode(dn) == r.iFile[k].toU64()) { at = dn }
+        }
+        if (at != NONE) { c.errorNode(at, m) } else { c.errorAt(0u64, m) }
+      }
+    }
+  }
+  // bindings: names a declaration binds (they shadow globals inside it)
+  val nn = c.nk.len
+  for (n in 0u64 until nn) {
+    val k = c.nk[n]
+    if (k == S_VAL || k == S_VAR || k == S_FOR || k == P_PARAM || k == F_FIELD || k == TP_PARAM || k == A_ARG) {
+      r.bind(c.n0[n], r.declOfTok(c.ntok[n].toU64()))
+    } else if (k == S_VALTUP || k == S_FORIN || k == E_LAMBDA) {
+      val l = c.n0[n]
+      if (l != NONE) {
+        val dcl = r.declOfTok(c.ntok[n].toU64())
+        for (j in 0u64 until c.listLen(l)) { r.bind(c.listAt(l, j), dcl) }
+      }
+    }
+  }
+  // references
+  for (n in 0u64 until nn) {
+    val k = c.nk[n]
+    val nid = n.truncU32()
+    if (k == E_IDENT || k == E_CALL || k == T_NAMED || k == T_APP || k == PAT_NAME || k == PAT_IS || k == D_IMPL) {
+      val s = c.n0[n]
+      if (s != NONE && s.toU64() < r.head.len && r.head[s.toU64()] != NONE) {
+        val t = c.ntok[n].toU64()
+        if (!r.isBound(s, r.declOfTok(t))) {
+          val g = r.resolve(c, c.fileOfTok(t), s, nid)
+          c.n0[n] = g
+        }
+      }
+    } else if (k == E_IS) {
+      val s = c.n2[n]
+      if (s != NONE && s.toU64() < r.head.len && r.head[s.toU64()] != NONE) {
+        val t = c.ntok[n].toU64()
+        if (!r.isBound(s, r.declOfTok(t))) {
+          val g = r.resolve(c, c.fileOfTok(t), s, nid)
+          c.n2[n] = g
+        }
+      }
+    }
+    if (k == TP_PARAM) {
+      val bl = c.n1[n]
+      if (bl != NONE) {
+        val t = c.ntok[n].toU64()
+        for (j in 0u64 until c.listLen(bl)) {
+          val s = c.listAt(bl, j)
+          if (s != NONE && s.toU64() < r.head.len && r.head[s.toU64()] != NONE) {
+            val g = r.resolve(c, c.fileOfTok(t), s, nid)
+            c.lst[bl.toU64() + 1u64 + j] = g
+          }
+        }
+      }
+    }
+  }
+  // the declarations themselves
+  for (i in 0u64 until nd) {
+    val dn = c.listAt(prog, i)
+    if (c.isNamedDecl(dn)) {
+      val f = c.fileOfNode(dn)
+      val g = r.resolve(c, f, c.a0(dn), dn)
+      c.n0[dn.toU64()] = g
+    }
+  }
+}

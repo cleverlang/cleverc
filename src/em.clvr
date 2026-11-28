@@ -112,7 +112,12 @@ partial fun Em.collect(&mut this, c: &mut Ctx, prog: U32) {
   for (i in 0u64 until c.listLen(prog)) {
     val dn = c.listAt(prog, i)
     val k = c.kindOf(dn)
-    if (k == D_FUN) { this.addFun(c, dn) }
+    // the prelude's declarations give way to the program's
+    val shadowed = c.isPreludeDecl(dn) && c.a1(dn) == NONE &&
+      (tabGet(this.symFun, c.a0(dn)) != NONE || tabGet(this.symConst, c.a0(dn)) != NONE ||
+       tabGet(this.symData, c.a0(dn)) != NONE || tabGet(this.symEnum, c.a0(dn)) != NONE)
+    if (shadowed) { }
+    else if (k == D_FUN) { this.addFun(c, dn) }
     else if (k == D_DATA) {
       tabSet(this.symData, c.a0(dn), dn)
       val ms = c.a2(dn)

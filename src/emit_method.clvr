@@ -135,6 +135,7 @@ partial fun xMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mu
       return ot
     }
   }
+  if (c.symIs(m, b"copyFrom") && na == 1u64 && isSubView(c, recv)) { return xCopyFrom(c, e, d - 1u64, n, out) }
   // the receiver's type (quietly)
   val oldQ = c.regs[R_QUIET]
   c.regs[R_QUIET] = 1u64
@@ -152,6 +153,15 @@ partial fun xMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mu
   }
   if (m == S_copy) { return xCopy(c, e, d - 1u64, n, rt0, want, out) }
   if (e.isCap(rt0)) { return xCapCall(c, e, d - 1u64, n, rt0, out) }
+  if (c.symIs(m, b"copyFrom") && na == 1u64 && (e.isBufLike(rt0) || e.tk(rt0) == K_ARRAY)) { return xCopyFrom(c, e, d - 1u64, n, out) }
+  if (e.isVec(rt0)) { return xVecMethod(c, e, d - 1u64, n, rt0, out) }
+  if (e.tk(rt0) == K_ARRAY && m == S_sub && na == 2u64) { return xArraySub(c, e, d - 1u64, n, rt0, out) }
+  if (e.tk(rt0) == K_ARRAY && e.ta(rt0) == TY_U8) {
+    var wk = 0u64
+    var wb = 0u64
+    val wbits = wordMethod(c, m, wk, wb)
+    if (wbits != 0u64) { return xWordPlace(c, e, d - 1u64, n, wbits, wk, wb, out) }
+  }
   if (e.tk(rt0) == K_MAP || e.tk(rt0) == K_SET) { return xMapMethod(c, e, d - 1u64, n, rt0, want, out) }
   if (e.isBufLike(rt0)) { return xBufMethod(c, e, d - 1u64, n, rt0, want, out) }
   if (isFloatTy(rt0) || ((isIntTy(rt0) || rt0 == TY_BOOL) && (c.symIs(m, b"toF32") || c.symIs(m, b"toF64")))) {
@@ -364,13 +374,12 @@ partial fun xCapCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, out: &mut 
     x.append(rp)
     x.append(b")")
   } else if (t == TY_IN && m == S_read) {
-    var b = Bytes()
-    xPtr(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), TY_BYTES, b, pre, true)
-    x.append(b"({ clv_buf **p_ = ")
-    x.append(b)
-    x.append(b"; clv_buf_unique(p_, 1, 0); clever_io_read((uint8_t *)")
+    var argv = Bytes()
+    mutBytesArg(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), pre, argv)
+    x.append(b"clever_io_read((uint8_t *)")
     x.append(rp)
-    x.append(b", *p_ ? CLV_DATA(*p_) : (uint8_t *)\"\", clv_len(*p_)); })")
+    x.append(argv)
+    x.append(b")")
   } else if (t == TY_FS) {
     var argv = Bytes()
     val na = c.listLen(args)
@@ -401,14 +410,12 @@ partial fun xCapCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, out: &mut 
       if (e.isBufLike(at0)) {
         val mutable = (m == S_read && i == 1u64) || (m == S_entry && i == 2u64)
         var b = Bytes()
-        xPtr(c, e, d - 1u64, a, NONE, b, pre, mutable)
         if (mutable) {
-          argv.append(b", ({ clv_buf **p_ = ")
-          argv.append(b)
-          argv.append(b"; clv_buf_unique(p_, 1, 0); *p_ ? CLV_DATA(*p_) : (uint8_t *)\"\"; }), clv_len(*(")
-          argv.append(b)
-          argv.append(b"))")
+          mutBytesArg(c, e, d - 1u64, a, pre, argv)
+        } else if (isSubView(c, a)) {
+          constBytesView(c, e, d - 1u64, a, pre, argv)
         } else {
+          xPtr(c, e, d - 1u64, a, NONE, b, pre, false)
           argv.append(b", ({ clv_buf *b_ = *(")
           argv.append(b)
           argv.append(b"); b_ ? CLV_DATA(b_) : (uint8_t *)\"\"; }), clv_len(*(")
@@ -1161,4 +1168,76 @@ partial fun xFloatMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, out: &
   wrapPre(out, pre, x)
   e.setPlace(false)
   rt
+}
+
+// is `a` a view `X.sub(off, n)`?
+partial fun isSubView(c: &mut Ctx, a: U32): Bool =
+  c.kindOf(a) == E_METHOD && c.a1(a) == S_sub && c.listLen(c.a2(a)) == 2u64
+
+// `, ptr, len` of a view `X.sub(off, n)` (`off` and `n` checked against X) into C temporaries
+// declared in `pre`; `mutable`: X is made unique first. The base pointer expression into `bp`.
+partial fun subViewArgs(c: &mut Ctx, e: &mut Em, d: U64, a: U32, pre: &mut Buf<U8>, argv: &mut Buf<U8>, mutable: Bool) decreases (d) {
+  var b = Bytes()
+  xPtr(c, e, d - 1u64, c.a0(a), NONE, b, pre, mutable)
+  var o = Bytes()
+  xVal(c, e, d - 1u64, c.a1(c.listAt(c.a2(a), 0u64)), TY_U64, o)
+  var ln = Bytes()
+  xVal(c, e, d - 1u64, c.a1(c.listAt(c.a2(a), 1u64)), TY_U64, ln)
+  val k = e.newTmp()
+  pre.append(b"clv_buf **")
+  cTmp(pre, k)
+  pre.append(b"p = ")
+  pre.append(b)
+  pre.append(b"; uint64_t ")
+  cTmp(pre, k)
+  pre.append(b"o = ")
+  pre.append(o)
+  pre.append(b"; uint64_t ")
+  cTmp(pre, k)
+  pre.append(b"n = ")
+  pre.append(ln)
+  pre.append(b"; if (CLV_UNLIKELY(")
+  cTmp(pre, k)
+  pre.append(b"o > clv_len(*")
+  cTmp(pre, k)
+  pre.append(b"p) || ")
+  cTmp(pre, k)
+  pre.append(b"n > clv_len(*")
+  cTmp(pre, k)
+  pre.append(b"p) - ")
+  cTmp(pre, k)
+  pre.append(b"o)) clv_trap(CLV_T_BOUNDS); ")
+  if (mutable) {
+    pre.append(b"clv_buf_unique(")
+    cTmp(pre, k)
+    pre.append(b"p, 1, 0); ")
+  }
+  argv.append(b", (*")
+  cTmp(argv, k)
+  argv.append(b"p ? CLV_DATA(*")
+  cTmp(argv, k)
+  argv.append(b"p) + ")
+  cTmp(argv, k)
+  argv.append(b"o : (uint8_t *)\"\"), ")
+  cTmp(argv, k)
+  argv.append(b"n")
+}
+
+// `, ptr, len` of a mutable byte buffer argument (a place or a view `X.sub(off, n)`)
+partial fun mutBytesArg(c: &mut Ctx, e: &mut Em, d: U64, a: U32, pre: &mut Buf<U8>, argv: &mut Buf<U8>) decreases (d) {
+  if (isSubView(c, a)) {
+    subViewArgs(c, e, d - 1u64, a, pre, argv, true)
+    return
+  }
+  var b = Bytes()
+  xPtr(c, e, d - 1u64, a, TY_BYTES, b, pre, true)
+  argv.append(b", ({ clv_buf **p_ = ")
+  argv.append(b)
+  argv.append(b"; clv_buf_unique(p_, 1, 0); *p_ ? CLV_DATA(*p_) : (uint8_t *)\"\"; }), clv_len(*(")
+  argv.append(b)
+  argv.append(b"))")
+}
+
+partial fun constBytesView(c: &mut Ctx, e: &mut Em, d: U64, a: U32, pre: &mut Buf<U8>, argv: &mut Buf<U8>) decreases (d) {
+  subViewArgs(c, e, d - 1u64, a, pre, argv, false)
 }

@@ -123,6 +123,7 @@ partial fun resolveType(c: &mut Ctx, e: &mut Em, d: U64, n: U32): U32 decreases 
     if (c.symIs(s, b"Map") && ts.len == 2u64) { return e.mkMap(c, ts[0u64], ts[1u64]) }
     if (c.symIs(s, b"Set") && ts.len == 1u64) { return e.tyIntern(c, K_SET, ts[0u64], NONE) }
     if (s == S_Result && ts.len == 2u64) { return e.mkResult(c, ts[0u64], ts[1u64]) }
+    if (s == S_Vec && ts.len == 2u64) { return vecType(c, e, d - 1u64, n, ts[0u64], ts[1u64].toU64()) }
     val tl = e.tlIntern(c, ts)
     val dd = tabGet(e.symData, s)
     if (dd != NONE) { return e.tyIntern(c, K_DATA, dd, tl) }
@@ -298,6 +299,8 @@ partial fun ensureType(c: &mut Ctx, e: &mut Em, d: U64, t: U32) decreases (d) {
   var td = Bytes()
   if (k == K_BUF || k == K_MAP || k == K_SET) {
     ensureType(c, e, d - 1u64, e.ta(t))
+  } else if (k == K_VEC) {
+    vecTypedef(e, t, td)
   } else if (k == K_ARRAY) {
     val el = e.ta(t)
     ensureType(c, e, d - 1u64, el)

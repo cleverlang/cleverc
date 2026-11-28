@@ -1754,9 +1754,29 @@ partial fun pModifiers(c: &mut Ctx, d: U64): U32 {
       if (c.symIs(s, b"world")) { fl = fl | FL_WORLD }
       if (c.symIs(s, b"hw")) { fl = fl | FL_HW }
       if (c.symIs(s, b"limits") || c.symIs(s, b"budget")) {
-        // `@limits(heap = 64 MiB)`: ordinary tokens up to the `)`
+        // `@limits(heap = 64 MiB)`: ordinary tokens up to the `)`; the heap limit goes to
+        // the register R_HEAPLIM (SPEC-v3 §2.5)
+        val isLim = c.symIs(s, b"limits")
         if (c.peekK() == TK_LPAREN) {
-          while (c.peekK() != TK_RPAREN && c.peekK() != TK_EOF) { c.bump() }
+          while (c.peekK() != TK_RPAREN && c.peekK() != TK_EOF) {
+            val q = c.regs[R_POS]
+            if (isLim && c.tk(q) == TK_IDENT && c.symIs(c.tv(q), b"heap") &&
+              c.tk(q + 2u64) == TK_INT && c.tk(q + 3u64) == TK_IDENT) {
+              val u = c.tv(q + 3u64)
+              var mult = 0u64
+              if (c.symIs(u, b"B")) { mult = 1u64 }
+              if (c.symIs(u, b"KiB")) { mult = 1024u64 }
+              if (c.symIs(u, b"MiB")) { mult = 1048576u64 }
+              val id = c.tv(q + 2u64).toU64()
+              val v = c.intLo[id]
+              if (mult == 0u64 || c.intHi[id] != 0u64 || v == 0u64 || v >= (1u64 << 40) / mult) {
+                c.perr(q, b"the heap limit must be at least 1 B and below 1 TiB (units `B`, `KiB`, `MiB`)")
+              } else {
+                c.regs[R_HEAPLIM] = v * mult
+              }
+            }
+            c.bump()
+          }
           c.bump()
         }
       }

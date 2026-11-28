@@ -54,6 +54,41 @@ partial fun dropStmt(c: &mut Ctx, e: &mut Em, d: U64, out: &mut Buf<U8>, ft: U32
   out.append(b"); ")
 }
 
+// charge (or refund) the reference's cells of the boxed fields of the recursive-enum cell `v`
+// of type `t` (`refBoxed`), by its variant
+partial fun boxFields(c: &mut Ctx, e: &mut Em, d: U64, out: &mut Buf<U8>, t: U32, v: &Bytes, charge: Bool) decreases (d) {
+  val ed = e.ta(t)
+  var sw = Bytes()
+  for (vi in 0u64 until c.variantCount(ed)) {
+    val fl = e.fieldsOf(c, t, vi)
+    var cs = Bytes()
+    for (i in 0u64 until c.listLen(fl)) {
+      val ft = fieldTy(c, e, d - 1u64, t, vi, i)
+      if (refBoxed(c, e, d - 1u64, t, ft)) {
+        ensureHeapHelpers(c, e, d - 1u64, ft)
+        helperName(cs, b"box", ft)
+        cs.push(40u8)
+        cs.append(fieldPlace(c, e, t, vi, i, v))
+        if (charge) { cs.append(b", 1); ") } else { cs.append(b", 0); ") }
+      }
+    }
+    if (cs.len > 0u64) {
+      sw.append(b"case ")
+      appendU64(sw, vi)
+      sw.append(b": ")
+      sw.append(cs)
+      sw.append(b"break; ")
+    }
+  }
+  if (sw.len > 0u64) {
+    out.append(b"switch (")
+    out.append(v)
+    out.append(b"->tag) { ")
+    out.append(sw)
+    out.append(b"default: break; } ")
+  }
+}
+
 // the C place of field `i` of variant `v` (or of the record) of `t`, inside value `base`
 partial fun fieldPlace(c: &mut Ctx, e: &mut Em, t: U32, v: U64, i: U64, base: &Bytes): Bytes {
   var p = Bytes()
@@ -164,8 +199,42 @@ partial fun ensureHeapHelpers(c: &mut Ctx, e: &mut Em, d: U64, t: U32) decreases
   protos.append(b";\n")
   e.helperHead(protos, b"void", b"cl", t, argp)
   protos.append(b";\n")
+  val boxedEnum = e.tk(t) == K_ENUM && e.tyBox[t.toU64()] == 1u8
+  if (boxedEnum) {
+    e.helperHead(protos, b"void", b"box", t, b"const void *p, int charge")
+    protos.append(b";\n")
+  }
   e.cHelpP.append(protos)
   var body = Bytes()
+  if (boxedEnum) {
+    // the reference's cell of a boxed field holding `v` (`refCellCost`): charged when a
+    // value takes the field, refunded when that value's cell is freed; payload-free variants
+    // share one immortal cell, which costs nothing
+    e.helperHead(body, b"void", b"box", t, b"const void *p, int charge")
+    body.append(b" { const ")
+    body.append(ct)
+    body.append(b" v = (const ")
+    body.append(ct)
+    body.append(b")p; if (!v) return; switch (v->tag) { ")
+    val ed = e.ta(t)
+    var any = false
+    for (vi in 0u64 until c.variantCount(ed)) {
+      if (c.listLen(e.fieldsOf(c, t, vi)) > 0u64) {
+        body.append(b"case ")
+        appendU64(body, vi)
+        body.append(b": ")
+        any = true
+      }
+    }
+    if (any) {
+      body.append(b"if (charge) clv_box_charge(")
+      appendU64(body, refCellCost(c, e, d - 1u64, t))
+      body.append(b"u); else clv_box_refund(")
+      appendU64(body, refCellCost(c, e, d - 1u64, t))
+      body.append(b"u); break; ")
+    }
+    body.append(b"default: break; } }\n")
+  }
   // dup
   e.helperHead(body, ct, b"dup", t, argv)
   body.append(b" { ")
@@ -199,7 +268,10 @@ partial fun ensureHeapHelpers(c: &mut Ctx, e: &mut Em, d: U64, t: U32) decreases
     body.append(ct)
     body.append(b" cur = w_; w_ = (")
     body.append(ct)
-    body.append(b")(intptr_t)cur->rc; switch (cur->tag) { ")
+    body.append(b")(intptr_t)cur->rc; ")
+    // the reference's cells of the boxed fields (`boxFields`) are refunded with the cell
+    boxFields(c, e, d - 1u64, body, t, b"cur", false)
+    body.append(b"switch (cur->tag) { ")
     val ed = e.ta(t)
     for (vi in 0u64 until c.variantCount(ed)) {
       body.append(b"case ")
@@ -221,7 +293,7 @@ partial fun ensureHeapHelpers(c: &mut Ctx, e: &mut Em, d: U64, t: U32) decreases
       }
       body.append(b"break; ")
     }
-    body.append(b"default: break; } clv_free((uint8_t *)cur); } }\n")
+    body.append(b"default: break; } clv_cell_free((uint8_t *)cur, sizeof *cur); } }\n")
   } else {
     eachComponent(c, e, d - 1u64, body, t, b"v", false)
     body.append(b"}\n")

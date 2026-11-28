@@ -2,7 +2,6 @@ CFAIL diverging: cleverc: warning: 8 function(s) use constructs the native backe
 FAIL adt_boundary (64/75 wrong) area Shape.Circle(2) => got [] want [12|]
 FAIL adt_enum (14/78 wrong) palletCode 0 => got [trap: unreachable|] want [100|]
 FAIL adt_ext (16/46 wrong) clamp 100 => got [trap: unreachable|] want [100007|]
-FAIL adt_heap_fields (7/8 wrong) run 0 => got [trap: unreachable|] want [1120308|]
 FAIL adt_heap_opt (34/38 wrong) reassign 0 => got [trap: unreachable|] want [1201|]
 FAIL adt_named (43/50 wrong) defaultsAll 0 => got [trap: unreachable|] want [17|]
 FAIL adt_narrow_logic (3/15 wrong) sum 1 2 => got [] want [30|]
@@ -25,7 +24,6 @@ FAIL bn254_fixed_pairing (3/3 wrong) fixed_pairing_sprout_first => got [trap: un
 FAIL bn254_sparse_cyclotomic (2/2 wrong) bn254_sparse_product => got [trap: unreachable|] want [true|]
 FAIL borrows (15/25 wrong) inc 41 => got [] want [()|x = 42|]
 FAIL buf_make_unique (5/5 wrong) bytesMakeUnique => got [trap: unreachable|] want [11|]
-FAIL bytes_eq_words (40/170 wrong) eqS 13 12 => got [trap: unreachable|] want [false|]
 FAIL calls (2/32 wrong) many 1 2 3 4 true 5 => got [trap: unreachable|] want [16|]
 FAIL carry_basic (76/1111 wrong) add4 [0,0,0,0] [18446744073709551615,18446744073709551615,18446744073709551615,18446744073709551615] [1,0,0,0] => got [] want [true|r = [0, 0, 0, 0]|]
 FAIL chk_axioms (76/82 wrong) rem [100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115] 0 => got [] want [103|]
@@ -45,7 +43,7 @@ FAIL derive_codec (100/100 wrong) scalars 5 -2 true 300 -1 => got [trap: unreach
 FAIL derive_codec_heap (69/69 wrong) encBytes 0 0 => got [trap: unreachable|] want [x"00"|]
 FAIL derive_codec_rec (46/46 wrong) encExpr 0 => got [trap: unreachable|] want [x"0000000000"|]
 FAIL derive_eq_ord (19/23 wrong) points 1 2 1 2 => got [1101|] want [101001|]
-FAIL derive_show (14/14 wrong) points 0 0 => got [trap: unreachable|] want ["Point(0, 0)"|]
+FAIL derive_show (3/14 wrong) generic true -3 => got [trap: unreachable|] want ["Box(Box(true)) <-3C> <-3> <Box(Point(1, 2))>"|]
 FAIL eff_caps (8/8 wrong) events Log(0,0,0) Readings([100,105,107,120],0) 2 => got [] want [20|out = Log(1713, 2, 3393)|clock = Readings([100, 105, 107, 120], 4)|]
 FAIL eff_extern_models (3/7 wrong) total [1,2,3,4] => got [] want [11|]
 FAIL eff_moves (9/9 wrong) run Quota(0,100) 10 15 => got [] want [10|]
@@ -91,10 +89,9 @@ FAIL hashmap_slots_hidden (12/12 wrong) peekSlots 0 => got [trap: unreachable|] 
 FAIL heap_basic (14/46 wrong) extend [7] 2 => got [] want [x"070102"|]
 FAIL heap_cow (8/27 wrong) viaCopyFrom 4 => got [trap: unreachable|] want [10000|]
 FAIL heap_cow_facts (10/39 wrong) recordCopy 5 => got [trap: unreachable|] want [25000067|]
-FAIL heap_elem_deep (2/3 wrong) deep 3 => got [trap: unreachable|] want [11|]
 FAIL heap_elem_map (17/17 wrong) index 0 1 => got [trap: unreachable|] want [935|]
 FAIL heap_elem_records (24/31 wrong) basics 0 => got [trap: unreachable|] want [101022|]
-FAIL heap_elem_strings (31/33 wrong) sorts 1 2 => got [trap: unreachable|] want [506726747158524936|]
+FAIL heap_elem_strings (28/33 wrong) sorts 1 2 => got [trap: unreachable|] want [506726747158524936|]
 FAIL heap_field_write (6/6 wrong) writes 3 40 => got [trap: unreachable|] want [5941|]
 FAIL heap_flow (6/27 wrong) nestedReturn 5 1400 0 => got [8400|] want [trap: out of memory|]
 FAIL heap_generic_borrow_share (6/6 wrong) keyValueLists 5 => got [trap: unreachable|] want [5077748|]
@@ -106,10 +103,10 @@ FAIL heap_map_laws (20/20 wrong) laws [5,3,5,9,0,65535] 7 3 100 9 => got [trap: 
 FAIL heap_map_prefix_edges (9/9 wrong) sentinelAndZero 0 => got [trap: unreachable|] want [11282305563384389635|]
 FAIL heap_map_tree (32/32 wrong) churn 0 10 1 1 => got [trap: unreachable|] want [0|]
 FAIL heap_map_update (13/13 wrong) bump 5 0 => got [trap: unreachable|] want [1009051|]
-FAIL heap_records (13/33 wrong) basic 0 => got [trap: unreachable|] want [2030715|]
+FAIL heap_records (4/33 wrong) basic 0 => got [trap: unreachable|] want [2030715|]
 FAIL heap_self_copy (5/7 wrong) bumps 5 => got [trap: unreachable|] want [127615|]
 FAIL heap_sort_memory (12/12 wrong) sortMem 32769 true => got [trap: unreachable|] want [8825508458395|]
-FAIL heap_string (105/107 wrong) greet "bob" 3 => got [] want ["hello bob, you have 3 messages"|]
+FAIL heap_string (92/107 wrong) greet "bob" 3 => got [] want ["hello bob, you have 3 messages"|]
 FAIL hw_aes (76/80 wrong) encRound [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0] [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0] => got [] want [()|out = [99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99]|]
 FAIL intrinsics (3/29 wrong) mulwide8 255 255 => got [trap: unreachable|] want [65025|]
 FAIL lanes_basic (9/16 wrong) four [3,5,8,13] => got [] want [154|]
@@ -181,11 +178,11 @@ FAIL std_json (2815/2815 wrong) compact "\u0020{\"a\":\u0020[1,\u00202.5e3,\u002
 FAIL std_log (63/63 wrong) frame [] => got [] want [x"000000001cdf4421"|]
 FAIL std_math (104/407 wrong) exp64 f64:0x0000000000000000 => got [trap: unreachable|] want [~ulp 1|f64:0x3ff0000000000000|]
 FAIL std_path (296/296 wrong) norm "" => got [] want [""|]
-FAIL std_strings (567/653 wrong) radix 0 10 => got [trap: unreachable|] want ["0"|]
-FAIL std_time (50/77 wrong) civil 0 => got [trap: unreachable|] want ["1970 1 1 0 0 0 3"|]
+FAIL std_strings (553/653 wrong) radix 0 10 => got [trap: unreachable|] want ["0"|]
+FAIL std_time (20/77 wrong) parse "2026-11-13T07:21:05.123+05:30" => got [] want ["ok 1794534665 123000000 2026-11-13T01:51:05.123Z"|]
 FAIL torture_generic_map_lean (10/10 wrong) plain 0 => got [trap: unreachable|] want [7|]
 FAIL torture_map_temp_method (15/15 wrong) lenOfCall 0 => got [trap: unreachable|] want [0|]
-FAIL torture_temp_record_field (21/21 wrong) lenOf 6 => got [trap: unreachable|] want [302|]
+FAIL torture_temp_record_field (1/21 wrong) viaGeneric 5 => got [trap: unreachable|] want [2|]
 FAIL tup_values (7/28 wrong) useTwice 4 => got [trap: unreachable|] want [14|]
 FAIL unary (5/12 wrong) neg8 0 => got [trap: unreachable|] want [0|]
 FAIL unsafe_buf (7/7 wrong) agree 0 0 1 => got [trap: unreachable|] want [0|]
@@ -211,11 +208,13 @@ FAIL view_alias (76/76 wrong) mutRef [1,2,3,4,5,6,7,8,9,10] 0 4 4 4 => got [] wa
 FAIL view_readfirst (13/15 wrong) moveRot [10,11,12,13,14,15,16,17] 0 0 => got [] want [()|s = [11, 12, 13, 10, 14, 15, 16, 17]|]
 FAIL view_records (131/131 wrong) recSize => got [trap: unreachable|] want [32|]
 PASS adt_copy (11 calls)
+PASS adt_heap_fields (8 calls)
 PASS arith_checked (30 calls)
 PASS arith_wrap (28 calls)
 PASS bindings (15 calls)
 PASS bitcount (91 calls)
 PASS bitwise (24 calls)
+PASS bytes_eq_words (170 calls)
 PASS casts (23 calls)
 PASS comments (24 calls)
 PASS compare (30 calls)
@@ -232,6 +231,7 @@ PASS extern (3 calls)
 PASS gen_functor_order (4 calls)
 PASS gen_type_member (13 calls)
 PASS heap_append_value (5 calls)
+PASS heap_elem_deep (3 calls)
 PASS inl_basic (24 calls)
 PASS kernel_invariants (11 calls)
 PASS kernel_scripts (8 calls)

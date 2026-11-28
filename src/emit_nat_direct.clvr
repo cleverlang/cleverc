@@ -1332,23 +1332,22 @@ partial fun dzInstance(c: &mut Ctx, e: &mut Em, dz: &mut Dz, fi: U32, out: &mut 
 
 // the harness entry: `PROG fn args..` calls a root function with scalar parameters and prints
 // its result as `clever run` does (this slice: Bool, integers up to 64 bits, F32 / F64 bits)
-partial fun dzHarness(c: &mut Ctx, e: &mut Em, dz: &mut Dz, roots: &Buf<U32>, out: &mut Buf<U8>) {
-  var x = newNx()
+partial fun dzHarness(c: &mut Ctx, e: &mut Em, dzm: &mut Dz, roots: &Buf<U32>, out: &mut Buf<U8>) {
+  // the entry's own builder (its values, slots, variables, literal globals)
+  var dz = newDz()
   var names = Bytes()
-  var gl = Buf<U8>()
-  var hv = Buf<U8>()
   out.append(b"fun @__nat_start(i64, i64): i64 {\n")
-  x.label(0u64)
-  val argc = x.def()
-  x.body.append(b"param i64 #0\n")
-  val argv = x.def()
-  x.body.append(b"param i64 #1\n")
+  dz.x.label(0u64)
+  val argc = dz.x.def()
+  dz.x.body.append(b"param i64 #0\n")
+  val argv = dz.x.def()
+  dz.x.body.append(b"param i64 #1\n")
   var ia = Buf<U64>()
   ia.push(argc)
   ia.push(argv)
-  val r0 = x.callNamed(b"__rt_init", VT_NONE, ia)
+  val r0 = dz.x.callNamed(b"__rt_init", VT_NONE, ia)
   // argv[1]
-  val a1 = x.load(NR_I64, argv, 8u64)
+  val a1 = dz.x.load(NR_I64, argv, 8u64)
   for (q in 0u64 until roots.len) {
     val fi = roots[q]
     val decl = e.fiNode[fi.toU64()]
@@ -1356,38 +1355,38 @@ partial fun dzHarness(c: &mut Ctx, e: &mut Em, dz: &mut Dz, roots: &Buf<U32>, ou
     c.appendSym(nm, c.a0(decl))
     // the name as a literal header {data, len, cap} in a slot
     val g = 100u64 + q
-    gl.append(b"global #")
-    appendU64(gl, g)
-    gl.append(b" str ")
-    gl.push(34u8)
-    gl.append(nm)
-    gl.push(34u8)
-    gl.push(10u8)
-    val sl = x.regs[NX_SLOT]
-    x.regs[NX_SLOT] = sl + 1u64
-    x.decls.append(b"  slot #")
-    appendU64(x.decls, sl)
-    x.decls.append(b" size 24 align 8\n")
-    val hp = x.def()
-    x.body.append(b"slotaddr i64 #")
-    appendU64(x.body, sl)
-    x.body.push(10u8)
-    val ga = x.def()
-    x.body.append(b"gaddr i64 #")
-    appendU64(x.body, g)
-    x.body.push(10u8)
-    x.store(ga, hp, 0u64)
-    val ln = x.konst(VT_I64, nm.len)
-    x.store(ln, hp, 8u64)
-    x.store(ln, hp, 16u64)
+    dz.globals.append(b"global #")
+    appendU64(dz.globals, g)
+    dz.globals.append(b" str ")
+    dz.globals.push(34u8)
+    dz.globals.append(nm)
+    dz.globals.push(34u8)
+    dz.globals.push(10u8)
+    val sl = dz.x.regs[NX_SLOT]
+    dz.x.regs[NX_SLOT] = sl + 1u64
+    dz.x.decls.append(b"  slot #")
+    appendU64(dz.x.decls, sl)
+    dz.x.decls.append(b" size 24 align 8\n")
+    val hp = dz.x.def()
+    dz.x.body.append(b"slotaddr i64 #")
+    appendU64(dz.x.body, sl)
+    dz.x.body.push(10u8)
+    val ga = dz.x.def()
+    dz.x.body.append(b"gaddr i64 #")
+    appendU64(dz.x.body, g)
+    dz.x.body.push(10u8)
+    dz.x.store(ga, hp, 0u64)
+    val ln = dz.x.konst(VT_I64, nm.len)
+    dz.x.store(ln, hp, 8u64)
+    dz.x.store(ln, hp, 16u64)
     var ea = Buf<U64>()
     ea.push(a1)
     ea.push(hp)
-    val isIt = x.callNamed(b"__rt_cstr_eq", NT_I1, ea)
-    val bcall = x.newBlk()
-    val bnext = x.newBlk()
-    x.cbr(isIt, bcall, bnext)
-    x.label(bcall)
+    val isIt = dz.x.callNamed(b"__rt_cstr_eq", NT_I1, ea)
+    val bcall = dz.x.newBlk()
+    val bnext = dz.x.newBlk()
+    dz.x.cbr(isIt, bcall, bnext)
+    dz.x.label(bcall)
     val ps = c.a2(decl)
     var args = Buf<U64>()
     for (i in 0u64 until c.listLen(ps)) {
@@ -1395,57 +1394,57 @@ partial fun dzHarness(c: &mut Ctx, e: &mut Em, dz: &mut Dz, roots: &Buf<U32>, ou
       val nt = dzTy(e, pt)
       if (pt == TY_U128 || pt == TY_I128) {
         // decimal text: natrt's __rt_wide gives the two words
-        val s0 = x.load(NR_I64, argv, 8u64 * (i + 2u64))
+        val s0 = dz.x.load(NR_I64, argv, 8u64 * (i + 2u64))
         var wa = Buf<U64>()
         wa.push(s0)
-        val lo = x.callNamed(if (pt == TY_I128) b"__rt_widei" else b"__rt_wide", VT_I64, wa)
-        val hi = x.def()
-        x.body.append(b"res2 i64 #1 ")
-        x.ref(lo)
-        x.body.push(10u8)
-        val sl = x.regs[NX_SLOT]
-        x.regs[NX_SLOT] = sl + 1u64
-        x.decls.append(b"  slot #")
-        appendU64(x.decls, sl)
-        x.decls.append(b" size 16 align 8\n")
-        val sa = x.def()
-        x.body.append(b"slotaddr i64 #")
-        appendU64(x.body, sl)
-        x.body.push(10u8)
-        x.store(lo, sa, 0u64)
-        x.store(hi, sa, 8u64)
+        val lo = dz.x.callNamed(if (pt == TY_I128) b"__rt_widei" else b"__rt_wide", VT_I64, wa)
+        val hi = dz.x.def()
+        dz.x.body.append(b"res2 i64 #1 ")
+        dz.x.ref(lo)
+        dz.x.body.push(10u8)
+        val sl = dz.x.regs[NX_SLOT]
+        dz.x.regs[NX_SLOT] = sl + 1u64
+        dz.x.decls.append(b"  slot #")
+        appendU64(dz.x.decls, sl)
+        dz.x.decls.append(b" size 16 align 8\n")
+        val sa = dz.x.def()
+        dz.x.body.append(b"slotaddr i64 #")
+        appendU64(dz.x.body, sl)
+        dz.x.body.push(10u8)
+        dz.x.store(lo, sa, 0u64)
+        dz.x.store(hi, sa, 8u64)
         args.push(sa)
       } else if (nt != VT_NONE && dzIsBuf(e, pt)) {
         // `[a, b, ..]`: a new buffer of the elements
-        val s = x.load(NR_I64, argv, 8u64 * (i + 2u64))
+        val s = dz.x.load(NR_I64, argv, 8u64 * (i + 2u64))
         val el = e.ta(pt)
         val esz = dzEsz(el)
         var ca = Buf<U64>()
         ca.push(s)
-        val cnt = x.callNamed(b"__rt_count_elems", VT_I64, ca)
+        val cnt = dz.x.callNamed(b"__rt_count_elems", VT_I64, ca)
         var na0 = Buf<U64>()
         na0.push(cnt)
-        na0.push(x.konst(VT_I64, esz))
-        val h = x.callNamed(b"__rt_buf_new", VT_I64, na0)
+        na0.push(dz.x.konst(VT_I64, esz))
+        val h = dz.x.callNamed(b"__rt_buf_new", VT_I64, na0)
         var pa0 = Buf<U64>()
         pa0.push(s)
-        pa0.push(x.load(NR_I64, h, 0u64))
-        pa0.push(x.konst(VT_I64, esz))
-        val r9 = x.callNamed(b"__rt_parse_elems", VT_NONE, pa0)
+        pa0.push(dz.x.load(NR_I64, h, 0u64))
+        pa0.push(dz.x.konst(VT_I64, esz))
+        val r9 = dz.x.callNamed(b"__rt_parse_elems", VT_NONE, pa0)
         args.push(h)
       } else if (nt != VT_NONE) {
-        val s = x.load(NR_I64, argv, 8u64 * (i + 2u64))
+        val s = dz.x.load(NR_I64, argv, 8u64 * (i + 2u64))
         var pa = Buf<U64>()
         pa.push(s)
         var raw = 0u64
-        if (pt == TY_BOOL) { raw = x.callNamed(b"__rt_parse_bool", NT_I1, pa) }
-        else if (pt == TY_F64 || pt == TY_F32) { raw = x.callNamed(b"__rt_parse_hexbits", VT_I64, pa) }
-        else if (isSignedTy(pt)) { raw = x.callNamed(b"__rt_parse_i64", VT_I64, pa) }
-        else { raw = x.callNamed(b"__rt_parse_u64", VT_I64, pa) }
+        if (pt == TY_BOOL) { raw = dz.x.callNamed(b"__rt_parse_bool", NT_I1, pa) }
+        else if (pt == TY_F64 || pt == TY_F32) { raw = dz.x.callNamed(b"__rt_parse_hexbits", VT_I64, pa) }
+        else if (isSignedTy(pt)) { raw = dz.x.callNamed(b"__rt_parse_i64", VT_I64, pa) }
+        else { raw = dz.x.callNamed(b"__rt_parse_u64", VT_I64, pa) }
         if (pt == TY_BOOL) { args.push(raw) }
-        else if (pt == TY_F64) { args.push(x.op1(b"bitcast", VT_F64, raw)) }
-        else if (pt == TY_F32) { args.push(x.op1(b"bitcast", VT_F32, x.op1(b"trunc", VT_I32, raw))) }
-        else if (intBits(pt) < 64u64) { args.push(x.op1(b"trunc", nt, raw)) }
+        else if (pt == TY_F64) { args.push(dz.x.op1(b"bitcast", VT_F64, raw)) }
+        else if (pt == TY_F32) { args.push(dz.x.op1(b"bitcast", VT_F32, dz.x.op1(b"trunc", VT_I32, raw))) }
+        else if (intBits(pt) < 64u64) { args.push(dz.x.op1(b"trunc", nt, raw)) }
         else { args.push(raw) }
       }
     }
@@ -1457,49 +1456,51 @@ partial fun dzHarness(c: &mut Ctx, e: &mut Em, dz: &mut Dz, roots: &Buf<U32>, ou
     if (dzIsAgg(c, e, rt)) {
       // an aggregate result: a slot of the entry
       val sz = dzSize(c, e, rt, 16u64)
-      val sl = x.regs[NX_SLOT]
-      x.regs[NX_SLOT] = sl + 1u64
-      x.decls.append(b"  slot #")
-      appendU64(x.decls, sl)
-      x.decls.append(b" size ")
-      appendU64(x.decls, r8(sz))
-      x.decls.append(b" align 8\n")
-      r = x.def()
-      x.body.append(b"slotaddr i64 #")
-      appendU64(x.body, sl)
-      x.body.push(10u8)
+      val sl = dz.x.regs[NX_SLOT]
+      dz.x.regs[NX_SLOT] = sl + 1u64
+      dz.x.decls.append(b"  slot #")
+      appendU64(dz.x.decls, sl)
+      dz.x.decls.append(b" size ")
+      appendU64(dz.x.decls, r8(sz))
+      dz.x.decls.append(b" align 8\n")
+      r = dz.x.def()
+      dz.x.body.append(b"slotaddr i64 #")
+      appendU64(dz.x.body, sl)
+      dz.x.body.push(10u8)
       var av = Buf<U64>()
       av.push(r)
       for (q2 in 0u64 until args.len) { av.push(args[q2]) }
-      val r0 = x.callNamed(fnm, VT_NONE, av)
-    } else { r = x.callNamed(fnm, rnt, args) }
-    val one = x.konst(VT_I64, 1u64)
-    dzShowVal(c, e, x, gl, hv, r, rt, 8u64)
+      val r0 = dz.x.callNamed(fnm, VT_NONE, av)
+    } else { r = dz.x.callNamed(fnm, rnt, args) }
+    val one = dz.x.konst(VT_I64, 1u64)
+    dzShowVal(c, e, dz, r, rt, 8u64)
     var nl = Buf<U64>()
     nl.push(one)
-    val w6 = x.callNamed(b"__rt_nl", VT_NONE, nl)
-    val z = x.konst(VT_I64, 0u64)
-    x.body.append(b"    ret ")
-    x.ref(z)
-    x.body.push(10u8)
-    x.regs[NX_DEAD] = 1u64
-    x.label(bnext)
+    val w6 = dz.x.callNamed(b"__rt_nl", VT_NONE, nl)
+    val z = dz.x.konst(VT_I64, 0u64)
+    dz.x.body.append(b"    ret ")
+    dz.x.ref(z)
+    dz.x.body.push(10u8)
+    dz.x.regs[NX_DEAD] = 1u64
+    dz.x.label(bnext)
   }
-  val z2 = x.konst(VT_I64, 2u64)
-  x.body.append(b"    ret ")
-  x.ref(z2)
-  x.body.push(10u8)
-  for (i in 0u64 until hv.len) {
+  val z2 = dz.x.konst(VT_I64, 2u64)
+  dz.x.body.append(b"    ret ")
+  dz.x.ref(z2)
+  dz.x.body.push(10u8)
+  for (i in 0u64 until dz.vars.len) {
     out.append(b"  var #")
     appendU64(out, i)
     out.push(32u8)
-    natTy(out, hv[i])
+    natTy(out, dz.vars[i])
     out.push(10u8)
   }
-  out.append(x.decls)
-  out.append(x.body)
+  out.append(dz.x.decls)
+  out.append(dz.x.body)
   out.append(b"}\n")
-  dzShowCharFn(out, gl)
+  var dc = newDz()
+  dzShowCharFn(out, dc)
+  dz.globals.append(dc.globals)
   out.append(b"global #98 str ")
   out.push(34u8)
   out.append(b"Buf")
@@ -1510,7 +1511,7 @@ partial fun dzHarness(c: &mut Ctx, e: &mut Em, dz: &mut Dz, roots: &Buf<U32>, ou
   out.append(b"()")
   out.push(34u8)
   out.push(10u8)
-  out.append(gl)
+  out.append(dz.globals)
 }
 
 // the program as native NatIR: every root function (and what it reaches); a harness entry,
@@ -1548,6 +1549,7 @@ partial fun dzProgram(c: &mut Ctx, e: &mut Em, harness: Bool, out: &mut Buf<U8>,
   }
   out.append(fns)
   out.append(dz.globals)
+  dzAppHelpers(out)
   if (harness) { dzHarness(c, e, dz, roots, out) }
   unsup.append(dz.unsup)
   dz.regs[DZ_NTRAP]
@@ -1676,10 +1678,7 @@ partial fun dxBufLit(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, t: U32): U64 
     var bs = Bytes()
     for (i in 0u64 until c.listLen(parts)) {
       val p = c.listAt(parts, i)
-      if (c.kindOf(p) != E_BYTES) {
-        dz.bad(c, n, b"a string template")
-        return 0u64
-      }
+      if (c.kindOf(p) != E_BYTES) { return dxTemplate(c, e, dz, n) }
       val lid = c.a0(p).toU64()
       for (q in 0u64 until c.litLen[lid].toU64()) { bs.push(c.lit[c.litOff[lid].toU64() + q]) }
     }
@@ -2584,174 +2583,208 @@ partial fun dzHVar(hv: &mut Buf<U8>, t: U8): U64 {
 }
 
 // write the literal s to stdout (a global of the entry)
-partial fun dzLit(x: &mut Nx, gl: &mut Buf<U8>, s: &Bytes) {
+// The printer's sink: x.regs[NX_SINK] (0: stdout, else the value holding a byte buffer to append
+// to) and the base of its literal globals' numbers, x.regs[NX_GBASE] (unique: base + gl.len).
+const NX_SINK: U64 = 4u64
+const NX_GBASE: U64 = 5u64
+
+partial fun dzLit(dz: &mut Dz, s: &Bytes) {
   if (s.len == 0u64) { return }
-  val g = 2000000u64 + x.regs[7u64]
-  x.regs[7u64] = x.regs[7u64] + 1u64
-  gl.append(b"global #")
-  appendU64(gl, g)
-  gl.append(b" hex ")
-  gl.push(34u8)
-  appendHexBytes(gl, s)
-  gl.push(34u8)
-  gl.push(10u8)
-  val ga = x.def()
-  x.body.append(b"gaddr i64 #")
-  appendU64(x.body, g)
-  x.body.push(10u8)
+  val g = (if (dz.x.regs[NX_GBASE] == 0u64) 2000000u64 else dz.x.regs[NX_GBASE]) + dz.globals.len
+  dz.globals.append(b"global #")
+  appendU64(dz.globals, g)
+  dz.globals.append(b" hex ")
+  dz.globals.push(34u8)
+  appendHexBytes(dz.globals, s)
+  dz.globals.push(34u8)
+  dz.globals.push(10u8)
+  val ga = dz.x.def()
+  dz.x.body.append(b"gaddr i64 #")
+  appendU64(dz.x.body, g)
+  dz.x.body.push(10u8)
+  if (dz.x.regs[NX_SINK] != 0u64) {
+    var aa = Buf<U64>()
+    aa.push(dz.x.regs[NX_SINK])
+    aa.push(ga)
+    aa.push(dz.x.konst(VT_I64, s.len))
+    aa.push(dz.x.konst(VT_I64, 1u64))
+    val r = dz.x.callNamed(b"__rt_buf_append", VT_NONE, aa)
+    return
+  }
   var wa = Buf<U64>()
-  wa.push(x.konst(VT_I64, 1u64))
+  wa.push(dz.x.konst(VT_I64, 1u64))
   wa.push(ga)
-  wa.push(x.konst(VT_I64, s.len))
-  val w = x.callNamed(b"__rt_write", VT_I64, wa)
+  wa.push(dz.x.konst(VT_I64, s.len))
+  val w = dz.x.callNamed(b"__rt_write", VT_I64, wa)
 }
 
-partial fun dzCall1(x: &mut Nx, f: &Bytes, a: U64) {
+// a printing call of the runtime (fd 1 first) or, for a buffer sink, its appending form
+partial fun dzOutCall(dz: &mut Dz, f: &Bytes, args0: &Buf<U64>) {
+  var args = Buf<U64>()
+  if (dz.x.regs[NX_SINK] == 0u64) {
+    if (!bytesEq(f, b"nat_show_char")) { args.push(dz.x.konst(VT_I64, 1u64)) }
+    for (i in 0u64 until args0.len) { args.push(args0[i]) }
+    val r = dz.x.callNamed(f, VT_NONE, args)
+    return
+  }
+  args.push(dz.x.regs[NX_SINK])
+  for (i in 0u64 until args0.len) { args.push(args0[i]) }
+  var g = Bytes()
+  if (bytesEq(f, b"__rt_print_bool")) { g.append(b"nat_app_bool") }
+  else if (bytesEq(f, b"__rt_print_fbits")) { g.append(b"nat_app_fbits") }
+  else if (bytesEq(f, b"__rt_print_f32bits")) { g.append(b"nat_app_f32bits") }
+  else if (bytesEq(f, b"__rt_print_i64")) { g.append(b"nat_app_i64") }
+  else if (bytesEq(f, b"__rt_print_u64_raw")) { g.append(b"nat_app_u64") }
+  else if (bytesEq(f, b"__rt_print_hex")) { g.append(b"nat_app_hex") }
+  else if (bytesEq(f, b"__rt_print_u128")) { g.append(b"nat_app_u128") }
+  else if (bytesEq(f, b"__rt_print_i128")) { g.append(b"nat_app_i128") }
+  else { g.append(b"nat_app_char") }
+  val r = dz.x.callNamed(g, VT_NONE, args)
+}
+
+partial fun dzCall1(dz: &mut Dz, f: &Bytes, a: U64) {
   var v = Buf<U64>()
-  v.push(x.konst(VT_I64, 1u64))
   v.push(a)
-  val r = x.callNamed(f, VT_NONE, v)
+  dzOutCall(dz, f, v)
 }
 
 // x.load of a scalar / pointer component of type t at address a
-partial fun dzHLoad(c: &mut Ctx, e: &mut Em, x: &mut Nx, a: U64, t: U32): U64 {
+partial fun dzHLoad(c: &mut Ctx, e: &mut Em, dz: &mut Dz, a: U64, t: U32): U64 {
   if (dzIsAgg(c, e, t)) { return a }
-  if (t == TY_BOOL) { return x.icmp(b"ne", x.load(NR_I8, a, 0u64), x.konst(NT_I8, 0u64)) }
-  if (dzScalar(t)) { return x.load(dzRaw(dzTyS(t)), a, 0u64) }
-  x.load(NR_I64, a, 0u64)
+  if (t == TY_BOOL) { return dz.x.icmp(b"ne", dz.x.load(NR_I8, a, 0u64), dz.x.konst(NT_I8, 0u64)) }
+  if (dzScalar(t)) { return dz.x.load(dzRaw(dzTyS(t)), a, 0u64) }
+  dz.x.load(NR_I64, a, 0u64)
 }
 
 // a counted loop over [0, n): the index variable; dzLoopEnd closes it
-partial fun dzLoopOpen(x: &mut Nx, hv: &mut Buf<U8>, n: U64, blks: &mut Buf<U64>): U64 {
-  val iv = dzHVar(hv, VT_I64)
-  x.vset(iv, x.konst(VT_I64, 0u64))
-  val head = x.newBlk()
-  val body = x.newBlk()
-  val exit = x.newBlk()
-  x.br(head)
-  x.label(head)
-  x.cbr(x.icmp(b"ult", x.vget(VT_I64, iv), n), body, exit)
-  x.label(body)
+partial fun dzLoopOpen(dz: &mut Dz, n: U64, blks: &mut Buf<U64>): U64 {
+  val iv = dzHVar(dz.vars, VT_I64)
+  dz.x.vset(iv, dz.x.konst(VT_I64, 0u64))
+  val head = dz.x.newBlk()
+  val body = dz.x.newBlk()
+  val exit = dz.x.newBlk()
+  dz.x.br(head)
+  dz.x.label(head)
+  dz.x.cbr(dz.x.icmp(b"ult", dz.x.vget(VT_I64, iv), n), body, exit)
+  dz.x.label(body)
   blks.push(head)
   blks.push(exit)
   iv
 }
 
-partial fun dzLoopEnd(x: &mut Nx, iv: U64, blks: &mut Buf<U64>) {
+partial fun dzLoopEnd(dz: &mut Dz, iv: U64, blks: &mut Buf<U64>) {
   val exit = blks[blks.len - 1u64]
   val head = blks[blks.len - 2u64]
   blks.pop()
   blks.pop()
-  x.vset(iv, x.op2(b"add", VT_I64, x.vget(VT_I64, iv), x.konst(VT_I64, 1u64)))
-  x.br(head)
-  x.label(exit)
+  dz.x.vset(iv, dz.x.op2(b"add", VT_I64, dz.x.vget(VT_I64, iv), dz.x.konst(VT_I64, 1u64)))
+  dz.x.br(head)
+  dz.x.label(exit)
 }
 
-partial fun dzShowVal(c: &mut Ctx, e: &mut Em, x: &mut Nx, gl: &mut Buf<U8>, hv: &mut Buf<U8>, v: U64, t: U32, depth: U64) {
+partial fun dzShowVal(c: &mut Ctx, e: &mut Em, dz: &mut Dz, v: U64, t: U32, depth: U64) {
   if (depth == 0u64) {
-    dzLit(x, gl, b"?")
+    dzLit(dz, b"?")
     return
   }
   if (t == TY_UNIT || t == TY_NEVER) {
-    dzLit(x, gl, b"()")
+    dzLit(dz, b"()")
     return
   }
   if (t == TY_BOOL) {
-    dzCall1(x, b"__rt_print_bool", v)
+    dzCall1(dz, b"__rt_print_bool", v)
     return
   }
   if (t == TY_F64) {
-    dzCall1(x, b"__rt_print_fbits", x.op1(b"bitcast", VT_I64, v))
+    dzCall1(dz, b"__rt_print_fbits", dz.x.op1(b"bitcast", VT_I64, v))
     return
   }
   if (t == TY_F32) {
-    dzCall1(x, b"__rt_print_f32bits", x.op1(b"zext", VT_I64, x.op1(b"bitcast", VT_I32, v)))
+    dzCall1(dz, b"__rt_print_f32bits", dz.x.op1(b"zext", VT_I64, dz.x.op1(b"bitcast", VT_I32, v)))
     return
   }
   if (isIntTy(t) && intBits(t) <= 64u64) {
-    if (isSignedTy(t)) { dzCall1(x, b"__rt_print_i64", if (intBits(t) < 64u64) x.op1(b"sext", VT_I64, v) else v) }
-    else { dzCall1(x, b"__rt_print_u64_raw", if (intBits(t) < 64u64) x.op1(b"zext", VT_I64, v) else v) }
+    if (isSignedTy(t)) { dzCall1(dz, b"__rt_print_i64", if (intBits(t) < 64u64) dz.x.op1(b"sext", VT_I64, v) else v) }
+    else { dzCall1(dz, b"__rt_print_u64_raw", if (intBits(t) < 64u64) dz.x.op1(b"zext", VT_I64, v) else v) }
     return
   }
   var blks = Buf<U64>()
   if (t == TY_BYTES || t == TY_STRING) {
-    val n = x.load(NR_I64, v, 8u64)
-    val d = x.load(NR_I64, v, 0u64)
+    val n = dz.x.load(NR_I64, v, 8u64)
+    val d = dz.x.load(NR_I64, v, 0u64)
     var q0 = Bytes()
     if (t == TY_BYTES) { q0.push(120u8) }
     q0.push(34u8)
-    dzLit(x, gl, q0)
-    val iv = dzLoopOpen(x, hv, n, blks)
-    val ch = x.op1(b"zext", VT_I64, x.load(NR_I8, x.op2(b"add", VT_I64, d, x.vget(VT_I64, iv)), 0u64))
+    dzLit(dz, q0)
+    val iv = dzLoopOpen(dz, n, blks)
+    val ch = dz.x.op1(b"zext", VT_I64, dz.x.load(NR_I8, dz.x.op2(b"add", VT_I64, d, dz.x.vget(VT_I64, iv)), 0u64))
     if (t == TY_BYTES) {
       var ha = Buf<U64>()
-      ha.push(x.konst(VT_I64, 1u64))
       ha.push(ch)
-      ha.push(x.konst(VT_I64, 2u64))
-      val r = x.callNamed(b"__rt_print_hex", VT_NONE, ha)
+      ha.push(dz.x.konst(VT_I64, 2u64))
+      dzOutCall(dz, b"__rt_print_hex", ha)
     } else {
       var ea = Buf<U64>()
       ea.push(ch)
-      val r = x.callNamed(b"nat_show_char", VT_NONE, ea)
+      dzOutCall(dz, b"nat_show_char", ea)
     }
-    dzLoopEnd(x, iv, blks)
+    dzLoopEnd(dz, iv, blks)
     var q1 = Bytes()
     q1.push(34u8)
-    dzLit(x, gl, q1)
+    dzLit(dz, q1)
     return
   }
   if (dzIsBuf(e, t)) {
     val el = e.ta(t)
-    val n = x.load(NR_I64, v, 8u64)
-    val d = x.load(NR_I64, v, 0u64)
-    dzLit(x, gl, if (e.tk(t) == K_BUF) b"Buf[" else b"[")
+    val n = dz.x.load(NR_I64, v, 8u64)
+    val d = dz.x.load(NR_I64, v, 0u64)
+    dzLit(dz, if (e.tk(t) == K_BUF) b"Buf[" else b"[")
     val esz = if (dzScalar(el)) dzEsz(el) else r8(dzSize(c, e, el, 16u64))
-    val iv = dzLoopOpen(x, hv, n, blks)
-    val bsep = x.newBlk()
-    val bel = x.newBlk()
-    x.cbr(x.icmp(b"ne", x.vget(VT_I64, iv), x.konst(VT_I64, 0u64)), bsep, bel)
-    x.label(bsep)
-    dzLit(x, gl, b", ")
-    x.br(bel)
-    x.label(bel)
-    val a = x.op2(b"add", VT_I64, d, x.op2(b"mul", VT_I64, x.vget(VT_I64, iv), x.konst(VT_I64, esz)))
-    val ev = dzHLoad(c, e, x, a, el)
-    dzShowVal(c, e, x, gl, hv, ev, el, depth - 1u64)
-    dzLoopEnd(x, iv, blks)
-    dzLit(x, gl, b"]")
+    val iv = dzLoopOpen(dz, n, blks)
+    val bsep = dz.x.newBlk()
+    val bel = dz.x.newBlk()
+    dz.x.cbr(dz.x.icmp(b"ne", dz.x.vget(VT_I64, iv), dz.x.konst(VT_I64, 0u64)), bsep, bel)
+    dz.x.label(bsep)
+    dzLit(dz, b", ")
+    dz.x.br(bel)
+    dz.x.label(bel)
+    val a = dz.x.op2(b"add", VT_I64, d, dz.x.op2(b"mul", VT_I64, dz.x.vget(VT_I64, iv), dz.x.konst(VT_I64, esz)))
+    val ev = dzHLoad(c, e, dz, a, el)
+    dzShowVal(c, e, dz, ev, el, depth - 1u64)
+    dzLoopEnd(dz, iv, blks)
+    dzLit(dz, b"]")
     return
   }
   val ag = dzAgg(c, e, t)
   if (ag == AG_W128) {
     var pa = Buf<U64>()
-    pa.push(x.konst(VT_I64, 1u64))
-    pa.push(x.load(NR_I64, v, 0u64))
-    pa.push(x.load(NR_I64, v, 8u64))
-    val r = x.callNamed(if (t == TY_I128) b"__rt_print_i128" else b"__rt_print_u128", VT_NONE, pa)
+    pa.push(dz.x.load(NR_I64, v, 0u64))
+    pa.push(dz.x.load(NR_I64, v, 8u64))
+    dzOutCall(dz, if (t == TY_I128) b"__rt_print_i128" else b"__rt_print_u128", pa)
     return
   }
   if (ag == AG_REC) {
     if (e.tk(t) == K_DATA) {
       var nm = Bytes()
       c.appendDeclName(nm, e.ta(t))
-      dzLit(x, gl, nm)
+      dzLit(dz, nm)
     }
-    dzLit(x, gl, b"(")
+    dzLit(dz, b"(")
     var cts = Buf<U32>()
     compTypes(c, e, t, 0u64, cts)
     for (i in 0u64 until cts.len) {
-      if (i > 0u64) { dzLit(x, gl, b", ") }
+      if (i > 0u64) { dzLit(dz, b", ") }
       val off = dzOff(c, e, t, 0u64, i)
-      val a = if (off == 0u64) v else x.op2(b"add", VT_I64, v, x.konst(VT_I64, off))
-      val cv = dzHLoad(c, e, x, a, cts[i])
-      dzShowVal(c, e, x, gl, hv, cv, cts[i], depth - 1u64)
+      val a = if (off == 0u64) v else dz.x.op2(b"add", VT_I64, v, dz.x.konst(VT_I64, off))
+      val cv = dzHLoad(c, e, dz, a, cts[i])
+      dzShowVal(c, e, dz, cv, cts[i], depth - 1u64)
     }
-    dzLit(x, gl, b")")
+    dzLit(dz, b")")
     return
   }
   if (ag == AG_OPT || ag == AG_RES || ag == AG_ENUM || ag == AG_TAG) {
-    val tag = if (ag == AG_TAG) v else x.load(NR_I64, v, 0u64)
-    val bj = x.newBlk()
+    val tag = if (ag == AG_TAG) v else dz.x.load(NR_I64, v, 0u64)
+    val bj = dz.x.newBlk()
     var nv = 2u64
     var enm = Bytes()
     if (ag == AG_ENUM || ag == AG_TAG) {
@@ -2759,10 +2792,10 @@ partial fun dzShowVal(c: &mut Ctx, e: &mut Em, x: &mut Nx, gl: &mut Buf<U8>, hv:
       c.appendDeclName(enm, e.ta(t))
     }
     for (vi in 0u64 until nv) {
-      val bt = x.newBlk()
-      val bn = x.newBlk()
-      x.cbr(x.icmp(b"eq", tag, x.konst(VT_I64, vi)), bt, bn)
-      x.label(bt)
+      val bt = dz.x.newBlk()
+      val bn = dz.x.newBlk()
+      dz.x.cbr(dz.x.icmp(b"eq", tag, dz.x.konst(VT_I64, vi)), bt, bn)
+      dz.x.label(bt)
       var head = Bytes()
       var cts = Buf<U32>()
       var offs = Buf<U64>()
@@ -2788,81 +2821,81 @@ partial fun dzShowVal(c: &mut Ctx, e: &mut Em, x: &mut Nx, gl: &mut Buf<U8>, hv:
           }
         }
       }
-      dzLit(x, gl, head)
+      dzLit(dz, head)
       if (cts.len > 0u64) {
-        dzLit(x, gl, b"(")
+        dzLit(dz, b"(")
         for (i in 0u64 until cts.len) {
-          if (i > 0u64) { dzLit(x, gl, b", ") }
-          val a = x.op2(b"add", VT_I64, v, x.konst(VT_I64, offs[i]))
-          val cv = dzHLoad(c, e, x, a, cts[i])
-          dzShowVal(c, e, x, gl, hv, cv, cts[i], depth - 1u64)
+          if (i > 0u64) { dzLit(dz, b", ") }
+          val a = dz.x.op2(b"add", VT_I64, v, dz.x.konst(VT_I64, offs[i]))
+          val cv = dzHLoad(c, e, dz, a, cts[i])
+          dzShowVal(c, e, dz, cv, cts[i], depth - 1u64)
         }
-        dzLit(x, gl, b")")
+        dzLit(dz, b")")
       }
-      x.br(bj)
-      x.label(bn)
+      dz.x.br(bj)
+      dz.x.label(bn)
     }
-    if (ag == AG_ENUM || ag == AG_TAG) { dzLit(x, gl, enm) }
-    if (ag == AG_ENUM || ag == AG_TAG) { dzLit(x, gl, b".?") }
-    x.br(bj)
-    x.label(bj)
+    if (ag == AG_ENUM || ag == AG_TAG) { dzLit(dz, enm) }
+    if (ag == AG_ENUM || ag == AG_TAG) { dzLit(dz, b".?") }
+    dz.x.br(bj)
+    dz.x.label(bj)
     return
   }
-  dzLit(x, gl, b"?")
+  dzLit(dz, b"?")
 }
 
 // fun @nat_show_char(i64): one byte of a String as `clever run` prints it (escapes)
-partial fun dzShowCharFn(out: &mut Buf<U8>, gl: &mut Buf<U8>) {
-  var x = newNx()
-  x.regs[7u64] = 1000000u64
+partial fun dzShowCharFn(out: &mut Buf<U8>, dz: &mut Dz) {
+  // (its literal globals are numbered past the entry's)
+  dz.x.regs[NX_GBASE] = 2500000u64
   out.append(b"fun @nat_show_char(i64): void {\n")
-  x.label(0u64)
-  val ch = x.def()
-  x.body.append(b"param i64 #0\n")
+  dz.x.label(0u64)
+  val ch = dz.x.def()
+  dz.x.body.append(b"param i64 #0\n")
   val codes = [34u64, 92u64, 10u64, 13u64, 9u64, 8u64, 12u64]
   val escs = [34u8, 92u8, 110u8, 114u8, 116u8, 98u8, 102u8]
   for (i in 0u64 until 7u64) {
-    val bt = x.newBlk()
-    val bn = x.newBlk()
-    x.cbr(x.icmp(b"eq", ch, x.konst(VT_I64, codes[i])), bt, bn)
-    x.label(bt)
+    val bt = dz.x.newBlk()
+    val bn = dz.x.newBlk()
+    dz.x.cbr(dz.x.icmp(b"eq", ch, dz.x.konst(VT_I64, codes[i])), bt, bn)
+    dz.x.label(bt)
     var lit = Bytes()
     lit.push(92u8)
     lit.push(escs[i])
-    dzLit(x, gl, lit)
-    x.body.append(b"    ret\n")
-    x.regs[NX_DEAD] = 1u64
-    x.label(bn)
+    dzLit(dz, lit)
+    dz.x.body.append(b"    ret\n")
+    dz.x.regs[NX_DEAD] = 1u64
+    dz.x.label(bn)
   }
-  val bc = x.newBlk()
-  val bp = x.newBlk()
-  x.cbr(x.icmp(b"ult", ch, x.konst(VT_I64, 32u64)), bc, bp)
-  x.label(bc)
+  val bc = dz.x.newBlk()
+  val bp = dz.x.newBlk()
+  dz.x.cbr(dz.x.icmp(b"ult", ch, dz.x.konst(VT_I64, 32u64)), bc, bp)
+  dz.x.label(bc)
   var u = Bytes()
   u.push(92u8)
   u.append(b"u00")
-  dzLit(x, gl, u)
+  dzLit(dz, u)
   var ha = Buf<U64>()
-  ha.push(x.konst(VT_I64, 1u64))
+  ha.push(dz.x.konst(VT_I64, 1u64))
   ha.push(ch)
-  ha.push(x.konst(VT_I64, 2u64))
-  val r = x.callNamed(b"__rt_print_hex", VT_NONE, ha)
-  x.body.append(b"    ret\n")
-  x.regs[NX_DEAD] = 1u64
-  x.label(bp)
+  ha.push(dz.x.konst(VT_I64, 2u64))
+  val r = dz.x.callNamed(b"__rt_print_hex", VT_NONE, ha)
+  dz.x.body.append(b"    ret\n")
+  dz.x.regs[NX_DEAD] = 1u64
+  dz.x.label(bp)
   // the byte itself, through a stack slot
-  x.decls.append(b"  slot #0 size 8 align 8\n")
-  val sa = x.def()
-  x.body.append(b"slotaddr i64 #0\n")
-  x.store(x.op1(b"trunc", NT_I8, ch), sa, 0u64)
+  dz.x.decls.append(b"  slot #0 size 8 align 8\n")
+  val sa = dz.x.def()
+  dz.x.body.append(b"slotaddr i64 #0\n")
+  dz.x.store(dz.x.op1(b"trunc", NT_I8, ch), sa, 0u64)
   var wa = Buf<U64>()
-  wa.push(x.konst(VT_I64, 1u64))
+  wa.push(dz.x.konst(VT_I64, 1u64))
   wa.push(sa)
-  wa.push(x.konst(VT_I64, 1u64))
-  val w = x.callNamed(b"__rt_write", VT_I64, wa)
-  x.body.append(b"    ret\n")
-  out.append(x.decls)
-  out.append(x.body)
+  wa.push(dz.x.konst(VT_I64, 1u64))
+  val w = dz.x.callNamed(b"__rt_write", VT_I64, wa)
+  dz.x.body.append(b"    ret\n")
+  out.append(dz.x.decls)
+  out.append(dz.x.body)
   out.append(b"}\n")
 }
 
@@ -3668,4 +3701,395 @@ partial fun dzConv128(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, recv: U32, f
   }
   if (bits == 64u64) { return lo }
   dz.x.op1(b"trunc", dzTyI(to), lo)
+}
+
+// the appending forms of the value printer (string templates): NatIR text, emitted once
+partial fun dzAppHelpers(out: &mut Buf<U8>) {
+  out.append(b"fun @nat_app_byte(i64, i64): void {\n")
+  out.append(b"  slot #0 size 8 align 8\n")
+  out.append(b"  b0:\n")
+  out.append(b"    %1 = param i64 #0\n")
+  out.append(b"    %2 = param i64 #1\n")
+  out.append(b"    %3 = slotaddr i64 #0\n")
+  out.append(b"    %4 = trunc i8 %2\n")
+  out.append(b"    store #0 %4, %3\n")
+  out.append(b"    %5 = const i64 #1\n")
+  out.append(b"    call @__rt_buf_append %1, %3, %5, %5\n")
+  out.append(b"    ret\n")
+  out.append(b"}\n")
+  out.append(b"fun @nat_app_u64(i64, i64): void {\n")
+  out.append(b"  slot #0 size 24 align 8\n")
+  out.append(b"  var #0 i64\n")
+  out.append(b"  var #1 i64\n")
+  out.append(b"  b0:\n")
+  out.append(b"    %1 = param i64 #0\n")
+  out.append(b"    %2 = param i64 #1\n")
+  out.append(b"    %3 = slotaddr i64 #0\n")
+  out.append(b"    %4 = const i64 #24\n")
+  out.append(b"    vset #0 %4\n")
+  out.append(b"    vset #1 %2\n")
+  out.append(b"    %5 = const i64 #0\n")
+  out.append(b"    %6 = icmp i1 eq %2, %5\n")
+  out.append(b"    cbr %6, b1, b2\n")
+  out.append(b"  b1:\n")
+  out.append(b"    %7 = const i64 #23\n")
+  out.append(b"    vset #0 %7\n")
+  out.append(b"    %8 = const i8 #48\n")
+  out.append(b"    store #23 %8, %3\n")
+  out.append(b"    br b4\n")
+  out.append(b"  b2:\n")
+  out.append(b"    %9 = vget i64 #1\n")
+  out.append(b"    %10 = icmp i1 ne %9, %5\n")
+  out.append(b"    cbr %10, b3, b4\n")
+  out.append(b"  b3:\n")
+  out.append(b"    %11 = vget i64 #0\n")
+  out.append(b"    %12 = const i64 #1\n")
+  out.append(b"    %13 = sub i64 %11, %12\n")
+  out.append(b"    vset #0 %13\n")
+  out.append(b"    %14 = vget i64 #1\n")
+  out.append(b"    %15 = const i64 #10\n")
+  out.append(b"    %16 = urem i64 %14, %15\n")
+  out.append(b"    %17 = udiv i64 %14, %15\n")
+  out.append(b"    vset #1 %17\n")
+  out.append(b"    %18 = const i64 #48\n")
+  out.append(b"    %19 = add i64 %16, %18\n")
+  out.append(b"    %20 = trunc i8 %19\n")
+  out.append(b"    %21 = add i64 %3, %13\n")
+  out.append(b"    store #0 %20, %21\n")
+  out.append(b"    br b2\n")
+  out.append(b"  b4:\n")
+  out.append(b"    %22 = vget i64 #0\n")
+  out.append(b"    %23 = add i64 %3, %22\n")
+  out.append(b"    %24 = sub i64 %4, %22\n")
+  out.append(b"    %25 = const i64 #1\n")
+  out.append(b"    call @__rt_buf_append %1, %23, %24, %25\n")
+  out.append(b"    ret\n")
+  out.append(b"}\n")
+  out.append(b"fun @nat_app_i64(i64, i64): void {\n")
+  out.append(b"  b0:\n")
+  out.append(b"    %1 = param i64 #0\n")
+  out.append(b"    %2 = param i64 #1\n")
+  out.append(b"    %3 = const i64 #0\n")
+  out.append(b"    %4 = icmp i1 slt %2, %3\n")
+  out.append(b"    cbr %4, b1, b2\n")
+  out.append(b"  b1:\n")
+  out.append(b"    %5 = const i64 #45\n")
+  out.append(b"    call @nat_app_byte %1, %5\n")
+  out.append(b"    %6 = sub i64 %3, %2\n")
+  out.append(b"    call @nat_app_u64 %1, %6\n")
+  out.append(b"    ret\n")
+  out.append(b"  b2:\n")
+  out.append(b"    call @nat_app_u64 %1, %2\n")
+  out.append(b"    ret\n")
+  out.append(b"}\n")
+  out.append(b"fun @nat_app_bool(i64, i1): void {\n")
+  out.append(b"  b0:\n")
+  out.append(b"    %1 = param i64 #0\n")
+  out.append(b"    %2 = param i1 #1\n")
+  out.append(b"    %9 = const i64 #1\n")
+  out.append(b"    cbr %2, b1, b2\n")
+  out.append(b"  b1:\n")
+  out.append(b"    %3 = gaddr i64 #4000000\n")
+  out.append(b"    %4 = const i64 #4\n")
+  out.append(b"    call @__rt_buf_append %1, %3, %4, %9\n")
+  out.append(b"    ret\n")
+  out.append(b"  b2:\n")
+  out.append(b"    %5 = gaddr i64 #4000001\n")
+  out.append(b"    %6 = const i64 #5\n")
+  out.append(b"    call @__rt_buf_append %1, %5, %6, %9\n")
+  out.append(b"    ret\n")
+  out.append(b"}\n")
+  out.append(b"fun @nat_app_hex(i64, i64, i64): void {\n")
+  out.append(b"  var #0 i64\n")
+  out.append(b"  b0:\n")
+  out.append(b"    %1 = param i64 #0\n")
+  out.append(b"    %2 = param i64 #1\n")
+  out.append(b"    %3 = param i64 #2\n")
+  out.append(b"    %4 = const i64 #0\n")
+  out.append(b"    vset #0 %4\n")
+  out.append(b"    br b1\n")
+  out.append(b"  b1:\n")
+  out.append(b"    %5 = vget i64 #0\n")
+  out.append(b"    %6 = icmp i1 ult %5, %3\n")
+  out.append(b"    cbr %6, b2, b3\n")
+  out.append(b"  b2:\n")
+  out.append(b"    %7 = const i64 #1\n")
+  out.append(b"    %8 = sub i64 %3, %7\n")
+  out.append(b"    %9 = sub i64 %8, %5\n")
+  out.append(b"    %10 = const i64 #4\n")
+  out.append(b"    %11 = mul i64 %9, %10\n")
+  out.append(b"    %12 = lshr i64 %2, %11\n")
+  out.append(b"    %13 = const i64 #15\n")
+  out.append(b"    %14 = and i64 %12, %13\n")
+  out.append(b"    %15 = const i64 #10\n")
+  out.append(b"    %16 = icmp i1 ult %14, %15\n")
+  out.append(b"    %17 = const i64 #48\n")
+  out.append(b"    %18 = const i64 #87\n")
+  out.append(b"    %19 = select i64 %16, %17, %18\n")
+  out.append(b"    %20 = add i64 %14, %19\n")
+  out.append(b"    call @nat_app_byte %1, %20\n")
+  out.append(b"    %21 = add i64 %5, %7\n")
+  out.append(b"    vset #0 %21\n")
+  out.append(b"    br b1\n")
+  out.append(b"  b3:\n")
+  out.append(b"    ret\n")
+  out.append(b"}\n")
+  out.append(b"fun @nat_app_fbits(i64, i64): void {\n")
+  out.append(b"  b0:\n")
+  out.append(b"    %1 = param i64 #0\n")
+  out.append(b"    %2 = param i64 #1\n")
+  out.append(b"    %3 = gaddr i64 #4000002\n")
+  out.append(b"    %4 = const i64 #6\n")
+  out.append(b"    %5 = const i64 #1\n")
+  out.append(b"    call @__rt_buf_append %1, %3, %4, %5\n")
+  out.append(b"    %6 = const i64 #16\n")
+  out.append(b"    call @nat_app_hex %1, %2, %6\n")
+  out.append(b"    ret\n")
+  out.append(b"}\n")
+  out.append(b"fun @nat_app_f32bits(i64, i64): void {\n")
+  out.append(b"  b0:\n")
+  out.append(b"    %1 = param i64 #0\n")
+  out.append(b"    %2 = param i64 #1\n")
+  out.append(b"    %3 = gaddr i64 #4000003\n")
+  out.append(b"    %4 = const i64 #6\n")
+  out.append(b"    %5 = const i64 #1\n")
+  out.append(b"    call @__rt_buf_append %1, %3, %4, %5\n")
+  out.append(b"    %6 = const i64 #8\n")
+  out.append(b"    call @nat_app_hex %1, %2, %6\n")
+  out.append(b"    ret\n")
+  out.append(b"}\n")
+  out.append(b"fun @nat_app_u128(i64, i64, i64): void {\n")
+  out.append(b"  slot #0 size 24 align 8\n")
+  out.append(b"  var #0 i64\n")
+  out.append(b"  var #1 i64\n")
+  out.append(b"  b0:\n")
+  out.append(b"    %1 = param i64 #0\n")
+  out.append(b"    %2 = param i64 #1\n")
+  out.append(b"    %3 = param i64 #2\n")
+  out.append(b"    %4 = const i64 #0\n")
+  out.append(b"    %5 = icmp i1 eq %3, %4\n")
+  out.append(b"    cbr %5, b1, b2\n")
+  out.append(b"  b1:\n")
+  out.append(b"    call @nat_app_u64 %1, %2\n")
+  out.append(b"    ret\n")
+  out.append(b"  b2:\n")
+  out.append(b"    %6 = const i64 #10000000000000000000\n")
+  out.append(b"    %7 = call i64 @__rt_udiv128 %2, %3, %6, %4\n")
+  out.append(b"    %8 = res2 i64 #1 %7\n")
+  out.append(b"    %9 = res2 i64 #2 %7\n")
+  out.append(b"    call @nat_app_u128 %1, %7, %8\n")
+  out.append(b"    %10 = slotaddr i64 #0\n")
+  out.append(b"    %11 = const i64 #19\n")
+  out.append(b"    vset #0 %11\n")
+  out.append(b"    vset #1 %9\n")
+  out.append(b"    br b3\n")
+  out.append(b"  b3:\n")
+  out.append(b"    %12 = vget i64 #0\n")
+  out.append(b"    %13 = icmp i1 ne %12, %4\n")
+  out.append(b"    cbr %13, b4, b5\n")
+  out.append(b"  b4:\n")
+  out.append(b"    %14 = const i64 #1\n")
+  out.append(b"    %15 = sub i64 %12, %14\n")
+  out.append(b"    vset #0 %15\n")
+  out.append(b"    %16 = vget i64 #1\n")
+  out.append(b"    %17 = const i64 #10\n")
+  out.append(b"    %18 = urem i64 %16, %17\n")
+  out.append(b"    %19 = udiv i64 %16, %17\n")
+  out.append(b"    vset #1 %19\n")
+  out.append(b"    %20 = const i64 #48\n")
+  out.append(b"    %21 = add i64 %18, %20\n")
+  out.append(b"    %22 = trunc i8 %21\n")
+  out.append(b"    %23 = add i64 %10, %15\n")
+  out.append(b"    store #0 %22, %23\n")
+  out.append(b"    br b3\n")
+  out.append(b"  b5:\n")
+  out.append(b"    %24 = const i64 #1\n")
+  out.append(b"    call @__rt_buf_append %1, %10, %11, %24\n")
+  out.append(b"    ret\n")
+  out.append(b"}\n")
+  out.append(b"fun @nat_app_i128(i64, i64, i64): void {\n")
+  out.append(b"  b0:\n")
+  out.append(b"    %1 = param i64 #0\n")
+  out.append(b"    %2 = param i64 #1\n")
+  out.append(b"    %3 = param i64 #2\n")
+  out.append(b"    %4 = const i64 #0\n")
+  out.append(b"    %5 = icmp i1 slt %3, %4\n")
+  out.append(b"    cbr %5, b1, b2\n")
+  out.append(b"  b1:\n")
+  out.append(b"    %6 = const i64 #45\n")
+  out.append(b"    call @nat_app_byte %1, %6\n")
+  out.append(b"    %7 = call i64 @__rt_neg128 %2, %3\n")
+  out.append(b"    %8 = res2 i64 #1 %7\n")
+  out.append(b"    call @nat_app_u128 %1, %7, %8\n")
+  out.append(b"    ret\n")
+  out.append(b"  b2:\n")
+  out.append(b"    call @nat_app_u128 %1, %2, %3\n")
+  out.append(b"    ret\n")
+  out.append(b"}\n")
+  out.append(b"fun @nat_app_char(i64, i64): void {\n")
+  out.append(b"  b0:\n")
+  out.append(b"    %1 = param i64 #0\n")
+  out.append(b"    %2 = param i64 #1\n")
+  out.append(b"    %3 = const i64 #92\n")
+  out.append(b"    %4 = const i64 #34\n")
+  out.append(b"    %5 = icmp i1 eq %2, %4\n")
+  out.append(b"    cbr %5, b1, b2\n")
+  out.append(b"  b1:\n")
+  out.append(b"    call @nat_app_byte %1, %3\n")
+  out.append(b"    call @nat_app_byte %1, %4\n")
+  out.append(b"    ret\n")
+  out.append(b"  b2:\n")
+  out.append(b"    %6 = icmp i1 eq %2, %3\n")
+  out.append(b"    cbr %6, b3, b4\n")
+  out.append(b"  b3:\n")
+  out.append(b"    call @nat_app_byte %1, %3\n")
+  out.append(b"    call @nat_app_byte %1, %3\n")
+  out.append(b"    ret\n")
+  out.append(b"  b4:\n")
+  out.append(b"    %7 = const i64 #10\n")
+  out.append(b"    %8 = icmp i1 eq %2, %7\n")
+  out.append(b"    cbr %8, b5, b6\n")
+  out.append(b"  b5:\n")
+  out.append(b"    %9 = const i64 #110\n")
+  out.append(b"    call @nat_app_byte %1, %3\n")
+  out.append(b"    call @nat_app_byte %1, %9\n")
+  out.append(b"    ret\n")
+  out.append(b"  b6:\n")
+  out.append(b"    %10 = const i64 #13\n")
+  out.append(b"    %11 = icmp i1 eq %2, %10\n")
+  out.append(b"    cbr %11, b7, b8\n")
+  out.append(b"  b7:\n")
+  out.append(b"    %12 = const i64 #114\n")
+  out.append(b"    call @nat_app_byte %1, %3\n")
+  out.append(b"    call @nat_app_byte %1, %12\n")
+  out.append(b"    ret\n")
+  out.append(b"  b8:\n")
+  out.append(b"    %13 = const i64 #9\n")
+  out.append(b"    %14 = icmp i1 eq %2, %13\n")
+  out.append(b"    cbr %14, b9, b10\n")
+  out.append(b"  b9:\n")
+  out.append(b"    %15 = const i64 #116\n")
+  out.append(b"    call @nat_app_byte %1, %3\n")
+  out.append(b"    call @nat_app_byte %1, %15\n")
+  out.append(b"    ret\n")
+  out.append(b"  b10:\n")
+  out.append(b"    %16 = const i64 #8\n")
+  out.append(b"    %17 = icmp i1 eq %2, %16\n")
+  out.append(b"    cbr %17, b11, b12\n")
+  out.append(b"  b11:\n")
+  out.append(b"    %18 = const i64 #98\n")
+  out.append(b"    call @nat_app_byte %1, %3\n")
+  out.append(b"    call @nat_app_byte %1, %18\n")
+  out.append(b"    ret\n")
+  out.append(b"  b12:\n")
+  out.append(b"    %19 = const i64 #12\n")
+  out.append(b"    %20 = icmp i1 eq %2, %19\n")
+  out.append(b"    cbr %20, b13, b14\n")
+  out.append(b"  b13:\n")
+  out.append(b"    %21 = const i64 #102\n")
+  out.append(b"    call @nat_app_byte %1, %3\n")
+  out.append(b"    call @nat_app_byte %1, %21\n")
+  out.append(b"    ret\n")
+  out.append(b"  b14:\n")
+  out.append(b"    %22 = const i64 #32\n")
+  out.append(b"    %23 = icmp i1 ult %2, %22\n")
+  out.append(b"    cbr %23, b15, b16\n")
+  out.append(b"  b15:\n")
+  out.append(b"    %24 = const i64 #117\n")
+  out.append(b"    %25 = const i64 #48\n")
+  out.append(b"    call @nat_app_byte %1, %3\n")
+  out.append(b"    call @nat_app_byte %1, %24\n")
+  out.append(b"    call @nat_app_byte %1, %25\n")
+  out.append(b"    call @nat_app_byte %1, %25\n")
+  out.append(b"    %26 = const i64 #2\n")
+  out.append(b"    call @nat_app_hex %1, %2, %26\n")
+  out.append(b"    ret\n")
+  out.append(b"  b16:\n")
+  out.append(b"    call @nat_app_byte %1, %2\n")
+  out.append(b"    ret\n")
+  out.append(b"}\n")
+  // their literals: "true", "false", "f64:0x", "f32:0x"
+  out.append(b"global #4000000 hex ")
+  out.push(34u8)
+  out.append(b"74727565")
+  out.push(34u8)
+  out.push(10u8)
+  out.append(b"global #4000001 hex ")
+  out.push(34u8)
+  out.append(b"66616c7365")
+  out.push(34u8)
+  out.push(10u8)
+  out.append(b"global #4000002 hex ")
+  out.push(34u8)
+  out.append(b"6636343a3078")
+  out.push(34u8)
+  out.push(10u8)
+  out.append(b"global #4000003 hex ")
+  out.push(34u8)
+  out.append(b"6633323a3078")
+  out.push(34u8)
+  out.push(10u8)
+}
+
+// "text ${x} more": a String built piece by piece (ints in decimal, Bool, String as is, Bytes in
+// hex, anything else as `clever run` shows it)
+partial fun dxTemplate(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32): U64 {
+  val h = dzBufNew(dz, dz.k64(0u64), 1u64)
+  val parts = c.a0(n)
+  for (i in 0u64 until c.listLen(parts)) {
+    val p = c.listAt(parts, i)
+    if (c.kindOf(p) == E_BYTES) {
+      val lid = c.a0(p).toU64()
+      var bs = Bytes()
+      for (q in 0u64 until c.litLen[lid].toU64()) { bs.push(c.lit[c.litOff[lid].toU64() + q]) }
+      if (bs.len > 0u64) {
+        val g = dzGlobalBytes(dz, bs)
+        val ga = dz.x.def()
+        dz.x.body.append(b"gaddr i64 #")
+        appendU64(dz.x.body, g)
+        dz.x.body.push(10u8)
+        var aa = Buf<U64>()
+        aa.push(h)
+        aa.push(ga)
+        aa.push(dz.k64(bs.len))
+        aa.push(dz.k64(1u64))
+        val r = dz.x.callNamed(b"__rt_buf_append", VT_NONE, aa)
+      }
+    } else {
+      val v = dx(c, e, dz, p, NONE)
+      val pt = dz.regs[DZ_TY].truncU32()
+      if (!dzOk(c, e, pt)) {
+        dz.bad(c, p, b"a template piece of a later slice")
+        return 0u64
+      }
+      if (v == 0u64 && dzTy(e, pt) != VT_NONE) { return 0u64 }
+      if (pt == TY_STRING) {
+        var aa = Buf<U64>()
+        aa.push(h)
+        aa.push(dz.x.load(NR_I64, v, 0u64))
+        aa.push(dz.x.load(NR_I64, v, 8u64))
+        aa.push(dz.k64(1u64))
+        val r = dz.x.callNamed(b"__rt_buf_append", VT_NONE, aa)
+      } else if (pt == TY_BYTES) {
+        // the bytes in hex, without quotes
+        val nb = dz.x.load(NR_I64, v, 8u64)
+        val d = dz.x.load(NR_I64, v, 0u64)
+        var blks = Buf<U64>()
+        val iv = dzLoopOpen(dz, nb, blks)
+        val ch = dz.x.op1(b"zext", VT_I64, dz.x.load(NR_I8, dz.x.op2(b"add", VT_I64, d, dz.x.vget(VT_I64, iv)), 0u64))
+        var ha = Buf<U64>()
+        ha.push(h)
+        ha.push(ch)
+        ha.push(dz.k64(2u64))
+        val r = dz.x.callNamed(b"nat_app_hex", VT_NONE, ha)
+        dzLoopEnd(dz, iv, blks)
+      } else {
+        dz.x.regs[NX_SINK] = h
+        dz.x.regs[NX_GBASE] = 3000000u64
+        dzShowVal(c, e, dz, v, pt, 8u64)
+        dz.x.regs[NX_SINK] = 0u64
+      }
+    }
+  }
+  h
 }

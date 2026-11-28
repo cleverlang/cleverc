@@ -10,6 +10,12 @@
 #                                         `clever c --require-noabort --tv=strict` (translation
 #                                         validation of its pipeline, @noabort(strict) bodies)
 #   exe|build|harness ... --verify-with-lean   run `verify` before the native build
+#   exe|build ... --sandbox [--link X.c]   the kernel enforces main's capabilities (Seatbelt /
+#                                         Landlock + seccomp; fail-closed, exit 70)
+#   c|exe ... --print-sandbox             the capabilities and the profile
+#   ... --no-zeroize-secrets | --dit      secret erasure off (on by default) / ARMv8.4 DIT
+#   secrets F [--verify-bin [--opt O1,O2,O3,Os] [--dit] [--json]]   the secret-data report;
+#                                         the AArch64 code check of its secret functions
 # Lean: CLEVER (the Lean `clever` binary).
 # Environment: CLEVERC_CORE (core binary), CLEVER_RUNTIME (runtime/ dir of cleverlang),
 #   CC (default clang), CFLAGS (default -O2), CLEVERC_CACHE (default ~/.cache/cleverc).
@@ -52,14 +58,44 @@ stdopt=""; [ -d "$STD" ] && stdopt="--std $(cd "$STD" && pwd -P | sed 's|^/||')"
 # the reference's intrinsic prelude (Clever/Prelude/hw.clvr, gpu.clvr)
 PRE=${CLEVER_PRELUDE:-$(dirname "$RT")/Clever/Prelude}
 [ -d "$PRE" ] && stdopt="$stdopt --prelude $(cd "$PRE" && pwd -P | sed 's|^/||')"
-files=""; out=""; orig=""
+files=""; out=""; orig=""; flags=""; links=""; levels="O3"; vbin=""; json=""; dit=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -o) out=$2; shift 2;;
     --verify-with-lean) verify=1; shift;;
+    --link) links="$links $2"; shift 2;;
+    --opt) levels=$(printf '%s' "$2" | tr ',' ' '); shift 2;;
+    --verify-bin) vbin=1; shift;;
+    --json) json=--json; shift;;
+    --dit) dit=--dit; flags="$flags --dit"; shift;;
+    --*) flags="$flags $1"; shift;;
     *) relv "$1"; files="$files $R"; orig="$orig $1"; shift;;
   esac
 done
+stdopt="$stdopt $flags"
+case "$cmd" in
+  secrets)
+    # `cleverc secrets F... [--verify-bin [--opt O1,O2,O3,Os] [--dit] [--json]]` (src/sec_hardening.clvr)
+    [ -n "$vbin" ] || { cd / && exec "$CORE" secrets $stdopt $files; }
+    if [ "$(uname -m)" != arm64 ] && [ "$(uname -m)" != aarch64 ]; then
+      echo "verify-bin: the instruction checks read AArch64 code; this machine is $(uname -m): nothing checked"; exit 2; fi
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/cleverc.XXXXXX"); tmp=$(cd "$tmp" && pwd -P)
+    trap 'rm -rf "$tmp"' EXIT
+    trel=$(printf '%s' "$tmp" | sed 's|^/||')
+    (cd / && "$CORE" lib $stdopt --secmeta $files -o "$trel/prog.c") || exit $?
+    { cat "$tmp/clv_prelude.h"
+      grep -v '^#include "clv_prelude.h"' "$tmp/clv_rt.c" | sed "s|^#include \"clever_io.c\"|#include \"$RT/clever_io.c\"|; s|^#include \"clever_heap.h\"|#include \"$RT/clever_heap.h\"|"
+      grep -v '^#include "clv_prelude.h"' "$tmp/prog.c"; } > "$tmp/one.c"
+    asms=""
+    for lv in $levels; do
+      lv=${lv#-}
+      $CC -std=gnu11 -fblocks -w -ffp-contract=off -$lv -S "$tmp/one.c" -o "$tmp/one.$lv.s" || exit 2
+      asms="$asms -$lv $trel/one.$lv.s"
+    done
+    [ -n "$json" ] || echo "verify-bin$orig: \$CC = $CC, levels:$(for l in $levels; do printf ' %s' "-${l#-}"; done)"
+    [ -n "$CLEVERC_KEEP_C" ] && { mkdir -p "$CLEVERC_KEEP_C"; cp "$tmp"/one* "$tmp"/prog.c.secmeta "$CLEVERC_KEEP_C"/; }
+    cd / && exec "$CORE" verify-asm "$trel/prog.c.secmeta" $dit $json $asms;;
+esac
 case "$cmd" in
   lib)
     # a C library: OUT.c (one translation unit: prelude, runtime, program, export wrappers)
@@ -98,14 +134,14 @@ case "$cmd" in
       if [ -s "$tmp/jobs.sh" ]; then
         tr '\n' '\0' < "$tmp/jobs.sh" | xargs -0 -n1 -P "$(sysctl -n hw.ncpu 2>/dev/null || nproc)" sh -c
       fi
-      $CC $objs -o "$out"
+      $CC $objs $links -o "$out"
       [ -n "$CLEVERC_KEEP_C" ] && { mkdir -p "$CLEVERC_KEEP_C"; cp "$tmp"/*.c "$tmp"/*.h "$CLEVERC_KEEP_C"/; }
     else
       sub=c; extra=""
       [ "$cmd" = harness ] && { sub=harness; extra="-DCLV_TRAP_STDOUT"; }
       (cd / && "$CORE" $sub $stdopt $files -o "$trel/prog.c") || exit $?
       [ -n "$CLEVERC_KEEP_C" ] && { mkdir -p "$CLEVERC_KEEP_C"; cp "$tmp"/*.c "$tmp"/*.h "$CLEVERC_KEEP_C"/; }
-      $CC $CFLAGS $extra -std=gnu11 -w -I"$RT" -I"$tmp" "$tmp/prog.c" "$tmp/clv_rt.c" -o "$out"
+      $CC $CFLAGS $extra -std=gnu11 -w -I"$RT" -I"$tmp" "$tmp/prog.c" "$tmp/clv_rt.c" $links -o "$out"
       [ -n "$CLEVERC_KEEP_C" ] && { mkdir -p "$CLEVERC_KEEP_C"; cp "$tmp"/*.c "$tmp"/*.h "$CLEVERC_KEEP_C"/; }
     fi
     exit 0;;

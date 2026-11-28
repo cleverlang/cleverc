@@ -53,13 +53,14 @@ partial fun secOfType(c: &Ctx, e: &Em, tn: U32, depth: U64): U8 decreases (depth
     val args = c.a1(tn)
     if (c.symIs(s, b"Secret")) { return SEC_LEAF }
     if ((s == S_Buf || s == S_Slice || c.symIs(s, b"Array")) && c.listLen(args) >= 1u64) {
-      if ((secOfType(c, e, c.listAt(args, 0u64), depth - 1u64) & SEC_LEAF) != 0u8) { return SEC_ELEMS }
+      // elements that are secret, or memory of secret elements (an array of secret arrays)
+      if (secOfType(c, e, c.listAt(args, 0u64), depth - 1u64) != 0u8) { return SEC_ELEMS }
     }
     if (s == S_Option && c.listLen(args) == 1u64) { return secOfType(c, e, c.listAt(args, 0u64), depth - 1u64) }
     return 0u8
   }
   if (k == T_ARRAY) {
-    if ((secOfType(c, e, c.a0(tn), depth - 1u64) & SEC_LEAF) != 0u8) { return SEC_ELEMS }
+    if (secOfType(c, e, c.a0(tn), depth - 1u64) != 0u8) { return SEC_ELEMS }
     return 0u8
   }
   if (k == T_OPT) { return secOfType(c, e, c.a0(tn), depth - 1u64) }
@@ -188,6 +189,8 @@ partial fun secOf(c: &mut Ctx, e: &mut Em, d: U64, n: U32): U8 decreases (d) {
     val m = c.a1(n)
     if (m == S_len || c.symIs(m, b"isEmpty")) { return 0u8 }
     val recv = c.a0(n)
+    // a view `x.sub(o, n)` holds the elements of `x`: its label
+    if (m == S_sub) { return secOf(c, e, d - 1u64, recv) }
     // a member function: its declared result
     if (!(c.kindOf(recv) == E_IDENT && e.findLocal(c.a0(recv)) == NONE.toU64())) {
       val rt = quietType(c, e, d - 1u64, recv, NONE)
@@ -282,6 +285,9 @@ partial fun secBin(c: &mut Ctx, e: &mut Em, d: U64, n: U32, op: U8) decreases (d
 
 // a value of label `got` where `want` is declared (`what` names the place)
 partial fun secFlow(c: &mut Ctx, n: U32, got: U8, want: U8, msg: &Bytes) {
+  // a whole secret value into memory whose every element is secret (an element of an array
+  // of secret arrays): nothing public receives it
+  if (got == SEC_LEAF && want == SEC_ELEMS) { return }
   if ((got & (0xFFu8 ^ want)) != 0u8) { secReject(c, n, b"no leak by typing", msg) }
 }
 

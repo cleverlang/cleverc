@@ -496,6 +496,8 @@ partial fun xCapCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, out: &mut 
     x.append(b"; uint64_t l_ = ioEnvLen(n_ ? CLV_DATA(n_) : (uint8_t *)\"\", clv_len(n_)); ")
     e.cType(x, rt)
     x.append(b" r_ = { .some = false }; if (l_ != UINT64_MAX) { r_.some = true; r_.v = 0; for (uint64_t k_ = 0; k_ < l_; k_++) { uint8_t c_ = (uint8_t)ioEnvByte(n_ ? CLV_DATA(n_) : (uint8_t *)\"\", clv_len(n_), k_); clv_bytes_append(&r_.v, &c_, 1); } } r_; })")
+  } else if (t == TY_NET) {
+    return xNetCall(c, e, d - 1u64, n, rp, pre, out)
   } else {
     c.errorNode(n, b"this capability member is not supported by cleverc")
     return TY_ERR

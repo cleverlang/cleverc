@@ -138,6 +138,7 @@ partial fun xMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mu
     }
   }
   if (c.symIs(m, b"copyFrom") && na == 1u64 && isSubView(c, recv)) { return xCopyFrom(c, e, d - 1u64, n, out) }
+  if (c.symIs(m, b"fill") && na == 1u64 && isSubView(c, recv)) { return xFillView(c, e, d - 1u64, n, out) }
   // the receiver's type (quietly)
   val oldQ = c.regs[R_QUIET]
   c.regs[R_QUIET] = 1u64
@@ -1020,6 +1021,21 @@ partial fun xBufMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, want: U3
     x.append(a)
     x.append(b", ")
     x.append(b)
+    x.append(b"))")
+    wrapPre(out, pre, x)
+    e.setPlace(false)
+    return TY_I32
+  }
+  if (m == S_compareTo && na == 1u64) {
+    // lexicographic over the elements: -1, 0, 1
+    var pre = Bytes()
+    var a = Bytes()
+    var b = Bytes()
+    xOperand(c, e, d - 1u64, recv, NONE, a, pre, true)
+    xOperand(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), t, b, pre, true)
+    var x = Bytes()
+    x.append(b"((int32_t)(")
+    cmpExpr(c, e, n, x, t, a, b)
     x.append(b"))")
     wrapPre(out, pre, x)
     e.setPlace(false)

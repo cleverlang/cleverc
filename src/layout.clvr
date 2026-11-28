@@ -292,13 +292,32 @@ partial fun cFieldName(c: &Ctx, out: &mut Buf<U8>, s: U32) {
 }
 
 // emit the C typedef of `t` (and of what it contains) once
+// the C typedef of `t` (and of the types it contains by value) into cTypes, once; element
+// types of buffers are completed after the outermost typedef (a buffer is a pointer), so a
+// record reached through a buffer of an enum that holds the record is declared first
 partial fun ensureType(c: &mut Ctx, e: &mut Em, d: U64, t: U32) decreases (d) {
+  e.regs[X_TYDEPTH] = e.regs[X_TYDEPTH] + 1u64
+  ensureType1(c, e, d - 1u64, t)
+  e.regs[X_TYDEPTH] = e.regs[X_TYDEPTH] - 1u64
+  if (e.regs[X_TYDEPTH] == 0u64) {
+    while (e.tyPend.len > 0u64) {
+      val p = e.tyPend[e.tyPend.len - 1u64]
+      e.tyPend.truncate(e.tyPend.len - 1u64)
+      e.regs[X_TYDEPTH] = 1u64
+      ensureType1(c, e, d - 1u64, p)
+      e.regs[X_TYDEPTH] = 0u64
+    }
+  }
+}
+
+partial fun ensureType1(c: &mut Ctx, e: &mut Em, d: U64, t: U32) decreases (d) {
   if (t.toU64() >= e.tyDone.len || e.tyDone[t.toU64()] != 0u8) { return }
   e.tyDone[t.toU64()] = 1u8
   val k = e.tk(t)
   var td = Bytes()
   if (k == K_BUF || k == K_MAP || k == K_SET) {
-    ensureType(c, e, d - 1u64, e.ta(t))
+    // a buffer is a pointer: its element type is completed after the enclosing typedef
+    e.tyPend.push(e.ta(t))
   } else if (k == K_VEC) {
     vecTypedef(e, t, td)
   } else if (k == K_FN) {

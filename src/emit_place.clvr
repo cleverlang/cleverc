@@ -299,7 +299,7 @@ partial fun xField(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut
   }
   var x = Bytes()
   val ft = fieldOfPlace(c, e, d - 1u64, n, bt, b, x)
-  if (place) {
+  if (place && pre.len == 0u64) {
     out.append(x)
     return ft
   }
@@ -852,4 +852,43 @@ partial fun chunkLen(c: &Ctx, e: &Em, li: U64, s: U32, out: &mut Buf<U8>) {
 partial fun chunkElem(e: &Em, li: U64): U32 {
   val t = e.lTy[li]
   if (e.tk(t) == K_ARRAY) e.ta(t) else e.bufElem(t)
+}
+
+// the field values of a constructor: as `xValuesInOrder`, except that when a field takes its
+// default, the fields are evaluated in order as locals named like the fields, so a default can
+// use the fields before it (`val nonce: U64 = free % 10u64`)
+partial fun xFieldValues(c: &mut Ctx, e: &mut Em, d: U64, fields: U32, slots: &Buf<U32>, items: &Buf<U32>, wants: &Buf<U32>, pre: &mut Buf<U8>, vals: &mut Buf<U8>, types: &mut Buf<U32>) decreases (d) {
+  var anyDefault = false
+  for (i in 0u64 until slots.len) {
+    if (slots[i] == NONE && i < c.listLen(fields) && c.a2(c.listAt(fields, i)) != NONE) { anyDefault = true }
+  }
+  if (!anyDefault) {
+    xValuesInOrder(c, e, d - 1u64, items, wants, pre, vals, types)
+    return
+  }
+  e.pushScope()
+  for (i in 0u64 until items.len) {
+    var v = Bytes()
+    val t = xVal(c, e, d - 1u64, items[i], wants[i], v)
+    types.push(t)
+    if (i > 0u64) { vals.append(b", ") }
+    val s = c.a0(c.listAt(fields, i))
+    if (e.isVoid(t)) {
+      pre.append(v)
+      pre.append(b"; ")
+      vals.append(b"0")
+      e.declLocal(s, t, LM_VAL)
+    } else {
+      ensureType(c, e, d - 1u64, t)
+      val cid = e.declLocal(s, t, LM_VAL)
+      e.cType(pre, t)
+      pre.push(32u8)
+      cLocal(c, pre, cid, s)
+      pre.append(b" = ")
+      pre.append(v)
+      pre.append(b"; ")
+      cLocal(c, vals, cid, s)
+    }
+  }
+  e.popScope()
 }

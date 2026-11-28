@@ -52,7 +52,8 @@ data Em(
   val lamAsg: Buf<U8>,
   val callFrom: Buf<U32>,
   val callTo: Buf<U32>,
-  val measFi: Buf<U32>
+  val measFi: Buf<U32>,
+  val tyPend: Buf<U32>
 )
 
 // emitter registers
@@ -69,6 +70,7 @@ const X_NERR0: U64 = 9u64
 const X_CSELF: U64 = 10u64    // the receiver type of a call of a trait's default method
 const X_STATICSELF: U64 = 11u64 // the type of a static call `T.m(..)`
 const X_HASLAMBDA: U64 = 12u64 // the function being emitted contains a lambda (its `var`s are `__block`)
+const X_TYDEPTH: U64 = 13u64  // nesting of ensureType (pending buffer element types)
 const X_COUNT: U64 = 16u64
 
 // local modes
@@ -86,7 +88,7 @@ partial fun newEm(): Em {
     Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Bytes(), Bytes(), Bytes(), Bytes(),
     Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(),
     Buf<U64>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(),
-    Buf<U64>(), Buf<U32>(), Buf<U32>(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>())
+    Buf<U64>(), Buf<U32>(), Buf<U32>(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>())
 }
 
 // ---- symbol-indexed tables -------------------------------------------------------------------

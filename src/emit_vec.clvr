@@ -1524,12 +1524,13 @@ partial fun xCopyFrom(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>
 // into a temporary buffer (in `pre`), passed, and copied back after the call (in `post`);
 // its length cannot change and nothing else can see it during the call. The argument
 // expression into `argv`; false when `a` is not such an argument.
-partial fun mutViewArg(c: &mut Ctx, e: &mut Em, d: U64, a: U32, pt: U32, pre: &mut Buf<U8>, argv: &mut Buf<U8>, post: &mut Buf<U8>): Bool decreases (d) {
+partial fun mutViewArg(c: &mut Ctx, e: &mut Em, d: U64, a: U32, pt: U32, wr: Bool, pre: &mut Buf<U8>, argv: &mut Buf<U8>, post: &mut Buf<U8>): Bool decreases (d) {
   if (e.tk(pt) == K_ARRAY && (e.isChunkIdent(c, a) || isSubView(c, a)) && !isHeap(c, e, d - 1u64, e.ta(pt))) {
-    // a chunk / view passed as `&mut Array<T, N>`: copied into an array and back
+    // a chunk / view passed as `&mut Array<T, N>` (or `&Array<T, N>`): copied into an array
+    // (and back)
     var p = Bytes()
     var ln = Bytes()
-    val got = elemPlace(c, e, d - 1u64, a, true, pre, p, ln)
+    val got = elemPlace(c, e, d - 1u64, a, wr, pre, p, ln)
     if (got == TY_ERR) { return true }
     if (got != e.ta(pt)) {
       mismatch(c, e, a, pt, got)
@@ -1555,13 +1556,15 @@ partial fun mutViewArg(c: &mut Ctx, e: &mut Em, d: U64, a: U32, pt: U32, pre: &m
     argv.append(b"&")
     cTmp(argv, k)
     argv.append(b"a")
-    post.append(b"memcpy(")
-    post.append(p)
-    post.append(b", ")
-    cTmp(post, k)
-    post.append(b"a.a, sizeof ")
-    cTmp(post, k)
-    post.append(b"a.a); ")
+    if (wr) {
+      post.append(b"memcpy(")
+      post.append(p)
+      post.append(b", ")
+      cTmp(post, k)
+      post.append(b"a.a, sizeof ")
+      cTmp(post, k)
+      post.append(b"a.a); ")
+    }
     return true
   }
   if (!e.isBufLike(pt)) { return false }
@@ -1633,4 +1636,34 @@ partial fun xArraySub(c: &mut Ctx, e: &mut Em, d: U64, n: U32, at: U32, out: &mu
   elemDupFn(c, e, d - 1u64, out, bt)
   out.append(b"); })")
   bt
+}
+
+// `X.sub(o, k).fill(v)`: every element of the view (scalars)
+partial fun xFillView(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  var pre = Bytes()
+  var p = Bytes()
+  var ln = Bytes()
+  val el = elemPlace(c, e, d - 1u64, c.a0(n), true, pre, p, ln)
+  if (el == TY_ERR) { return TY_ERR }
+  if (isHeap(c, e, d - 1u64, el)) {
+    c.errorNode(n, b"cleverc: `fill` of a view of heap elements is not supported")
+    return TY_ERR
+  }
+  var v = Bytes()
+  xVal(c, e, d - 1u64, c.a1(c.listAt(c.a2(n), 0u64)), el, v)
+  e.setPlace(false)
+  out.append(b"({ ")
+  e.cType(out, el)
+  out.append(b" v_ = ")
+  out.append(v)
+  out.append(b"; ")
+  out.append(pre)
+  out.append(b"for (uint64_t i_ = 0; i_ < ")
+  out.append(ln)
+  out.append(b"; i_++) ((")
+  e.cType(out, el)
+  out.append(b" *)")
+  out.append(p)
+  out.append(b")[i_] = v_; (void)0; })")
+  TY_UNIT
 }

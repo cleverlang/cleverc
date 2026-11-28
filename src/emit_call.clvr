@@ -358,7 +358,39 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
   var argv = Bytes()
   var post = Bytes()
   var nargs = 0u64
+  // evaluation follows the source order of the arguments (named arguments may come in any
+  // order); defaults last, in parameter order. Each argument's C text is kept per parameter.
+  var ord = Buf<U64>()
+  var key = Buf<U64>()
   for (i in 0u64 until np) {
+    var k = np + i + (c.listLen(args) + 1u64)
+    for (j in 0u64 until c.listLen(args)) {
+      if (slots[i] != NONE && c.a1(c.listAt(args, j)) == slots[i]) { k = j }
+    }
+    if (recv != NONE && i == 0u64) { k = 0u64 }
+    else if (recv != NONE && k < np + c.listLen(args) + 1u64) { k = k + 1u64 }
+    ord.push(i)
+    key.push(k)
+  }
+  for (a in 0u64 until np) {
+    for (b in a + 1u64 until np) {
+      if (key[ord[b]] < key[ord[a]]) {
+        val t = ord[a]
+        ord[a] = ord[b]
+        ord[b] = t
+      }
+    }
+  }
+  // out of order: every argument through a temporary, so C evaluates them in that order
+  for (oi in 0u64 until np) {
+    if (ord[oi] != oi) { hoist = true }
+  }
+  var pieces = Buf<Bytes>()
+  for (i in 0u64 until np) { pieces.push(Bytes()) }
+  for (oi in 0u64 until np) {
+    val i = ord[oi]
+    var argv = Bytes()
+    var nargs = 0u64
     val p = c.listAt(params, i)
     val pt = paramTy(c, e, d - 1u64, decl, tl, i)
     var a = slots[i]
@@ -395,7 +427,7 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
         e.lTy.push(pt)
         e.lMode.push(if (byPtr) (if (mode == 2u32) LM_MUT else LM_REF) else LM_VAL)
         e.lCid.push(cid)
-      } else if (mode == 2u32 && mutViewArg(c, e, d - 1u64, a, pt, pre, argv, post)) {
+      } else if ((mode == 2u32 || (mode == 1u32 && e.tk(pt) == K_ARRAY && isSubView(c, a))) && mutViewArg(c, e, d - 1u64, a, pt, mode == 2u32, pre, argv, post)) {
         // copied in and out
       } else if (mode != 0u32 || e.isCap(pt)) {
         var pv = Bytes()
@@ -418,6 +450,14 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
           argv.append(v)
         }
       }
+    }
+    pieces[i] = argv
+  }
+  for (i in 0u64 until np) {
+    if (pieces[i].len > 0u64) {
+      if (nargs > 0u64) { argv.append(b", ") }
+      nargs = nargs + 1u64
+      argv.append(pieces[i])
     }
   }
   if (useLocals) { e.popScope() }
@@ -517,7 +557,7 @@ partial fun xRecord(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, args: U3
   var pre = Bytes()
   var vals = Bytes()
   var types = Buf<U32>()
-  xValuesInOrder(c, e, d - 1u64, items, wants, pre, vals, types)
+  xFieldValues(c, e, d - 1u64, fields, slots, items, wants, pre, vals, types)
   var x = Bytes()
   val rq = c.reqs(decl)
   if (c.listLen(rq) > 0u64) {
@@ -638,7 +678,7 @@ partial fun xVariant(c: &mut Ctx, e: &mut Em, d: U64, n: U32, ed: U32, vs: U32, 
   var pre = Bytes()
   var vals = Bytes()
   var types = Buf<U32>()
-  xValuesInOrder(c, e, d - 1u64, items, wants, pre, vals, types)
+  xFieldValues(c, e, d - 1u64, fields, slots, items, wants, pre, vals, types)
   var x = Bytes()
   if (boxed) {
     val k = e.newTmp()
@@ -950,6 +990,39 @@ partial fun xIntrinsic(c: &mut Ctx, e: &mut Em, d: U64, n: U32, s: U32, args: U3
     wrapPre(out, pre, x)
     e.setPlace(false)
     return wt
+  }
+  if (c.symIs(s, b"byteSwap") && na == 1u64) {
+    // the bytes of an integer in the opposite order
+    var pre0 = Bytes()
+    var a0 = Bytes()
+    val t0 = xOperand(c, e, d - 1u64, items[0u64], want, a0, pre0, false)
+    if (!isIntTy(t0)) {
+      c.errorNode(n, b"`byteSwap` takes an integer")
+      return TY_ERR
+    }
+    val bits0 = intBits(t0)
+    var x0 = Bytes()
+    x0.append(b"((")
+    e.cType(x0, t0)
+    if (bits0 == 8u64) { x0.append(b")(") }
+    else if (bits0 == 128u64) {
+      x0.append(b")({ clv_u128 v_ = (clv_u128)(")
+      x0.append(a0)
+      x0.append(b"); ((clv_u128)__builtin_bswap64((uint64_t)v_) << 64) | __builtin_bswap64((uint64_t)(v_ >> 64)); }))")
+    } else {
+      x0.append(b")__builtin_bswap")
+      appendU64(x0, bits0)
+      x0.append(b"((uint")
+      appendU64(x0, bits0)
+      x0.append(b"_t)(")
+    }
+    if (bits0 != 128u64) {
+      x0.append(a0)
+      x0.append(if (bits0 == 8u64) b"))" else b")))")
+    }
+    wrapPre(out, pre0, x0)
+    e.setPlace(false)
+    return t0
   }
   val oneArg = s == S_clz || s == S_ctz || s == S_popcnt || s == S_uabs
   val twoArg = s == S_mulHi || s == S_rotl || s == S_rotr

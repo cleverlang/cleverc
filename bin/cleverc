@@ -23,6 +23,7 @@
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
 CORE=${CLEVERC_CORE:-$here/out/stage1/cleverc-core}
+[ -x "$CORE" ] || [ -n "$CLEVERC_CORE" ] || CORE=$here/out/dev/cleverc-core
 RT=${CLEVER_RUNTIME:-/Users/betterclever/projects/cleverlang/runtime}
 CC=${CC:-clang}
 CFLAGS=${CFLAGS:--O2}

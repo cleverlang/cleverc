@@ -70,6 +70,7 @@ const R_QUIET: U64 = 8u64
 const R_QERR: U64 = 9u64
 const R_MCONSTS: U64 = 10u64  // the member constants of the last `pMembers` (a list)
 const R_HEAPLIM: U64 = 11u64   // `@limits(heap = ..)` in bytes, 0 = the default 64 MiB
+const R_QDBG: U64 = 12u64      // 1: quiet errors are appended to errs (the native backend's diagnostics)
 const R_COUNT: U64 = 16u64
 
 partial fun newCtx(): Ctx {
@@ -217,6 +218,10 @@ partial fun Ctx.symJoin(&mut this, a: U32, sep: U8, b: U32): U32 {
 partial fun Ctx.errorAt(&mut this, off: U64, msg: &Bytes) {
   if (this.regs[R_QUIET] != 0u64) {
     this.regs[R_QERR] = this.regs[R_QERR] + 1u64
+    if (this.regs[R_QDBG] != 0u64) {
+      this.errs.append(msg)
+      this.errs.append(b"; ")
+    }
     return
   }
   var f = 0u64

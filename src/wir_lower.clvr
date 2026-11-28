@@ -36,6 +36,7 @@ data Lw(
   val helperQ: Buf<U64>,
   val brk: Buf<U32>,
   val unsup: Bytes,
+  val unsupAll: Bytes,
   val regs: Buf<U64>
 )
 
@@ -50,12 +51,28 @@ const HW_EQ: U64 = 2u64
 partial fun newLw(): Lw {
   var r = Buf<U64>()
   for (i in 0u64 until 8u64) { r.push(0u64) }
-  Lw(newWir(), newFb(Buf<U8>()), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U64>(), Buf<U64>(), Buf<U32>(), Bytes(), r)
+  Lw(newWir(), newFb(Buf<U8>()), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U64>(), Buf<U64>(), Buf<U32>(), Bytes(), Bytes(), r)
 }
 
 // record the first construct the direct backends do not lower
 partial fun Lw.unsupported(&mut this, c: &Ctx, n: U32, what: &Bytes) {
   this.regs[LR_ERRS] = this.regs[LR_ERRS] + 1u64
+  // every construct (`cleverc nat ... --unsup-log`): the description and the node kind / name
+  this.unsupAll.append(what)
+  if (n != NONE) {
+    val k0 = c.kindOf(n)
+    this.unsupAll.append(b" (kind ")
+    appendU64(this.unsupAll, k0.toU64())
+    if (k0 == E_METHOD || k0 == E_FIELD || k0 == E_SAFE) {
+      this.unsupAll.append(b" ")
+      c.appendSym(this.unsupAll, c.a1(n))
+    } else if (k0 == E_CALL) {
+      this.unsupAll.append(b" ")
+      c.appendSym(this.unsupAll, c.a0(n))
+    }
+    this.unsupAll.append(b")")
+  }
+  this.unsupAll.push(10u8)
   if (this.unsup.len > 0u64) { return }
   if (n != NONE) {
     naLineCol(c, this.unsup, n)
@@ -1188,7 +1205,7 @@ partial fun slotIndex(c: &mut Ctx, e: &mut Em, lw: &mut Lw, p: U32, bt: U32): U6
   val f = c.a1(p)
   if (e.tk(bt) == K_DATA) {
     val fx = c.fieldIndex(e.fieldsOf(c, bt, 0u64), f)
-    if (fx != NONE64) { return fx }
+    if (fx != NONE.toU64()) { return fx }
   }
   if (e.tk(bt) == K_ENUM) {
     // a variant's field: the local is cast to the variant
@@ -1199,7 +1216,7 @@ partial fun slotIndex(c: &mut Ctx, e: &mut Em, lw: &mut Lw, p: U32, bt: U32): U6
         val ci = e.findCast(e.lCid[li])
         if (ci != NONE.toU64() && e.castKind[ci] == CAST_VARIANT) {
           val fx = c.fieldIndex(e.fieldsOf(c, bt, e.castVar[ci].toU64()), f)
-          if (fx != NONE64) { return fx + 1u64 }
+          if (fx != NONE.toU64()) { return fx + 1u64 }
         }
       }
     }
@@ -1257,7 +1274,17 @@ partial fun lx(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, want: U32): U32 {
 partial fun lx1(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, want: U32, t: U32, c0: U64, c1: U64): U32 {
   val k = c.kindOf(n)
   if (t == TY_ERR) {
-    lw.unsupported(c, n, b"an expression cleverc could not type")
+    // why: the quiet errors of typing it again
+    val e0 = c.errs.len
+    c.regs[R_QDBG] = 1u64
+    val t2 = quietType(c, e, LD, n, want)
+    c.regs[R_QDBG] = 0u64
+    var why = Bytes()
+    why.append(b"an expression cleverc could not type [")
+    why.append(slice(c.errs, e0, if (c.errs.len - e0 > 160u64) e0 + 160u64 else c.errs.len))
+    why.append(b"]")
+    c.errs.truncate(e0)
+    lw.unsupported(c, n, why)
     return NONE
   }
   if (t == TY_U128 || t == TY_I128) {
@@ -3457,7 +3484,7 @@ partial fun lxCopyWith(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, rt: U32): U
   for (i in 0u64 until c.listLen(args)) {
     val a = c.listAt(args, i)
     val fx = c.fieldIndex(fl, c.a0(a))
-    if (c.a0(a) == NONE || fx == NONE64) {
+    if (c.a0(a) == NONE || fx == NONE.toU64()) {
       lw.unsupported(c, a, b"a copy argument that names no field")
       return NONE
     }
@@ -3712,7 +3739,7 @@ partial fun thisField(c: &mut Ctx, e: &mut Em, n: U32): U32 {
   val ti = e.findLocal(S_this)
   if (ti == NONE.toU64()) { return NONE }
   val tt = e.lTy[ti]
-  if (e.tk(tt) != K_DATA || c.fieldIndex(e.fieldsOf(c, tt, 0u64), c.a0(n)) == NONE64) { return NONE }
+  if (e.tk(tt) != K_DATA || c.fieldIndex(e.fieldsOf(c, tt, 0u64), c.a0(n)) == NONE.toU64()) { return NONE }
   val tn = c.node(E_IDENT, c.tokOf(n), S_this, NONE, NONE)
   c.node(E_FIELD, c.tokOf(n), tn, c.a0(n), NONE)
 }

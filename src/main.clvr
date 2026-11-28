@@ -244,6 +244,12 @@ partial fun main(io: Io): U8 {
       m.append(lw.unsup)
       io.err.println(m)
     }
+    if (lw.unsupAll.len > 0u64) {
+      var lp = Bytes()
+      lp.append(out)
+      lp.append(b".unsup")
+      val okl = writeFile(io.fs, lp, lw.unsupAll)
+    }
     var txt = Bytes()
     val nu = natModule(ctx, em, lw, bytesEq(cmd, b"nat-harness"), txt)
     if (nu > 0u64) {

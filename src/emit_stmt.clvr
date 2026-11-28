@@ -457,7 +457,8 @@ partial fun xStmt(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U
     // the range analyzer: what the loop changes is unknown at its head and after it
     rgLoopHavoc(c, e, s)
     val rfm = e.rg.facts.len
-    val rr = if (k == S_FOR) xFor(c, e, d - 1u64, s, out) else if (k == S_FORIN) xForIn(c, e, d - 1u64, s, out) else xChunks(c, e, d - 1u64, s, out)
+    val pf = k == S_FOR && xPushFill(c, e, d - 1u64, s, out)
+    val rr = if (pf) TY_UNIT else if (k == S_FOR) xFor(c, e, d - 1u64, s, out) else if (k == S_FORIN) xForIn(c, e, d - 1u64, s, out) else xChunks(c, e, d - 1u64, s, out)
     if (rgOn(c, e)) {
       e.rg.facts.truncate(rfm)
       rgLoopHavoc(c, e, s)
@@ -467,6 +468,74 @@ partial fun xStmt(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U
   if (k == S_VALTUP) { return xValTuple(c, e, d - 1u64, s, out) }
   c.errorNode(s, b"this statement is not supported by cleverc")
   TY_UNIT
+}
+
+// `for (i in lo until hi) { b.push(v) }` with `b` a `var` buffer of plain elements and `v` a
+// literal or a `val` other than `i`: the pushes as one runtime call that makes the same
+// reservations as the single pushes (so the heap sees the same blocks) and fills each block's
+// room at once
+partial fun xPushFill(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): Bool decreases (d) {
+  if ((c.flags(s) & FL_PARLOOP) != 0u32 || c.a4(s) != NONE) { return false }
+  val body = c.a3(s)
+  if (c.listLen(body) != 1u64) { return false }
+  val st = c.listAt(body, 0u64)
+  if (c.kindOf(st) != S_EXPR) { return false }
+  val m = c.a0(st)
+  if (c.kindOf(m) != E_METHOD || c.a1(m) != S_push || c.listLen(c.a2(m)) != 1u64) { return false }
+  val recv = c.a0(m)
+  val arg = c.listAt(c.a2(m), 0u64)
+  if (c.kindOf(recv) != E_IDENT || c.kindOf(arg) != A_ARG || c.a0(arg) != NONE) { return false }
+  val v = c.a1(arg)
+  val bli = e.findLocal(c.a0(recv))
+  if (bli == NONE.toU64() || e.lMode[bli] != LM_VAR || c.a0(recv) == c.a0(s)) { return false }
+  val bt = e.lTy[bli]
+  if (!e.isBufLike(bt) || bt == TY_STRING || isHeap(c, e, d - 1u64, e.bufElem(bt))) { return false }
+  val el = e.bufElem(bt)
+  val vk = c.kindOf(v)
+  var okv = vk == E_INT || vk == E_BOOL || (vk == E_UNARY && c.isUntypedLit(v))
+  if (vk == E_IDENT && c.a0(v) != c.a0(s) && c.a0(v) != c.a0(recv)) {
+    val vli = e.findLocal(c.a0(v))
+    okv = vli != NONE.toU64() && e.lMode[vli] == LM_VAL && !isHeap(c, e, d - 1u64, e.lTy[vli])
+  }
+  if (!okv) { return false }
+  // the bounds: integers of one type
+  val lo = c.a1(s)
+  val hi = c.a2(s)
+  var t = NONE
+  if (c.isUntypedLit(lo) && c.isUntypedLit(hi)) { t = TY_U64 }
+  else if (!c.isUntypedLit(lo)) { t = quietType(c, e, d - 1u64, lo, NONE) }
+  else { t = quietType(c, e, d - 1u64, hi, NONE) }
+  if (!isIntTy(t) || intBits(t) > 64u64) { return false }
+  var lv = Bytes()
+  var hv = Bytes()
+  xVal(c, e, d - 1u64, lo, t, lv)
+  xVal(c, e, d - 1u64, hi, t, hv)
+  var vv = Bytes()
+  val vt = xVal(c, e, d - 1u64, v, el, vv)
+  if (vt != el) { return false }
+  var bp = Bytes()
+  var pre = Bytes()
+  xMutPlace(c, e, d - 1u64, recv, bp, pre)
+  out.append(b"{ ")
+  e.cType(out, t)
+  out.append(b" pfl_ = ")
+  out.append(lv)
+  out.append(b"; ")
+  e.cType(out, t)
+  out.append(b" pfh_ = ")
+  out.append(hv)
+  out.append(b"; ")
+  e.cType(out, el)
+  out.append(b" pfv_ = ")
+  out.append(vv)
+  out.append(b"; ")
+  out.append(pre)
+  out.append(b"if (pfl_ < pfh_) clv_buf_push_fill(&(")
+  out.append(bp)
+  out.append(b"), (uint64_t)pfh_ - (uint64_t)pfl_, sizeof(")
+  e.cType(out, el)
+  out.append(b"), &pfv_); }\n")
+  true
 }
 
 // does a loop body contain a `break` of this loop (not of a nested loop)?

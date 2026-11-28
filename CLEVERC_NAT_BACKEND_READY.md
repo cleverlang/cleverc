@@ -8,7 +8,7 @@ driven through its own `bin/clever-nat compile-ir`.
 | Goal | Result |
 |---|---|
 | `cleverc build/exe/harness --backend=nat`, zero clang/LLVM | **Done.** The core writes NatIR; `clever-nat compile-ir` writes the signed Mach-O. A PATH guard that makes `clang`/`cc`/`ld` fail and log stays empty. |
-| Zero-clang self-host, Stage 2 == Stage 3 | **Done (WIR path).** `-O0`: `c1 == c2 == c3` NatIR, stage2 == stage3 `d205d3aa…` (1,526,855 bytes). `-O2`: see below. |
+| Zero-clang self-host, Stage 2 == Stage 3 | **Done at `-O0` (WIR path).** `c1 == c2 == c3` NatIR, stage2 == stage3 `d205d3aa…` (1,526,855 bytes). `-O2`: only the NatIR is shown to match (`c1 == c2`); stage3 was not built. |
 | `tests/cases` 255/255 | **Not reached.** WIR path: **123/255**. Direct native emitter (the new default, 2 slices in): **21/255**. |
 | Flagship apps | **Partial.** clever-sqlite builds and runs (WIR path): 473/500 sessions byte-identical to the Lean build. clever-sat builds and runs (WIR path): 0 differences seen in a partial sweep. redis, browser, zeclever and json do not build/run yet. |
 | No regressions in the C backend | **Held.** 255/255 cases, 648/648 `err_*` rejected, C self-host fixpoint (split C stage2 == stage3, `5579e318…`). |
@@ -63,7 +63,9 @@ There is no linear memory and no `mayalias`. It links only clever-nat's own `rt/
 d205d3aa…  stage2 = stage3                    binary fixpoint, 1,526,855 bytes
 zero clang / cc / ld invocations (guard log empty)
 time: stage1->stage2 48 s, stage2->stage3 (+check) 102 s
--O2 (receipts/nat_selfhost_O2.txt): O2_RESULT
+-O2 (receipts/nat_selfhost_O2.txt): c1 == c2 (d1e0ac11…): the -O2 stage2 (4,186,247 bytes, zero clang)
+    reproduces the clang-built core's NatIR exactly; the stage3 build was terminated externally,
+    so the -O2 binary fixpoint (stage2 == stage3) is not shown
 ```
 
 The NatIR-emitting stage2 also produced byte-identical C to the clang-built core for test

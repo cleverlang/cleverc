@@ -58,7 +58,7 @@ partial fun isPlainField(c: &Ctx, tn: U32): Bool {
   if (c.kindOf(tn) != T_NAMED) { return false }
   val s = c.a0(tn)
   c.symIs(s, b"U8") || c.symIs(s, b"U16") || c.symIs(s, b"U32") || c.symIs(s, b"U64") ||
-    c.symIs(s, b"I8") || c.symIs(s, b"I16") || c.symIs(s, b"I32") || c.symIs(s, b"I64") || c.symIs(s, b"Bool")
+    c.symIs(s, b"I8") || c.symIs(s, b"I16") || c.symIs(s, b"I32") || c.symIs(s, b"I64")
 }
 
 // a field whose type is a record of plain fields (nested records of plain records)
@@ -451,6 +451,11 @@ partial fun astValueRules(c: &mut Ctx, e: &mut Em, k: &Ck, dn: U32, n: U32) {
     if (init != NONE && c.kindOf(init) == E_METHOD && c.a1(init) == S_sub && c.listLen(c.a2(init)) == 2u64 &&
         subRoot != NONE && bindsName(c, k, init, subRoot)) {
       c.errorNode(init, b"slices are borrows: pass it to a function instead of storing it")
+      return
+    }
+    // a record view is a slice
+    if (init != NONE && isRecordsView(c, init)) {
+      c.errorNode(init, b"slices are borrows: pass it to a function instead of storing it (a record view `records<R>` is a slice)")
       return
     }
     // a function parameter used as a value

@@ -1087,7 +1087,7 @@ partial fun consensusRules(c: &mut Ctx, e: &mut Em, k: &Ck, prog: U32) {
       typeNodesIn(c, ts[j], ns, 16u64)
       for (q in 0u64 until ns.len) {
         val x = ns[q]
-        if (c.kindOf(x) == T_NAMED && (c.symIs(c.a0(x), b"F32") || c.symIs(c.a0(x), b"F64"))) {
+        if (c.kindOf(x) == T_NAMED && (c.symIs(c.a0(x), b"F32") || c.symIs(c.a0(x), b"F64") || c.symIs(c.a0(x), b"FastF32"))) {
           var m = Bytes()
           m.append(b"the type ")
           c.appendSym(m, c.a0(x))

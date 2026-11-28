@@ -9,6 +9,7 @@ package cleverc
 //                 contracts, models, laws
 //   check_traits  traits and impls, generics, attributes (@cold, @inline, @musttail, ..), derive
 //   check_gpu_sec GPU and lanes loops, par for bodies, secrecy leftovers, slices and views
+//   check_unsafe  unsafe code, the bytes lent by withMappedFile, record views, reductions
 // This file holds what they share: a parent index of the AST, the declaration owning a node,
 // token-level views of attributes and modifiers (the parser keeps only flags), and helpers.
 
@@ -29,7 +30,9 @@ data Ck(
   val dix: Buf<U32>,
   val callee: Buf<U32>,
   val fx: Buf<U8>,
-  val plainShare: Buf<U8>
+  val plainShare: Buf<U8>,
+  val trap: Buf<U8>,
+  val reds: Buf<U32>
 )
 
 // facts of a function (fx, by declaration index), direct or through calls
@@ -52,7 +55,7 @@ const K_COUNT: U64 = 4u64
 partial fun newCk(): Ck {
   var regs = Buf<U64>()
   for (i in 0u64 until K_COUNT) { regs.push(0u64) }
-  Ck(regs, Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U8>())
+  Ck(regs, Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U8>(), Buf<U8>(), Buf<U32>())
 }
 
 partial fun pushList(c: &Ctx, l: U32, out: &mut Buf<U32>) {
@@ -225,6 +228,7 @@ partial fun Ck.build(&mut this, c: &Ctx, prog: U32) {
   for (i in 0u64 until this.decls.len) {
     this.dix[this.decls[i].toU64()] = i.truncU32()
     this.fx.push(0u8)
+    this.trap.push(0u8)
   }
 }
 
@@ -716,6 +720,7 @@ partial fun ckHook(c: &mut Ctx, e: &mut Em, k: &mut Ck, n: U32) {
   valuesHook(c, e, k, n)
   concHook(c, e, k, n)
   secHook(c, e, k, n)
+  unsafeHook(c, e, k, n)
 }
 
 partial fun ckBound(c: &mut Ctx, e: &mut Em, k: &mut Ck, s: U32, t: U32) {
@@ -910,6 +915,7 @@ partial fun runFullChecks(c: &mut Ctx, e: &mut Em): Bool {
   checkValues(c, e, k)
   checkGpuSec(c, e, k)
   checkCaps(c, e, k)
+  checkUnsafe(c, e, k)
   e.restoreFrom(snap, done, help)
   c.regs[R_NERR] == 0u64
 }

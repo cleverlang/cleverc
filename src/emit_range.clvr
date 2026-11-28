@@ -223,7 +223,8 @@ const RG_ELIDED: U64 = 3u64    // checks removed (the whole program)
 const RG_KEPT: U64 = 4u64      // checks queried and kept
 const RG_E0: U64 = 5u64       // RG_ELIDED at the function's start
 const RG_K0: U64 = 6u64       // RG_KEPT at the function's start
-const RG_NREGS: U64 = 7u64
+const RG_MODE: U64 = 7u64     // 0 on, 1 off (`--no-range`), 2 on with debug comments
+const RG_NREGS: U64 = 8u64
 const RG_MAXA: U64 = 14u64
 const RG_MAXF: U64 = 48u64
 const RG_MAXROWS: U64 = 600u64
@@ -250,14 +251,17 @@ data Rg(
   val logC: Buf<U32>,
   val logF: Buf<U32>,
   val bIdx: Buf<U64>,
-  val bPool: Buf<U32>
+  val bPool: Buf<U32>,
+  val memo: Buf<U32>,
+  val memoF: Buf<U32>,
+  val dbg: Bytes
 )
 
 partial fun newRg(): Rg {
   var regs = Buf<U64>()
   for (i in 0u64 until RG_NREGS) { regs.push(0u64) }
   Rg(regs, Buf<U8>(), Buf<I128>(), Buf<I128>(), Buf<I128>(), Buf<U64>(), Buf<U64>(), Buf<U32>(), Buf<I128>(),
-    Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U64>(), Buf<U32>())
+    Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Bytes())
 }
 
 partial fun Rg.reset(&mut this) {
@@ -275,6 +279,9 @@ partial fun Rg.reset(&mut this) {
   this.logF.clear()
   this.bIdx.clear()
   this.bPool.clear()
+  this.memo.clear()
+  this.memoF.clear()
+  this.dbg.clear()
   this.regs[RG_ON] = 0u64
   this.regs[RG_COND] = 0u64
   this.regs[RG_NOHAVOC] = 0u64
@@ -477,10 +484,51 @@ partial fun rgConstLit(c: &Ctx, v: U32, out: &mut I128): Bool {
   true
 }
 
-// the form of integer expression n (type t when known, else NONE); NONE when unknown
-partial fun rgForm(c: &mut Ctx, e: &mut Em, n: U32, t: U32, depth: U64): U32 {
+// the integer type of expression n when its leaves tell it (locals, suffixed literals,
+// conversions, lengths), else NONE
+partial fun rgTypeOf(c: &Ctx, e: &Em, n: U32, depth: U64): U32 {
   if (n == NONE || depth == 0u64) { return NONE }
   val k = c.kindOf(n)
+  if (k == E_INT) { return if (c.a1(n) == 0u32) NONE else sufType(c.a1(n)) }
+  if (k == E_IDENT) {
+    val li = e.findLocal(c.a0(n))
+    if (li != NONE.toU64()) { return if (isIntTy(e.lTy[li])) e.lTy[li] else NONE }
+    val dc = tabGet(e.symConst, c.a0(n))
+    if (dc != NONE && c.a1(dc) != NONE && c.kindOf(c.a1(dc)) == T_NAMED) {
+      val s = c.a0(c.a1(dc))
+      if (s == S_U8) { return TY_U8 }
+      if (s == S_U16) { return TY_U16 }
+      if (s == S_U32) { return TY_U32 }
+      if (s == S_U64) { return TY_U64 }
+    }
+    return NONE
+  }
+  if (k == E_UNARY) { return rgTypeOf(c, e, c.a1(n), depth - 1u64) }
+  if (k == E_BIN) {
+    val op = c.a0(n).truncU8()
+    if (isCompare(op) || op == TK_ANDAND || op == TK_OROR) { return NONE }
+    val a = rgTypeOf(c, e, c.a1(n), depth - 1u64)
+    if (a != NONE || op == TK_SHL || op == TK_SHR) { return a }
+    return rgTypeOf(c, e, c.a2(n), depth - 1u64)
+  }
+  if (k == E_FIELD && c.a1(n) == S_len) { return TY_U64 }
+  if (k == E_METHOD) {
+    val m = c.a1(n)
+    if (m == S_len || m == S_toU64 || m == S_truncU64) { return TY_U64 }
+    if (m == S_toU32 || m == S_truncU32) { return TY_U32 }
+    if (m == S_toU16 || m == S_truncU16) { return TY_U16 }
+    if (m == S_toU8 || m == S_truncU8) { return TY_U8 }
+    if (m == S_toI64 || m == S_truncI64) { return TY_I64 }
+    if (m == S_toI32 || m == S_truncI32) { return TY_I32 }
+  }
+  NONE
+}
+
+// the form of integer expression n (type t when known, else NONE); NONE when unknown
+partial fun rgForm(c: &mut Ctx, e: &mut Em, n: U32, t0: U32, depth: U64): U32 {
+  if (n == NONE || depth == 0u64) { return NONE }
+  val k = c.kindOf(n)
+  val t = if (t0 == NONE && k == E_BIN) rgTypeOf(c, e, n, 8u64) else t0
   var lit = 0i128
   if (k == E_INT || (k == E_UNARY && c.a0(n) == TK_MINUS.toU32() && c.kindOf(c.a1(n)) == E_INT)) {
     if (rgConstLit(c, n, lit)) { return e.rg.konst(lit) }
@@ -519,7 +567,12 @@ partial fun rgForm(c: &mut Ctx, e: &mut Em, n: U32, t: U32, depth: U64): U32 {
       val f = e.rg.lin(fa, 1i128, fb, sg, 0i128)
       // checked: exact (it traps otherwise); wrapping: exact when it cannot wrap
       if (op == TK_PLUS || op == TK_MINUS) { return f }
-      return if (t == NONE) NONE else e.rg.within(f, t)
+      if (t == NONE) { return NONE }
+      val w = e.rg.within(f, t)
+      if (w != NONE) { return w }
+      // a wrapping result: one atom per operation and operand forms (value numbering), so
+      // the same expression has the same value wherever it is computed
+      return rgMemo(e, op.toU32(), fa, fb, t)
     }
     if (op == TK_STAR || op == TK_STARW) {
       val fa = rgForm(c, e, l, t, depth - 1u64)
@@ -539,6 +592,9 @@ partial fun rgForm(c: &mut Ctx, e: &mut Em, n: U32, t: U32, depth: U64): U32 {
     if (op == TK_AMP || op == TK_PERCENT || op == TK_SLASH || op == TK_SHR || op == TK_SHL || op == TK_PIPE || op == TK_CARET) {
       var fa = rgForm(c, e, l, t, depth - 1u64)
       var fb = rgForm(c, e, r, if (op == TK_SHL || op == TK_SHR) NONE else t, depth - 1u64)
+      // an unknown operand of an unsigned type: its type's range
+      if (fa == NONE && t != NONE && isUnsignedTy(t)) { fa = e.rg.freshTy(t) }
+      if (fb == NONE && t != NONE && isUnsignedTy(t) && op != TK_SHL && op != TK_SHR) { fb = e.rg.freshTy(t) }
       if (fa == NONE || fb == NONE) { return NONE }
       // operands of an unsigned type are their runtime values, never negative: a form whose
       // ranges allow less is replaced by an atom of its range clipped at 0
@@ -609,7 +665,28 @@ partial fun rgForm(c: &mut Ctx, e: &mut Em, n: U32, t: U32, depth: U64): U32 {
     val okb = fb != NONE && rgBounds(e, fb, lb, hb)
     e.rg.facts.truncate(fm)
     if (!oka || !okb) { return NONE }
-    return e.rg.fresh(if (la < lb) la else lb, if (ha > hb) ha else hb)
+    val j = e.rg.fresh(if (la < lb) la else lb, if (ha > hb) ha else hb)
+    // j <= x (j >= x) when both branches' values are (x one of them: min / max patterns)
+    var jf = Buf<U32>()
+    for (w in 0u64 until 2u64) {
+      val x = if (w == 0u64) fa else fb
+      rgCondAny(c, e, c.a0(n), true, 16u64)
+      val gal = e.rg.lin(fa, 1i128, x, 0i128 - 1i128, 0i128)
+      val gag = e.rg.lin(x, 1i128, fa, 0i128 - 1i128, 0i128)
+      val ale = e.rg.prove(gal)
+      val age = e.rg.prove(gag)
+      e.rg.facts.truncate(fm)
+      rgCondAny(c, e, c.a0(n), false, 16u64)
+      val gbl = e.rg.lin(fb, 1i128, x, 0i128 - 1i128, 0i128)
+      val gbg = e.rg.lin(x, 1i128, fb, 0i128 - 1i128, 0i128)
+      val ble = e.rg.prove(gbl)
+      val bge = e.rg.prove(gbg)
+      e.rg.facts.truncate(fm)
+      if (ale && ble) { jf.push(e.rg.lin(j, 1i128, x, 0i128 - 1i128, 0i128)) }
+      if (age && bge) { jf.push(e.rg.lin(x, 1i128, j, 0i128 - 1i128, 0i128)) }
+    }
+    for (i in 0u64 until jf.len) { e.rg.addLe(jf[i]) }
+    return j
   }
   if (k == E_FIELD && c.a1(n) == S_len) {
     val a = rgLenAtom(c, e, c.a0(n))
@@ -710,6 +787,44 @@ partial fun rgBounds(e: &mut Em, f: U32, lo: &mut I128, hi: &mut I128): Bool {
   true
 }
 
+// are forms f and g the same linear combination?
+partial fun Rg.same(&this, f: U32, g: U32): Bool {
+  if (f == g) { return true }
+  if (f == NONE || g == NONE) { return false }
+  val n = this.fN[f.toU64()]
+  if (n != this.fN[g.toU64()] || this.fK[f.toU64()] != this.fK[g.toU64()]) { return false }
+  val sf = this.fS[f.toU64()]
+  val sg = this.fS[g.toU64()]
+  for (i in 0u64 until n) {
+    var found = false
+    for (j in 0u64 until n) {
+      if (this.tA[sf + i] == this.tA[sg + j] && this.tC[sf + i] == this.tC[sg + j]) { found = true }
+    }
+    if (!found) { return false }
+  }
+  true
+}
+
+// the atom of the value of `fa op fb` in type t (operand forms compared structurally)
+partial fun rgMemo(e: &mut Em, op: U32, fa: U32, fb: U32, t: U32): U32 {
+  if (fa == NONE || fb == NONE) { return NONE }
+  var i = 0u64
+  while (i + 4u64 <= e.rg.memo.len) {
+    if (e.rg.memo[i] == op && e.rg.memo[i + 3u64] == t && e.rg.same(e.rg.memo[i + 1u64], fa) && e.rg.same(e.rg.memo[i + 2u64], fb)) {
+      return e.rg.memoF[i / 4u64]
+    }
+    i = i + 4u64
+  }
+  val f = e.rg.freshTy(t)
+  if (f == NONE) { return NONE }
+  e.rg.memo.push(op)
+  e.rg.memo.push(fa)
+  e.rg.memo.push(fb)
+  e.rg.memo.push(t)
+  e.rg.memoF.push(f)
+  f
+}
+
 // the form of n, or a fresh atom of type t's range
 partial fun rgFormT(c: &mut Ctx, e: &mut Em, n: U32, t: U32): U32 {
   val f = rgForm(c, e, n, t, 24u64)
@@ -802,8 +917,65 @@ partial fun floorDiv(a: I128, b: I128): I128 {
   if (a % b != 0i128 && a < 0i128) q - 1i128 else q
 }
 
+// form f as text (atoms `aN[lo,hi]`)
+partial fun Rg.showForm(&this, f: U32, out: &mut Buf<U8>) {
+  if (f == NONE) {
+    out.append(b"?")
+    return
+  }
+  rgAppendI(out, this.fK[f.toU64()])
+  val s = this.fS[f.toU64()]
+  for (i in 0u64 until this.fN[f.toU64()]) {
+    out.append(b" + ")
+    rgAppendI(out, this.tC[s + i])
+    out.append(b"*a")
+    val a = this.tA[s + i].toU64()
+    appendU64(out, a)
+    out.push(91u8)
+    rgAppendI(out, this.aLo[a])
+    out.push(44u8)
+    rgAppendI(out, this.aHi[a])
+    out.push(93u8)
+  }
+}
+
+partial fun rgAppendI(out: &mut Buf<U8>, x: I128) {
+  if (x < 0i128) {
+    out.push(45u8)
+    rgAppendU(out, (0i128 - x).truncU128())
+  } else {
+    rgAppendU(out, x.truncU128())
+  }
+}
+
+partial fun rgAppendU(out: &mut Buf<U8>, x: U128) {
+  if (x >= 10u128) { rgAppendU(out, x / 10u128) }
+  out.push((x % 10u128).truncU8() + 48u8)
+}
+
+// the debug comment of a goal the facts did not prove
+partial fun Rg.debugKept(&mut this, g: U32) {
+  if (this.regs[RG_MODE] != 2u64) { return }
+  var t = Bytes()
+  t.append(b"/* kept: ")
+  this.showForm(g, t)
+  t.append(b" <= 0; facts:")
+  for (i in 0u64 until this.facts.len) {
+    t.append(b"\n   ")
+    this.showForm(this.facts[i], t)
+  }
+  t.append(b" */\n")
+  this.dbg.append(t)
+}
+
 // does `g <= 0` hold whenever the facts hold?
 partial fun Rg.prove(&mut this, g: U32): Bool {
+  val ok = this.prove1(g)
+  if (!ok) { this.debugKept(g) }
+  ok
+}
+
+partial fun Rg.prove1(&mut this, g: U32): Bool {
   if (g == NONE) { return false }
   if (this.hi(g) <= 0i128) { return true }
   if (this.lo(g) > 0i128) { return false }
@@ -967,7 +1139,7 @@ partial fun rgOn(c: &Ctx, e: &Em): Bool = e.rg.regs[RG_ON] != 0u64 && c.regs[R_Q
 // parts (whose code runs at other times than the emission order says)
 partial fun rgBegin(c: &mut Ctx, e: &mut Em, decl: U32) {
   e.rg.reset()
-  if (e.regs[X_HASLAMBDA] != 0u64 || c.regs[R_QUIET] != 0u64 || c.a4(decl) == NONE) { return }
+  if (e.regs[X_HASLAMBDA] != 0u64 || c.regs[R_QUIET] != 0u64 || c.a4(decl) == NONE || e.rg.regs[RG_MODE] == 1u64) { return }
   var ns = Buf<U32>()
   c.bodyNodes(decl, ns)
   for (i in 0u64 until ns.len) {
@@ -987,6 +1159,7 @@ partial fun rgEnd(e: &mut Em, out: &mut Buf<U8>) {
   if (e.rg.regs[RG_ON] != 0u64) {
     val el = e.rg.regs[RG_ELIDED] - e.rg.regs[RG_E0]
     val kp = e.rg.regs[RG_KEPT] - e.rg.regs[RG_K0]
+    if (e.rg.dbg.len > 0u64) { out.append(e.rg.dbg) }
     if (el + kp > 0u64) {
       out.append(b"/* range analysis: ")
       appendU64(out, el)
@@ -1021,7 +1194,12 @@ partial fun rgArgSyms(c: &Ctx, n: U32, out: &mut Buf<U32>) {
 // an expression's form computed before it is emitted, NONE when a call in it may change a
 // local it reads (a `&mut` argument; C does not fix the order)
 partial fun rgPreForm(c: &mut Ctx, e: &mut Em, n: U32, t: U32): U32 {
-  if (!rgOn(c, e)) { return NONE }
+  if (!rgOn(c, e) || !rgNoOverlap(c, e, n)) { return NONE }
+  rgForm(c, e, n, t, 24u64)
+}
+
+// does no call in n take as argument a `var` that n also reads?
+partial fun rgNoOverlap(c: &mut Ctx, e: &mut Em, n: U32): Bool {
   var argSyms = Buf<U32>()
   rgArgSyms(c, n, argSyms)
   if (argSyms.len > 0u64) {
@@ -1035,7 +1213,7 @@ partial fun rgPreForm(c: &mut Ctx, e: &mut Em, n: U32, t: U32): U32 {
         if (c.kindOf(x) == E_IDENT) {
           val li = e.findLocal(c.a0(x))
           if (li != NONE.toU64() && e.lMode[li] == LM_VAR) {
-            for (i in 0u64 until argSyms.len) { if (argSyms[i] == c.a0(x)) { return NONE } }
+            for (i in 0u64 until argSyms.len) { if (argSyms[i] == c.a0(x)) { return false } }
           }
         }
         kids.clear()
@@ -1044,7 +1222,7 @@ partial fun rgPreForm(c: &mut Ctx, e: &mut Em, n: U32, t: U32): U32 {
       }
     }
   }
-  rgForm(c, e, n, t, 24u64)
+  true
 }
 
 // a `val` of type Bool (C id `cid`) defined by condition n: the facts of each truth value

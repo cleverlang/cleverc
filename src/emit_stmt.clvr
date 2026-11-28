@@ -531,8 +531,9 @@ partial fun xLet(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U3
   val tli = takeLocal(c, e, d - 1u64, c.a2(s))
   val savedMove = e.regs[X_MOVE]
   if (tli != NONE.toU64()) { e.regs[X_MOVE] = c.a2(s).toU64() }
-  // the range analyzer: the initial value's form, from the state before it is evaluated
-  val rgf = if (want == NONE || (intBits(want) > 0u64 && intBits(want) <= 64u64)) rgPreForm(c, e, c.a2(s), want) else NONE
+  // the range analyzer: the initial value's form (computed after it is emitted, with its type,
+  // when no call in it can change a local it reads)
+  val rgok = rgOn(c, e) && rgNoOverlap(c, e, c.a2(s))
   var t = xVal(c, e, d - 1u64, c.a2(s), want, v)
   e.regs[X_MOVE] = savedMove
   if (tli != NONE.toU64()) {
@@ -589,9 +590,12 @@ partial fun xLet(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U3
   out.append(b" = ")
   out.append(v)
   out.append(b";\n")
-  if (rgf != NONE && intBits(t) > 0u64 && intBits(t) <= 64u64 && rgOn(c, e)) {
-    e.rg.setCur(cid, rgf)
-    rgTypeFacts(e, rgf, t)
+  if (rgok && intBits(t) > 0u64 && intBits(t) <= 64u64 && rgOn(c, e)) {
+    val rgf = rgForm(c, e, c.a2(s), t, 24u64)
+    if (rgf != NONE) {
+      e.rg.setCur(cid, rgf)
+      rgTypeFacts(e, rgf, t)
+    }
   }
   if (t == TY_BOOL && mode == LM_VAL) { rgBoolVal(c, e, cid, c.a2(s)) }
   TY_UNIT

@@ -657,6 +657,22 @@ partial fun elemPlace(c: &mut Ctx, e: &mut Em, d: U64, n: U32, mutable: Bool, pr
     return el
   }
   val t0 = quietType(c, e, d - 1u64, n, NONE)
+  val cb = cachedBuf(c, e, n)
+  if (e.isBufLike(t0) && cb != NONE && (!mutable || cachedMutView(c, e, n) != NONE)) {
+    // a cached buffer parameter (emit_range.clvr): its data pointer and length
+    val el = e.bufElem(t0)
+    ensureType(c, e, d - 1u64, el)
+    if (mutable) {
+      var code = Bytes()
+      xMutPlace(c, e, d - 1u64, n, code, pre)
+    }
+    ptr.append(b"((uint8_t *)")
+    cLocal(c, ptr, cb, c.a0(n))
+    ptr.append(b"_d)")
+    cLocal(c, len, cb, c.a0(n))
+    len.append(b"_n")
+    return el
+  }
   if (e.isBufLike(t0)) {
     val el = e.bufElem(t0)
     ensureType(c, e, d - 1u64, el)
@@ -861,7 +877,7 @@ partial fun xVecCons(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &m
     scalarOperand(c, e, d - 1u64, c.a1(c.listAt(args, 1u64)), TY_U64, pre, o)
     var sz = Bytes()
     appendU64(sz, bits / 8u64 * cnt)
-    boundsCheck(pre, o, ln, sz)
+    if (!rgSpanOk(c, e, c.a1(c.listAt(args, 0u64)), c.a1(c.listAt(args, 1u64)), bits / 8u64 * cnt)) { boundsCheck(pre, o, ln, sz) }
     body.append(b"memcpy(&r_, ")
     body.append(p)
     body.append(b" + ")
@@ -883,7 +899,7 @@ partial fun xVecCons(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &m
     scalarOperand(c, e, d - 1u64, c.a1(c.listAt(args, 1u64)), TY_U64, pre, o)
     var nn = Bytes()
     appendU64(nn, cnt)
-    boundsCheck(pre, o, ln, nn)
+    if (!rgSpanOk(c, e, c.a1(c.listAt(args, 0u64)), c.a1(c.listAt(args, 1u64)), cnt)) { boundsCheck(pre, o, ln, nn) }
     body.append(b"memcpy(&r_, ")
     body.append(p)
     body.append(b" + ")
@@ -1072,7 +1088,7 @@ partial fun xVecMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, out: &mu
     } else {
       var sz = Bytes()
       if (isSt) { appendU64(sz, cnt) } else { appendU64(sz, bits / 8u64 * cnt) }
-      boundsCheck(x, o, ln, sz)
+      if (!rgSpanOk(c, e, c.a1(c.listAt(args, 0u64)), c.a1(c.listAt(args, 1u64)), if (isSt) cnt else bits / 8u64 * cnt)) { boundsCheck(x, o, ln, sz) }
       if (isBe) { vecBswap(e, t, a, x) }
       x.append(b"memcpy(")
       x.append(p)

@@ -656,12 +656,26 @@ partial fun xBufMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, want: U3
     if (!e.isPlace()) { c.errorNode(recv, b"`push` needs a buffer variable, parameter or field") }
     var x = Bytes()
     if (!e.isVoid(el)) {
-      x.append(b"*(")
+      // the element, then the length
+      x.append(b"clv_buf *pb_ = clv_buf_push_prep(&(")
+      x.append(bp)
+      x.append(b"), sizeof(")
       e.cType(x, el)
-      x.append(b" *)")
-    } else {
-      x.append(b"(void)")
+      x.append(b"), ")
+      elemDupFn(c, e, d - 1u64, x, t)
+      x.append(b"); uint64_t pl_ = pb_->len; ((")
+      e.cType(x, el)
+      x.append(b" *)CLV_DATA(pb_))[pl_] = ")
+      cTmp(x, k)
+      x.append(b"; pb_->len = pl_ + 1")
+      out.append(b"({ ")
+      out.append(pre)
+      out.append(x)
+      out.append(b"; })")
+      e.setPlace(false)
+      return TY_UNIT
     }
+    x.append(b"(void)")
     x.append(b"clv_buf_push_slot(&(")
     x.append(bp)
     x.append(b"), sizeof(")

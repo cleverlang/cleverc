@@ -1,0 +1,7 @@
+# scripts/app_json.sh on main a98f84f (+ worktree), 2026-11-28
+ABI: header declarations == dist/clever_json.h
+validate: identical (318 files)
+canon: identical (318 files)
+minify: identical (318 files)
+roundtrip: identical (318 files)
+query: identical (318 files)

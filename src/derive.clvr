@@ -1229,25 +1229,57 @@ partial fun synthesize(c: &mut Ctx, fs: &mut Fs, preludeDir: &Bytes, prog: U32):
   var markers = Buf<Bytes>()
   var needCodec = c.namesIdent(b"Codec") || c.namesIdent(b"DecodeError") || c.namesIdent(b"Decoded") || c.namesIdent(b"Compact")
   var needJson = false
+  // one generated file per source file of the deriving declarations: in its package, with
+  // its imports (the names the generated code uses resolve as in the declaration's file)
+  var files = Buf<U64>()
   var i = 0u64
   while (i + 3u64 < c.synth.len) {
-    val kind = c.synth[i]
-    val dn = c.synth[i + 1u64]
-    if (kind == SY_BY) {
-      deriveBy(c, prog, dn, c.synth[i + 2u64], c.synth[i + 3u64], text)
-    } else if (kind == SY_DERIVE) {
-      var lit = Bytes()
-      val lid = c.synth[i + 2u64].toU64()
-      val lo = c.litOff[lid].toU64()
-      for (q in 0u64 until c.litLen[lid].toU64()) { lit.push(c.lit[lo + q]) }
-      var names = Buf<Bytes>()
-      splitDerives(lit, names)
-      for (j in 0u64 until names.len) {
-        if (deriveOne(c, dn, names[j], markers, text)) { needCodec = true }
-        if (bytesEq(names[j], b"Codec<Json>")) { needJson = true }
+    val f = c.fileOfNode(c.synth[i + 1u64])
+    var seen = false
+    for (q in 0u64 until files.len) {
+      if (files[q] == f) { seen = true }
+    }
+    if (!seen) { files.push(f) }
+    i = i + 4u64
+  }
+  var chunks = Buf<Bytes>()
+  for (fi in 0u64 until files.len) {
+    val f = files[fi]
+    var chunk = Bytes()
+    for (q in 0u64 until c.listLen(prog)) {
+      val x = c.listAt(prog, q)
+      if (c.kindOf(x) == D_IMPORT && c.fileOfNode(x) == f) {
+        var a = c.tkStart[c.tokOf(x)].toU64()
+        while (a < c.src.len && c.src[a] != 10u8) {
+          chunk.push(c.src[a])
+          a = a + 1u64
+        }
+        chunk.push(10u8)
       }
     }
-    i = i + 4u64
+    i = 0u64
+    while (i + 3u64 < c.synth.len) {
+      val kind = c.synth[i]
+      val dn = c.synth[i + 1u64]
+      if (c.fileOfNode(dn) == f) {
+        if (kind == SY_BY) {
+          deriveBy(c, prog, dn, c.synth[i + 2u64], c.synth[i + 3u64], chunk)
+        } else if (kind == SY_DERIVE) {
+          var lit = Bytes()
+          val lid = c.synth[i + 2u64].toU64()
+          val lo = c.litOff[lid].toU64()
+          for (q in 0u64 until c.litLen[lid].toU64()) { lit.push(c.lit[lo + q]) }
+          var names = Buf<Bytes>()
+          splitDerives(lit, names)
+          for (j in 0u64 until names.len) {
+            if (deriveOne(c, dn, names[j], markers, chunk)) { needCodec = true }
+            if (bytesEq(names[j], b"Codec<Json>")) { needJson = true }
+          }
+        }
+      }
+      i = i + 4u64
+    }
+    chunks.push(chunk)
   }
   // the generic decoder of each format (`Codec<F>.decode<T>` of the reference)
   for (q in 0u64 until markers.len) {
@@ -1257,7 +1289,11 @@ partial fun synthesize(c: &mut Ctx, fs: &mut Fs, preludeDir: &Bytes, prog: U32):
     text.append(markers[q])
     text.append(b"(b: &Bytes, o: U64): Result<Decoded<T>, DecodeError> = T.decode(b, o)\n")
   }
-  if (!needCodec && text.len == 0u64) { return prog }
+  var anyChunk = false
+  for (q in 0u64 until chunks.len) {
+    if (chunks[q].len > 0u64) { anyChunk = true }
+  }
+  if (!needCodec && text.len == 0u64 && !anyChunk) { return prog }
   var ds = Buf<U32>()
   for (q in 0u64 until c.listLen(prog)) { ds.push(c.listAt(prog, q)) }
   val t0 = c.tkKind.len
@@ -1273,6 +1309,13 @@ partial fun synthesize(c: &mut Ctx, fs: &mut Fs, preludeDir: &Bytes, prog: U32):
   }
   if (needJson && preludeDir.len > 0u64) { c.addPreludeFile(fs, preludeDir, b"json.clvr") }
   if (text.len > 0u64) { c.addSource(b"<derive>", text) }
+  for (q in 0u64 until chunks.len) {
+    if (chunks[q].len > 0u64) {
+      c.addSource(b"<derive>", chunks[q])
+      val nf = c.fPkg.len - 1u64
+      c.fPkg[nf] = c.fPkg[files[q]]
+    }
+  }
   if (c.regs[R_NERR] != 0u64) { return prog }
   parseFrom(c, t0, ds)
   val l = c.makeList(ds)

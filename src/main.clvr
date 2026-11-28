@@ -52,6 +52,9 @@ partial fun Ctx.addFile(&mut this, fs: &mut Fs, path: &Bytes): Bool {
   true
 }
 
+// a compiler holds a whole program (42k-line applications and more): 4 GiB of heap rather than
+// the default 64 MiB (SPEC-v3 §2.5)
+@limits(heap = 4096 MiB)
 partial fun main(io: Io): U8 {
   val argc = io.args.len()
   if (argc < 2u64) {

@@ -370,6 +370,7 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
     for (i in first until np) {
       val a = slots[i]
       val pn = c.listAt(params, i)
+      if (a != NONE && isSubView(c, a)) { viewRangeSecrecy(c, e, d - 1u64, a) }
       if (a != NONE && c.kindOf(a) != E_LAMBDA && !typeHasParamNode(c, tps, c.a2(pn), 16u64)) {
         val want = secOfType(c, e, c.a2(pn), 16u64)
         val got = secOf(c, e, d - 1u64, a)
@@ -884,7 +885,9 @@ partial fun xCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut 
     if (m == LM_REF || m == LM_MUT) { fc.append(b")") }
     return xFnValueCall(c, e, d - 1u64, n, fc, e.lTy[li], args, b"", out)
   }
-  val f = tabGet(e.symFun, s)
+  var f = tabGet(e.symFun, s)
+  // the global a local of the same name hides elsewhere in the declaration (`val f = f()`)
+  if (f == NONE && c.a3(n) != NONE) { f = tabGet(e.symFun, c.a3(n)) }
   if (f != NONE) { return xUserCall(c, e, d - 1u64, n, f, NONE, args, targs, want, out) }
   // inside a trait's default method: `encode(this, e)` / `decode(b, o)` are members of `This`
   if (e.regs[X_SELFTY] != NONE.toU64() && e.regs[X_SELFTY] != 0u64) {

@@ -317,6 +317,11 @@ partial fun resolveNames(c: &mut Ctx, prog: U32) {
         if (!r.isBound(s, r.declOfTok(t))) {
           val g = r.resolve(c, c.fileOfTok(t), s, nid)
           c.n0[n] = g
+        } else if (k == E_CALL) {
+          // `val f = f()`: the local is not in scope in its own initializer (nor anywhere it
+          // is not a function value); the global name, for the emitter to fall back on
+          val g = r.resolve(c, c.fileOfTok(t), s, nid)
+          if (g != s) { c.n3[n] = g }
         }
       }
     } else if (k == E_IS) {

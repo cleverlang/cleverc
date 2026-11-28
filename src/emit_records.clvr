@@ -206,6 +206,9 @@ partial fun recEncFrom(c: &mut Ctx, e: &mut Em, d: U64, t: U32, p: &Bytes, v: &B
 // temporary (in `pre`), its C name into `tv`; the data pointer and the byte length of the
 // view into `vp`, `vn`; the encoding back into `post` when `wr`. The type `Buf<R>` or TY_ERR.
 partial fun recordsView(c: &mut Ctx, e: &mut Em, d: U64, a: U32, wr: Bool, pre: &mut Buf<U8>, tv: &mut Buf<U8>, post: &mut Buf<U8>, vp: &mut Buf<U8>, vn: &mut Buf<U8>): U32 decreases (d) {
+  viewRangeSecrecy(c, e, d - 1u64, a)
+  // a record view relabels memory by the record's declared field types: not of secret memory
+  if (anySec(secOf(c, e, d - 1u64, c.a0(a)))) { secReject(c, a, b"no leak by typing", b"a record view of secret memory") }
   val r = resolveType(c, e, d - 1u64, c.listAt(c.a3(a), 0u64))
   if (r == TY_ERR) { return TY_ERR }
   val rs = packedSize(c, e, d - 1u64, r)

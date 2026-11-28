@@ -224,6 +224,46 @@ partial fun Em.collect(&mut this, c: &mut Ctx, prog: U32) {
     if (c.kindOf(dn) == D_TYPEALIAS && (c.flags(dn) & FL_CAPMODEL) != 0u32) {
       val md = tabGet(this.symData, c.typeHead(c.a1(dn)))
       if (md != NONE) { c.addFlags(md, FL_CAPMODEL) }
+      // the model functions of the extern members are logic (SPEC-v3 §4.4)
+      val ms = c.a2(dn)
+      for (j in 0u64 until c.listLen(ms)) {
+        val m = c.listAt(ms, j)
+        if (c.kindOf(m) == D_FUN && (c.flags(m) & FL_EXTERN) != 0u32) {
+          val mf = tabGet(this.symFun, c.memberSym(c.typeHead(c.a1(dn)), c.a0(m)))
+          if (mf != NONE && mf != m && (c.flags(mf) & (FL_PARTIAL | FL_SUSPEND)) != 0u32) {
+            var msg = Bytes()
+            msg.append(b"cap class ")
+            c.appendSym(msg, c.a0(dn))
+            msg.append(b": the model function `")
+            c.appendSym(msg, c.typeHead(c.a1(dn)))
+            msg.push(46u8)
+            c.appendSym(msg, c.a0(m))
+            msg.append(b"` must be logic (not `partial` or `suspend`)")
+            c.errorNode(mf, msg)
+          }
+        }
+      }
+    }
+  }
+  // a record holding a capability holds it affinely; such a holder cannot itself be a field
+  // of a record (SPEC-v3 §4.5)
+  for (i in 0u64 until c.listLen(prog)) {
+    val dn = c.listAt(prog, i)
+    if (c.kindOf(dn) == D_DATA && (c.flags(dn) & FL_CAPMODEL) == 0u32) {
+      val fl = c.a1(dn)
+      for (j in 0u64 until c.listLen(fl)) {
+        val ft = c.a1(c.listAt(fl, j))
+        if (c.kindOf(ft) == T_NAMED && c.a1(ft) == NONE) {
+          val fd = tabGet(this.symData, c.a0(ft))
+          if (fd != NONE && fd != dn && this.holdsCap(c, fd)) {
+            var msg = Bytes()
+            msg.append(b"capability `")
+            c.appendSym(msg, c.a0(ft))
+            msg.append(b"` cannot be a field of a record")
+            c.errorNode(c.listAt(fl, j), msg)
+          }
+        }
+      }
     }
   }
   // trait default methods: members of every head that implements the trait without them
@@ -326,4 +366,17 @@ partial fun Em.ownMarker(&this, c: &Ctx, decl: U32): U32 {
 partial fun Em.fiMarkOf(&this, fi: U32): U64 {
   if (fi.toU64() < this.fiMark.len && this.fiMark[fi.toU64()] != NONE) { return this.fiMark[fi.toU64()].toU64() }
   0u64
+}
+
+// does record `dd` have a field of a capability class's type (in model mode)?
+partial fun Em.holdsCap(&this, c: &Ctx, dd: U32): Bool {
+  val fl = c.a1(dd)
+  for (j in 0u64 until c.listLen(fl)) {
+    val ft = c.a1(c.listAt(fl, j))
+    if (c.kindOf(ft) == T_NAMED && c.a1(ft) == NONE) {
+      val al = tabGet(this.symAlias, c.a0(ft))
+      if (al != NONE && (c.flags(al) & FL_CAPMODEL) != 0u32) { return true }
+    }
+  }
+  false
 }

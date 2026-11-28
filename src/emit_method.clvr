@@ -178,6 +178,28 @@ partial fun xMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mu
   if (c.symIs(m, b"copyFrom") && na == 1u64 && (e.isBufLike(rt0) || e.tk(rt0) == K_ARRAY)) { return xCopyFrom(c, e, d - 1u64, n, out) }
   if (e.isVec(rt0)) { return xVecMethod(c, e, d - 1u64, n, rt0, out) }
   if (e.tk(rt0) == K_ARRAY && m == S_sub && na == 2u64) { return xArraySub(c, e, d - 1u64, n, rt0, out) }
+  if (e.tk(rt0) == K_ARRAY && c.symIs(m, b"fill") && na == 1u64 && !isHeap(c, e, d - 1u64, e.ta(rt0))) {
+    // `a.fill(v)`: every element (plain elements)
+    val el = e.ta(rt0)
+    var v = Bytes()
+    xVal(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), el, v)
+    var pre = Bytes()
+    var ap = Bytes()
+    xMutPlace(c, e, d - 1u64, recv, ap, pre)
+    out.append(b"({ ")
+    e.cType(out, el)
+    out.append(b" v_ = ")
+    out.append(v)
+    out.append(b"; ")
+    out.append(pre)
+    out.append(b"for (uint64_t i_ = 0; i_ < ")
+    appendU64(out, e.tb(rt0).toU64())
+    out.append(b"; i_++) (")
+    out.append(ap)
+    out.append(b").a[i_] = v_; })")
+    e.setPlace(false)
+    return TY_UNIT
+  }
   if (e.tk(rt0) == K_ARRAY && e.ta(rt0) == TY_U8) {
     var wk = 0u64
     var wb = 0u64
@@ -1371,6 +1393,7 @@ partial fun isSubView(c: &mut Ctx, a: U32): Bool =
 // `, ptr, len` of a view `X.sub(off, n)` (`off` and `n` checked against X) into C temporaries
 // declared in `pre`; `mutable`: X is made unique first. The base pointer expression into `bp`.
 partial fun subViewArgs(c: &mut Ctx, e: &mut Em, d: U64, a: U32, pre: &mut Buf<U8>, argv: &mut Buf<U8>, mutable: Bool) decreases (d) {
+  viewRangeSecrecy(c, e, d - 1u64, a)
   var b = Bytes()
   xPtr(c, e, d - 1u64, c.a0(a), NONE, b, pre, mutable)
   var o = Bytes()
@@ -1493,4 +1516,15 @@ partial fun nthZ(s: &Bytes, i: U64): Bytes {
     else if (k == i) { r.push(s[j]) }
   }
   r
+}
+
+// no secret addresses (SPEC-v1 §9.2): the offset and length of a view are public
+partial fun viewRangeSecrecy(c: &mut Ctx, e: &mut Em, d: U64, a: U32) decreases (d) {
+  val args = c.a2(a)
+  for (i in 0u64 until c.listLen(args)) {
+    if (anySec(secOf(c, e, d - 1u64, c.a1(c.listAt(args, i))))) {
+      secReject(c, a, b"no secret addresses", b"secret `sub` offset or length")
+      return
+    }
+  }
 }

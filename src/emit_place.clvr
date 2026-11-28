@@ -273,7 +273,11 @@ partial fun xField(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut
     val li = e.findLocal(c.a0(base))
     if (li != NONE.toU64()) {
       val ci = e.findCast(e.lCid[li])
-      if (ci != NONE.toU64() && e.castKind[ci] == CAST_SOME) { return xE(c, e, d - 1u64, base, want, out) }
+      // (unless the payload is a record with a field `value` of its own)
+      val lt = e.lTy[li]
+      val inner = if (e.tk(lt) == K_OPT) e.ta(lt) else lt
+      val own = e.tk(inner) == K_DATA && c.fieldIndex(e.fieldsOf(c, inner, 0u64), f) != NONE.toU64()
+      if (ci != NONE.toU64() && e.castKind[ci] == CAST_SOME && !own) { return xE(c, e, d - 1u64, base, want, out) }
     }
   }
   if (e.isChunkIdent(c, base) && f == S_len) {
@@ -290,6 +294,7 @@ partial fun xField(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut
   val place = e.isPlace()
   // a smart-cast optional's `.value`: the local itself
   val ownField = e.tk(bt) == K_DATA && c.fieldIndex(e.fieldsOf(c, bt, 0u64), f) != NONE.toU64()
+  if (ownField) { checkFieldVisible(c, e, n, bt, f) }
   if (c.symIs(f, b"value") && c.kindOf(base) == E_IDENT && e.tk(bt) != K_OPT && e.tk(bt) != K_RESULT && !ownField && (e.tk(bt) != K_ENUM || isSmartCastSome(c, e, base))) {
     wrapPre(out, pre, b)
     e.setPlace(place && pre.len == 0u64)
@@ -504,6 +509,8 @@ partial fun xElvis(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut
     body.append(b"; ")
   }
   body.append(b"} else {\n")
+  // the moves of a right side that diverges (`x ?: return ..`) do not reach what follows
+  val msE = e.moveState()
   if (e.isVoid(rt)) {
     xInto(c, e, d - 1u64, c.a1(n), rt, SINK_NONE, body)
   } else {
@@ -517,6 +524,7 @@ partial fun xElvis(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut
     }
     xInto(c, e, d - 1u64, c.a1(n), rt, r.truncU32(), body)
   }
+  if (divergesExpr(c, c.a1(n), 4u64) || c.kindOf(c.a1(n)) == S_RET) { e.setMoveState(msE) }
   body.append(b"}\n")
   out.append(b"({ ")
   out.append(body)
@@ -939,4 +947,25 @@ partial fun xFieldValues(c: &mut Ctx, e: &mut Em, d: U64, fields: U32, slots: &B
     }
   }
   e.popScope()
+}
+
+// a `private val` field is read only in the file that declares its record (SPEC-v3 §8.1;
+// generated code of the prelude files counts as the record's own)
+partial fun checkFieldVisible(c: &mut Ctx, e: &mut Em, n: U32, bt: U32, f: U32) {
+  val fl = e.fieldsOf(c, bt, 0u64)
+  val fx = c.fieldIndex(fl, f)
+  if (fx == NONE.toU64()) { return }
+  val fd = c.listAt(fl, fx)
+  if ((c.flags(fd) & FL_PRIVATE) == 0u32) { return }
+  val here = c.fileOfNode(n)
+  if (here == c.fileOfNode(fd) || c.fRoot[here] == 2u8) { return }
+  var m = Bytes()
+  m.append(b"field `")
+  c.appendSym(m, f)
+  m.append(b"` of `")
+  c.appendSym(m, c.a0(e.ta(bt)))
+  m.append(b"` is private to the file that declares `")
+  c.appendSym(m, c.a0(e.ta(bt)))
+  m.append(b"`")
+  c.errorNode(n, m)
 }

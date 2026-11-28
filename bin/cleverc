@@ -60,6 +60,8 @@ links_for() { # the package root of file $1 (the nearest clever.toml above it)
   d=$(cd "$(dirname "$1")" 2>/dev/null && pwd -P) || return 0
   while [ -n "$d" ] && [ "$d" != / ] && [ ! -f "$d/clever.toml" ]; do d=$(dirname "$d"); done
   [ -f "$d/clever.toml" ] || return 0
+  # the outermost enclosing package (a `tests/` package next to its parent's `vendor/` link)
+  while [ "$(dirname "$d")" != / ] && [ -f "$(dirname "$d")/clever.toml" ]; do d=$(dirname "$d"); done
   case " $linkroots " in *" $d "*) return 0;; esac
   linkroots="$linkroots $d"
   for l in $(find "$d" -maxdepth 3 -type l \( -path '*/.git' -o -path '*/out' -o -path '*/node_modules' \) -prune -o -type l -print 2>/dev/null); do
@@ -115,7 +117,7 @@ case "$cmd" in
       for u in $(cat "$tmp/units.txt"); do
         key=$(printf '%s%s' "$cfg" "$(hashf "$tmp/$u")" | hashf /dev/stdin 2>/dev/null || printf '%s%s' "$cfg" "$(hashf "$tmp/$u")" | md5sum | cut -d' ' -f1)
         objs="$objs $cache/$key.o"
-        [ -f "$cache/$key.o" ] || echo "$CC $CFLAGS -std=gnu11 -w -I$RT -I$tmp -c $tmp/$u -o $cache/$key.o.tmp && mv $cache/$key.o.tmp $cache/$key.o" >> "$tmp/jobs.sh"
+        [ -f "$cache/$key.o" ] || echo "$CC $CFLAGS -std=gnu11 -w -I$RT -I$tmp -c $tmp/$u -o $cache/$key.o.tmp.$u && mv -f $cache/$key.o.tmp.$u $cache/$key.o" >> "$tmp/jobs.sh"
       done
       if [ -s "$tmp/jobs.sh" ]; then
         tr '\n' '\0' < "$tmp/jobs.sh" | xargs -0 -n1 -P "$(sysctl -n hw.ncpu 2>/dev/null || nproc)" sh -c

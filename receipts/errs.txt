@@ -26,6 +26,7 @@ ACCEPT err_conc_actor_borrow
 ACCEPT err_conc_actor_heap_record
 ACCEPT err_conc_await_outside
 ACCEPT err_conc_cap_holder_two
+ACCEPT err_conc_cap_two
 ACCEPT err_conc_channel_heap
 ACCEPT err_conc_lent_use
 ACCEPT err_conc_lent_write
@@ -66,7 +67,18 @@ ACCEPT err_derive_codec_heap
 ACCEPT err_derive_ord_no_eq
 ACCEPT err_derive_show_field
 ACCEPT err_derive_unknown
+ACCEPT err_eff_attenuated
+ACCEPT err_eff_cap_array
+ACCEPT err_eff_cap_buf
+ACCEPT err_eff_cap_copy
+ACCEPT err_eff_cap_field_read
 ACCEPT err_eff_cap_in_data
+ACCEPT err_eff_cap_moved_loop
+ACCEPT err_eff_cap_option
+ACCEPT err_eff_cap_owned
+ACCEPT err_eff_cap_return
+ACCEPT err_eff_construct
+ACCEPT err_eff_construct_outside
 ACCEPT err_eff_ensures_partial
 ACCEPT err_eff_exists_not_extern
 ACCEPT err_eff_exists_not_last
@@ -88,9 +100,12 @@ ACCEPT err_eff_requires_partial
 ACCEPT err_eff_share_cap
 ACCEPT err_eff_symbol_outside
 ACCEPT err_eff_transitive
+ACCEPT err_eff_two_mut
 ACCEPT err_eff_world_outside
+ACCEPT err_fast_consensus
 ACCEPT err_fast_eq
 ACCEPT err_fast_f64
+ACCEPT err_fast_law
 ACCEPT err_fast_literal
 ACCEPT err_fast_mixed
 ACCEPT err_fast_tobits
@@ -102,6 +117,17 @@ ACCEPT err_flt_impl_eq
 ACCEPT err_flt_key
 ACCEPT err_flt_literal
 ACCEPT err_flt_toint
+ACCEPT err_fs_map_buf
+ACCEPT err_fs_map_closure
+ACCEPT err_fs_map_field
+ACCEPT err_fs_map_fs_used
+ACCEPT err_fs_map_once
+ACCEPT err_fs_map_par_mut
+ACCEPT err_fs_map_private_lam
+ACCEPT err_fs_map_share
+ACCEPT err_fs_map_sub
+ACCEPT err_fs_map_task
+ACCEPT err_fs_map_var
 ACCEPT err_gen_arg_not_const
 ACCEPT err_gen_budget
 ACCEPT err_gen_const_borrow
@@ -127,6 +153,8 @@ ACCEPT err_gpu_kernel_rec
 ACCEPT err_gpu_nested
 ACCEPT err_gpu_nested_call
 ACCEPT err_gpu_readonly_first
+ACCEPT err_gpu_reduce_grain
+ACCEPT err_gpu_reduce_trap
 ACCEPT err_gpu_return
 ACCEPT err_gpu_source_named
 ACCEPT err_gpu_warp_assign
@@ -212,11 +240,14 @@ ACCEPT err_par_readonly
 ACCEPT err_par_readonly_chunks
 ACCEPT err_par_return
 ACCEPT err_par_root
+ACCEPT err_partial_rec_law
+ACCEPT err_partial_rec_logic
+ACCEPT err_partial_rec_mixed
+ACCEPT err_partial_rec_total
 ACCEPT err_poly_array_eq_elem
 ACCEPT err_poly_array_ord_float
 ACCEPT err_poly_array_order_bool
 ACCEPT err_poly_bound
-ACCEPT err_poly_by_multi
 ACCEPT err_poly_capture_alias
 ACCEPT err_poly_codec_ambiguous
 ACCEPT err_poly_codec_arity
@@ -312,16 +343,28 @@ ACCEPT err_tup_rec_secret
 ACCEPT err_tup_rec_var
 ACCEPT err_tup_rec_vec
 ACCEPT err_tup_var
+ACCEPT err_unsafe_call
 ACCEPT err_unsafe_contract
+ACCEPT err_unsafe_copy
 ACCEPT err_unsafe_ensures
+ACCEPT err_unsafe_export
+ACCEPT err_unsafe_freed
 ACCEPT err_unsafe_law
+ACCEPT err_unsafe_mint
+ACCEPT err_unsafe_outside
 ACCEPT err_unsafe_par
+ACCEPT err_unsafe_resize_uninit
+ACCEPT err_unsafe_secret
+ACCEPT err_unsafe_store_shared
 ACCEPT err_vec_array_val
 ACCEPT err_vec_maskbits_shape
 ACCEPT err_vec_sha3_type
 ACCEPT err_view_copy_whole
 ACCEPT err_view_elem_view
 ACCEPT err_view_nested_mut
+ACCEPT err_view_padding
+ACCEPT err_view_records_bool
+ACCEPT err_view_records_val
 ACCEPT err_view_slice_nested
 ACCEPT err_view_slice_u128
 REJECT err_adt_copy_nocast: err_adt_copy_nocast.clvr:2:18: `copy` needs a record, a value class or an enum variant under a smart cast
@@ -341,51 +384,25 @@ REJECT err_array_len: err_array_len.clvr:3:26: type mismatch: expected Array<U64
 REJECT err_assign_for_var: err_assign_for_var.clvr:4:32: cannot change `i`: it is a `val`
 REJECT err_assign_ref_param: err_assign_ref_param.clvr:3:3: cannot change `a`: it is a `&` parameter
 REJECT err_assign_val: err_assign_val.clvr:4:3: cannot change `x`: it is a `val`
-REJECT err_cap_suspend_model: err_cap_suspend_model.clvr:9:32: cannot change `c`: it is a `&` parameter
-REJECT err_cap_transitive_holder: err_cap_transitive_holder.clvr:12:30: cannot change `o`: it is a `val`
-REJECT err_conc_cap_two: err_conc_cap_two.clvr:10:19: this capability member is not supported by cleverc
+REJECT err_cap_suspend_model: err_cap_suspend_model.clvr:3:9: cap class Clock: the model function `Readings.now` must be logic (not `partial` or `suspend`)
+REJECT err_cap_transitive_holder: err_cap_transitive_holder.clvr:10:12: capability `Inner` cannot be a field of a record
 REJECT err_conc_move_loop: err_conc_move_loop.clvr:6:18: `b` was moved at 6:18, in a loop: the next iteration cannot use it; write `b.share()`
 REJECT err_conc_move_used: err_conc_move_used.clvr:9:15: `b` was moved at 6:16; write `b.share()` before the move to keep a second reference
 REJECT err_conc_nested_write: err_conc_nested_write.clvr:6:37: `acc` is declared outside the `par for` body: the body may read it, but not assign it, write through it or borrow it as `&mut`
 REJECT err_conc_par_move: err_conc_par_move.clvr:13:57: `b` was moved at 13:57, in a loop: the next iteration cannot use it; write `b.share()`
 REJECT err_conc_par_one: err_conc_par_one.clvr:3:11: unknown function `par`
-REJECT err_eff_attenuated: err_eff_attenuated.clvr:23:17: unknown type `Budget`
-REJECT err_eff_cap_array: err_eff_cap_array.clvr:16:24: unknown type `Storage`
-REJECT err_eff_cap_buf: err_eff_cap_buf.clvr:9:22: unknown type `Out2`
-REJECT err_eff_cap_copy: err_eff_cap_copy.clvr:16:15: unknown type `Storage`
-REJECT err_eff_cap_field_read: err_eff_cap_field_read.clvr:16:18: unknown type `Storage`
-REJECT err_eff_cap_moved_loop: err_eff_cap_moved_loop.clvr:23:17: unknown type `Budget`
-REJECT err_eff_cap_option: err_eff_cap_option.clvr:7:11: unknown type `Storage`
-REJECT err_eff_cap_owned: err_eff_cap_owned.clvr:17:13: unknown type `Storage`
-REJECT err_eff_cap_return: err_eff_cap_return.clvr:16:21: unknown type `Storage`
-REJECT err_eff_construct_outside: err_eff_construct_outside.clvr:25:11: unknown function `Budget`
-REJECT err_eff_construct: err_eff_construct.clvr:17:11: unknown function `Storage`
 REJECT err_eff_io_construct: err_eff_io_construct.clvr:3:15: unknown function `Io`
-REJECT err_eff_no_member: err_eff_no_member.clvr:16:18: unknown type `Storage`
-REJECT err_eff_two_mut: err_eff_two_mut.clvr:16:22: unknown type `Storage`
-REJECT err_fast_consensus: err_fast_consensus.clvr:5:25: unknown type `FastF32`
-REJECT err_fast_law: err_fast_law.clvr:2:24: unknown type `FastF32`
+REJECT err_eff_no_member: err_eff_no_member.clvr:16:34: unknown method `size` on Ledger
 REJECT err_flt_int_literal: err_flt_int_literal.clvr:2:33: cannot infer the type of integer literal; add a suffix (e.g. `5u64`) or a type annotation
 REJECT err_flt_mixed: err_flt_mixed.clvr:2:41: type mismatch: expected F32, found F64
 REJECT err_flt_rem: err_flt_rem.clvr:2:37: arithmetic needs integers, found F64
-REJECT err_fs_map_after: err_fs_map_after.clvr:4:3: this file-system operation is not supported by cleverc
-REJECT err_fs_map_buf: err_fs_map_buf.clvr:5:3: this file-system operation is not supported by cleverc
-REJECT err_fs_map_closure: err_fs_map_closure.clvr:5:3: this file-system operation is not supported by cleverc
-REJECT err_fs_map_field: err_fs_map_field.clvr:6:3: this file-system operation is not supported by cleverc
-REJECT err_fs_map_fs_used: err_fs_map_fs_used.clvr:4:3: this file-system operation is not supported by cleverc
-REJECT err_fs_map_mut_arg: err_fs_map_mut_arg.clvr:8:3: this file-system operation is not supported by cleverc
-REJECT err_fs_map_mut_body: err_fs_map_mut_body.clvr:8:3: this file-system operation is not supported by cleverc
-REJECT err_fs_map_mut: err_fs_map_mut.clvr:4:3: this file-system operation is not supported by cleverc
-REJECT err_fs_map_once: err_fs_map_once.clvr:5:3: this file-system operation is not supported by cleverc
-REJECT err_fs_map_par_mut: err_fs_map_par_mut.clvr:4:3: this file-system operation is not supported by cleverc
-REJECT err_fs_map_private_ext: err_fs_map_private_ext.clvr:8:11: this file-system operation is not supported by cleverc
-REJECT err_fs_map_private_lam: err_fs_map_private_lam.clvr:4:16: this file-system operation is not supported by cleverc
+REJECT err_fs_map_after: err_fs_map_after.clvr:5:16: unknown name `b`
+REJECT err_fs_map_mut_arg: err_fs_map_mut_arg.clvr:8:39: cannot change `b`: it is a `&` parameter
+REJECT err_fs_map_mut_body: err_fs_map_mut_body.clvr:8:27: type mismatch: expected <type>, found <type>
+REJECT err_fs_map_mut: err_fs_map_mut.clvr:5:5: cannot change `b`: it is a `&` parameter
+REJECT err_fs_map_private_ext: err_fs_map_private_ext.clvr:4:3: this file-system operation is not supported by cleverc
 REJECT err_fs_map_private: err_fs_map_private.clvr:4:11: this file-system operation is not supported by cleverc
-REJECT err_fs_map_return: err_fs_map_return.clvr:4:11: this file-system operation is not supported by cleverc
-REJECT err_fs_map_share: err_fs_map_share.clvr:5:3: this file-system operation is not supported by cleverc
-REJECT err_fs_map_sub: err_fs_map_sub.clvr:5:3: this file-system operation is not supported by cleverc
-REJECT err_fs_map_task: err_fs_map_task.clvr:4:3: this file-system operation is not supported by cleverc
-REJECT err_fs_map_var: err_fs_map_var.clvr:5:3: this file-system operation is not supported by cleverc
+REJECT err_fs_map_return: err_fs_map_return.clvr:4:42: type mismatch: expected U64, found Bytes
 REJECT err_gen_functor_arg: err_gen_functor_arg.clvr:6:18: unknown method `f` on <error>
 REJECT err_gen_functor_member: err_gen_functor_member.clvr:7:18: unknown method `nope` on <error>
 REJECT err_gen_in_instance: err_gen_in_instance.clvr:3:22: type mismatch: expected U64, found Bool
@@ -396,10 +413,8 @@ REJECT err_gpu_capture_array: err_gpu_capture_array.clvr:5:5: `table` is declare
 REJECT err_gpu_capture_borrow: err_gpu_capture_borrow.clvr:4:52: `total` is declared outside the `par for` body: the body may read it, but not assign it, write through it or borrow it as `&mu
 REJECT err_gpu_capture_slice: err_gpu_capture_slice.clvr:4:47: `key` is declared outside the `par for` body: the body may read it, but not assign it, write through it or borrow it as `&mut`
 REJECT err_gpu_not_chunks: err_gpu_not_chunks.clvr:3:41: `buf` is declared outside the `par for` body: the body may read it, but not assign it, write through it or borrow it as `&mut`
-REJECT err_gpu_reduce_grain: err_gpu_reduce_grain.clvr:7:46: expected a newline after the declaration
-REJECT err_gpu_reduce_monoid: err_gpu_reduce_monoid.clvr:4:47: expected `)`
-REJECT err_gpu_reduce_trap: err_gpu_reduce_trap.clvr:8:52: expected `)`
-REJECT err_hashmap_private: Users/betterclever/projects/cleverlang/lib/std/hashmap.clvr:261:12: unknown buffer method `resizeUninit`
+REJECT err_gpu_reduce_monoid: err_gpu_reduce_monoid.clvr:4:43: `par reduce`: the body's type has no `impl Monoid` (`empty()`, `combine(a, b)`)
+REJECT err_hashmap_private: err_hashmap_private.clvr:8:3: field `ents` of `HashMap` is private to the file that declares `HashMap`
 REJECT err_heap_elem_move: err_heap_elem_move.clvr:6:11: cannot move an element of type Bytes out of a buffer or array; share it (`b[i].share()`)
 REJECT err_heap_elem_zeros: err_heap_elem_zeros.clvr:3:11: `Buf<T>.zeros` needs an element type without heap values
 REJECT err_heap_map_update_borrowed: err_heap_map_update_borrowed.clvr:1:34: cannot change `m`: it is a `&` parameter
@@ -444,6 +459,7 @@ REJECT err_par_assign_outer: err_par_assign_outer.clvr:4:37: `count` is declared
 REJECT err_par_mut_arg: err_par_mut_arg.clvr:5:42: `t` is declared outside the `par for` body: the body may read it, but not assign it, write through it or borrow it as `&mut`
 REJECT err_par_write_param: err_par_write_param.clvr:3:42: `acc` is declared outside the `par for` body: the body may read it, but not assign it, write through it or borrow it as `&mut`
 REJECT err_parse: err_parse.clvr:2:13: expected `,` or `)`
+REJECT err_poly_by_multi: err_poly_by_multi.clvr:4:1: delegation needs a record with a single field, the one named after `by`
 REJECT err_poly_data_bare: err_poly_data_bare.clvr:4:12: generic type used without type arguments
 REJECT err_poly_data_mismatch: err_poly_data_mismatch.clvr:5:20: type mismatch: expected U32, found U64
 REJECT err_poly_default_later: err_poly_default_later.clvr:1:26: unknown name `c`
@@ -515,8 +531,8 @@ REJECT err_sec_shl: err_sec_shl.clvr:2:53: no secret traps: `<<` by a secret amo
 REJECT err_sec_shr: err_sec_shr.clvr:2:61: no secret traps: `>>` by a secret amount
 REJECT err_sec_store_off: err_sec_store_off.clvr:3:3: no secret addresses: secret store offset
 REJECT err_sec_store_slice: err_sec_store_slice.clvr:3:3: no leak by typing: secret value stored into public memory
-REJECT err_sec_sub_len: err_sec_sub_len.clvr:3:50: no leak by typing: secret argument for a public parameter
-REJECT err_sec_sub_off: err_sec_sub_off.clvr:3:52: no leak by typing: secret argument for a public parameter
+REJECT err_sec_sub_len: err_sec_sub_len.clvr:3:50: no secret addresses: secret `sub` offset or length
+REJECT err_sec_sub_off: err_sec_sub_off.clvr:3:52: no secret addresses: secret `sub` offset or length
 REJECT err_sec_sub: err_sec_sub.clvr:2:53: no secret traps: checked `-` with a secret operand; write `-%`
 REJECT err_sec_tbl16_leak: err_sec_tbl16_leak.clvr:3:3: no leak by typing: secret value stored into public memory
 REJECT err_sec_trait_impl_label: err_sec_trait_impl_label.clvr:12:59: no leak by typing: secret argument for a public parameter
@@ -549,15 +565,6 @@ REJECT err_tup_rec_param: err_tup_rec_param.clvr:2:7: a tuple type is only allow
 REJECT err_tup_rec_typearg: err_tup_rec_typearg.clvr:3:7: a tuple type is only allowed as a function result (or destructured)
 REJECT err_type_mismatch: err_type_mismatch.clvr:2:34: type mismatch: expected U32, found U64
 REJECT err_unknown_name: err_unknown_name.clvr:2:26: unknown name `y`
-REJECT err_unsafe_call: err_unsafe_call.clvr:2:20: unknown type `RawPtr`
-REJECT err_unsafe_copy: err_unsafe_copy.clvr:3:19: unknown function `alloc`
-REJECT err_unsafe_export: err_unsafe_export.clvr:2:24: unknown type `RawPtr`
-REJECT err_unsafe_freed: err_unsafe_freed.clvr:3:19: unknown function `alloc`
-REJECT err_unsafe_mint: err_unsafe_mint.clvr:3:14: unknown function `Perm`
-REJECT err_unsafe_outside: err_unsafe_outside.clvr:3:19: unknown function `alloc`
-REJECT err_unsafe_resize_uninit: err_unsafe_resize_uninit.clvr:4:3: unknown buffer method `resizeUninit`
-REJECT err_unsafe_secret: err_unsafe_secret.clvr:3:19: unknown function `alloc`
-REJECT err_unsafe_store_shared: err_unsafe_store_shared.clvr:2:20: unknown type `RawPtr`
 REJECT err_unterminated_comment: err_unterminated_comment.clvr:5:28: unterminated block comment
 REJECT err_vec_addsat_mixed: err_vec_addsat_mixed.clvr:2:64: type mismatch: expected Vec<U8, 16>, found Vec<U16, 8>
 REJECT err_vec_array_param: err_vec_array_param.clvr:1:7: Vec values live in locals; store them with .storeLe / .store
@@ -632,13 +639,10 @@ REJECT err_vec_tbl16_table: err_vec_tbl16_table.clvr:2:54: the table of a lookup
 REJECT err_vec_tuple_export: err_vec_tuple_export.clvr:1:8: Vec values live in locals; an export cannot return one
 REJECT err_view_element: err_view_element.clvr:3:44: `s` is passed as `&mut` to `g` and also borrowed in another argument of the same call
 REJECT err_view_field_value: err_view_field_value.clvr:5:3: cannot change `p`: it is a `val`
-REJECT err_view_padding: err_view_padding.clvr:3:25: no field `records` in Bytes
 REJECT err_view_part_and_whole: err_view_part_and_whole.clvr:3:44: `s` is passed as `&mut` to `g` and also borrowed in another argument of the same call
-REJECT err_view_records_bool: err_view_records_bool.clvr:3:30: no field `records` in Buf<U64>
 REJECT err_view_records_ref: err_view_records_ref.clvr:3:23: cannot change `v`: it is a `&` parameter
-REJECT err_view_records_secret: err_view_records_secret.clvr:3:38: no leak by typing: secret value returned from a function whose result is public; declare the result Secret<..> or use `declas
-REJECT err_view_records_size: err_view_records_size.clvr:3:30: no field `records` in Buf<U64>
-REJECT err_view_records_val: err_view_records_val.clvr:4:11: no field `records` in Buf<U64>
+REJECT err_view_records_secret: err_view_records_secret.clvr:3:38: no leak by typing: a record view of secret memory
+REJECT err_view_records_size: err_view_records_size.clvr:3:30: `records<R>`: R.SIZE is not a multiple of the element size
 REJECT err_view_slice_vec: err_view_slice_vec.clvr:2:12: Vec values live in locals; store them with .storeLe / .store
 REJECT err_view_whole_and_part: err_view_whole_and_part.clvr:3:29: `b` is passed as `&mut` to `g` and also borrowed in another argument of the same call
 REJECT err_wrong_arity: err_wrong_arity.clvr:3:16: missing argument `b`

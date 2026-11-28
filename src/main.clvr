@@ -133,7 +133,7 @@ partial fun main(io: Io): U8 {
     return 2u8
   }
   var em = newEm()
-  val ok = compileProgram(ctx, em, mode)
+  val ok = compileProgram(ctx, em, mode) && runFullChecks(ctx, em)
   if (!ok) {
     io.err.write(ctx.errs)
     return 1u8

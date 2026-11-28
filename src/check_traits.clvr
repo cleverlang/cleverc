@@ -1,0 +1,4 @@
+package cleverc
+
+partial fun checkTraits(c: &mut Ctx, e: &mut Em, k: &mut Ck) {
+}

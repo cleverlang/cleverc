@@ -1,0 +1,4 @@
+package cleverc
+
+partial fun checkConc(c: &mut Ctx, e: &mut Em, k: &mut Ck) {
+}

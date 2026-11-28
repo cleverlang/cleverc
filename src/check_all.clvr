@@ -1,0 +1,604 @@
+package cleverc
+
+// The full static checks (the reference's Core checkers, SPEC-v3): rules that do not belong to
+// code generation. They run once over the whole program after it has been emitted
+// (`runFullChecks`, called from `main`). The passes live in check_*.clvr:
+//   check_adt     ADTs: defaults, discriminants, recursive enums, smart casts, arms, `?`
+//   check_conc    structured concurrency: scope/spawn/await, tasks, actors, channels, par(..)
+//   check_eff     effects: logic / partial / suspend, recursion and termination, capabilities,
+//                 contracts, models, laws
+//   check_traits  traits and impls, generics, attributes (@cold, @inline, @musttail, ..), derive
+//   check_gpu_sec GPU and lanes loops, par for bodies, secrecy leftovers, slices and views
+// This file holds what they share: a parent index of the AST, the declaration owning a node,
+// token-level views of attributes and modifiers (the parser keeps only flags), and helpers.
+
+// ---- the index ------------------------------------------------------------------------------
+
+// par[n]: the parent node of n (NONE for a declaration); own[n]: the top-level or member
+// declaration n belongs to; decls: every program declaration (members included), in order
+data Ck(
+  val regs: Buf<U64>,
+  val par: Buf<U32>,
+  val own: Buf<U32>,
+  val decls: Buf<U32>,
+  val kids: Buf<U32>
+)
+
+const K_PROG: U64 = 0u64
+const K_FUN: U64 = 1u64      // the function of the typed walk
+const K_COUNT: U64 = 4u64
+
+partial fun newCk(): Ck {
+  var regs = Buf<U64>()
+  for (i in 0u64 until K_COUNT) { regs.push(0u64) }
+  Ck(regs, Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>())
+}
+
+partial fun pushList(c: &Ctx, l: U32, out: &mut Buf<U32>) {
+  for (i in 0u64 until c.listLen(l)) {
+    val x = c.listAt(l, i)
+    if (x != NONE) { out.push(x) }
+  }
+}
+
+partial fun pushNode(n: U32, out: &mut Buf<U32>) {
+  if (n != NONE) { out.push(n) }
+}
+
+// the child nodes of `n` (expressions, statements, arms, parameters, members) onto `out`
+partial fun ckKids(c: &Ctx, n: U32, out: &mut Buf<U32>) {
+  val k = c.kindOf(n)
+  if (k == E_UNARY) { pushNode(c.a1(n), out) }
+  else if (k == E_BIN) {
+    pushNode(c.a1(n), out)
+    pushNode(c.a2(n), out)
+  }
+  else if (k == E_CALL) { pushList(c, c.a1(n), out) }
+  else if (k == E_METHOD) {
+    pushNode(c.a0(n), out)
+    pushList(c, c.a2(n), out)
+  }
+  else if (k == E_FIELD || k == E_TUPFIELD || k == E_TRY || k == E_UNWRAP || k == E_IS || k == E_LOCKDEREF) { pushNode(c.a0(n), out) }
+  else if (k == E_INDEX || k == E_ELVIS) {
+    pushNode(c.a0(n), out)
+    pushNode(c.a1(n), out)
+  }
+  else if (k == E_IF) {
+    pushNode(c.a0(n), out)
+    pushNode(c.a1(n), out)
+    pushNode(c.a2(n), out)
+  }
+  else if (k == E_WHEN) {
+    pushList(c, c.a0(n), out)
+    pushNode(c.a1(n), out)
+  }
+  else if (k == E_WHENS) {
+    pushNode(c.a0(n), out)
+    pushList(c, c.a1(n), out)
+    pushNode(c.a2(n), out)
+  }
+  else if (k == E_BLOCK || k == E_ARRAY || k == E_TUPLE || k == E_STR) { pushList(c, c.a0(n), out) }
+  else if (k == E_REPEAT) { pushNode(c.a0(n), out) }
+  else if (k == E_BUFCONS) { pushList(c, c.a2(n), out) }
+  else if (k == E_SAFE) {
+    pushNode(c.a0(n), out)
+    pushList(c, c.a2(n), out)
+  }
+  else if (k == E_LAMBDA) { pushList(c, c.a1(n), out) }
+  else if (k == E_VECCONS) { pushList(c, c.a3(n), out) }
+  else if (k == A_ARG) { pushNode(c.a1(n), out) }
+  else if (k == W_ARM) {
+    pushNode(c.a0(n), out)
+    pushNode(c.a1(n), out)
+  }
+  else if (k == WS_ARM) {
+    pushList(c, c.a0(n), out)
+    pushNode(c.a1(n), out)
+  }
+  else if (k == PAT_LIT) { pushNode(c.a0(n), out) }
+  else if (k == S_VAL || k == S_VAR) { pushNode(c.a2(n), out) }
+  else if (k == S_ASSIGN) {
+    pushNode(c.a0(n), out)
+    pushNode(c.a2(n), out)
+  }
+  else if (k == S_FOR) {
+    pushNode(c.a1(n), out)
+    pushNode(c.a2(n), out)
+    pushList(c, c.a3(n), out)
+  }
+  else if (k == S_RET || k == S_EXPR) { pushNode(c.a0(n), out) }
+  else if (k == S_VALTUP) { pushNode(c.a1(n), out) }
+  else if (k == S_WHILE) {
+    pushNode(c.a0(n), out)
+    pushList(c, c.a1(n), out)
+    pushNode(c.a2(n), out)
+  }
+  else if (k == S_FORIN) {
+    pushNode(c.a1(n), out)
+    pushList(c, c.a2(n), out)
+  }
+  else if (k == S_CHUNKS) {
+    pushList(c, c.a1(n), out)
+    pushList(c, c.a2(n), out)
+  }
+  else if (k == D_FUN) {
+    pushList(c, c.a2(n), out)
+    pushList(c, c.reqs(n), out)
+    pushNode(c.decOf(n), out)
+    pushNode(c.a4(n), out)
+  }
+  else if (k == P_PARAM) { pushNode(c.a3(n), out) }
+  else if (k == D_DATA) {
+    pushList(c, c.a1(n), out)
+    pushList(c, c.reqs(n), out)
+  }
+  else if (k == F_FIELD) { pushNode(c.a2(n), out) }
+  else if (k == D_ENUM) { pushList(c, c.a1(n), out) }
+  else if (k == V_VARIANT) { pushList(c, c.a1(n), out) }
+  else if (k == D_CONST) { pushNode(c.a2(n), out) }
+  else if (k == D_LAW) {
+    pushList(c, c.a1(n), out)
+    pushNode(c.a2(n), out)
+  }
+}
+
+// the members (functions) of a declaration
+partial fun declMembers(c: &Ctx, dn: U32): U32 {
+  val k = c.kindOf(dn)
+  if (k == D_DATA) { return c.a2(dn) }
+  if (k == D_ENUM) { return c.a3(dn) }
+  if (k == D_TRAIT) { return c.a1(dn) }
+  if (k == D_IMPL) { return c.a2(dn) }
+  NONE
+}
+
+partial fun Ck.grow(&mut this, n: U32) {
+  while (this.par.len <= n.toU64()) {
+    this.par.push(NONE)
+    this.own.push(NONE)
+  }
+}
+
+// index the subtree of `root` (owned by declaration `owner`)
+partial fun Ck.indexTree(&mut this, c: &Ctx, root: U32, owner: U32) {
+  var stack = Buf<U32>()
+  stack.push(root)
+  this.grow(root)
+  this.own[root.toU64()] = owner
+  while (stack.len > 0u64) {
+    val n = stack[stack.len - 1u64]
+    stack.pop()
+    var ks = Buf<U32>()
+    ckKids(c, n, ks)
+    for (i in 0u64 until ks.len) {
+      val x = ks[i]
+      this.grow(x)
+      this.par[x.toU64()] = n
+      this.own[x.toU64()] = owner
+      stack.push(x)
+    }
+  }
+}
+
+partial fun Ck.build(&mut this, c: &Ctx, prog: U32) {
+  this.grow(c.nk.len.truncU32())
+  for (i in 0u64 until c.listLen(prog)) {
+    val dn = c.listAt(prog, i)
+    if (dn != NONE && !c.isPreludeDecl(dn)) {
+      this.decls.push(dn)
+      this.indexTree(c, dn, dn)
+      val ms = declMembers(c, dn)
+      for (j in 0u64 until c.listLen(ms)) {
+        val m = c.listAt(ms, j)
+        this.decls.push(m)
+        this.indexTree(c, m, m)
+        this.grow(m)
+        this.par[m.toU64()] = dn
+      }
+    }
+  }
+}
+
+partial fun Ck.parentOf(&this, n: U32): U32 = if (n.toU64() < this.par.len) this.par[n.toU64()] else NONE
+partial fun Ck.ownerOf(&this, n: U32): U32 = if (n.toU64() < this.own.len) this.own[n.toU64()] else NONE
+
+// every node of the subtree of `n` (pre-order) onto `out`
+partial fun subtree(c: &Ctx, n: U32, out: &mut Buf<U32>) {
+  if (n == NONE) { return }
+  var stack = Buf<U32>()
+  stack.push(n)
+  while (stack.len > 0u64) {
+    val x = stack[stack.len - 1u64]
+    stack.pop()
+    out.push(x)
+    var ks = Buf<U32>()
+    ckKids(c, x, ks)
+    var i = ks.len
+    while (i > 0u64) {
+      i = i - 1u64
+      stack.push(ks[i])
+    }
+  }
+}
+
+// the nearest ancestor of `n` (n excluded) of kind `kind`, or NONE
+partial fun Ck.ancestorKind(&this, c: &Ctx, n: U32, kind: U8): U32 {
+  var p = this.parentOf(n)
+  while (p != NONE) {
+    if (c.kindOf(p) == kind) { return p }
+    p = this.parentOf(p)
+  }
+  NONE
+}
+
+// ---- tokens -----------------------------------------------------------------------------------
+
+partial fun isModifierSym(s: U32): Bool =
+  s == S_export || s == S_extern || s == S_inline || s == S_private || s == S_internal || s == S_public ||
+  s == S_transparent || s == S_partial || s == S_pure || s == S_suspend || s == S_unsafe || s == S_operator ||
+  s == S_comptime || s == S_kernel || s == S_macro || s == S_const
+
+// the first token of the attributes and modifiers in front of the declaration whose keyword is
+// token `j` (the declaration node's token)
+partial fun declHeadTok(c: &Ctx, j: U64): U64 {
+  var p = j
+  while (p > 0u64) {
+    val q = p - 1u64
+    val k = c.tk(q)
+    if (k == TK_NL || k == TK_SEMI) {
+      // a newline between attributes and the declaration
+      if (q > 0u64 && (c.tk(q - 1u64) == TK_ATTR || c.tk(q - 1u64) == TK_ATTRARG || c.tk(q - 1u64) == TK_RPAREN || c.tk(q - 1u64) == TK_NL)) {
+        // only when an attribute ends on the previous line
+        var r = q
+        while (r > 0u64 && c.tk(r - 1u64) == TK_NL) { r = r - 1u64 }
+        if (r > 0u64 && attrEndsAt(c, r - 1u64)) { p = r } else { return p }
+      } else {
+        return p
+      }
+    } else if (k == TK_ATTR || k == TK_ATTRARG) {
+      p = q
+    } else if (k == TK_IDENT && isModifierSym(c.tv(q))) {
+      p = q
+    } else if (k == TK_RPAREN && attrEndsAt(c, q)) {
+      p = attrStartOf(c, q)
+    } else {
+      return p
+    }
+  }
+  p
+}
+
+// does an attribute end at token `q` (`@a`, `@a(..)` as one ATTRARG, or `@limits(..)` tokens)?
+partial fun attrEndsAt(c: &Ctx, q: U64): Bool {
+  val k = c.tk(q)
+  if (k == TK_ATTR || k == TK_ATTRARG) { return true }
+  if (k == TK_RPAREN) {
+    val s = matchingOpen(c, q)
+    return s > 0u64 && c.tk(s - 1u64) == TK_ATTR
+  }
+  false
+}
+
+partial fun attrStartOf(c: &Ctx, q: U64): U64 {
+  val s = matchingOpen(c, q)
+  if (s > 0u64) { s - 1u64 } else { q }
+}
+
+// the `(` matching the `)` at token q (0 when none)
+partial fun matchingOpen(c: &Ctx, q: U64): U64 {
+  var depth = 0u64
+  var i = q + 1u64
+  while (i > 0u64) {
+    i = i - 1u64
+    val k = c.tk(i)
+    if (k == TK_RPAREN) { depth = depth + 1u64 }
+    if (k == TK_LPAREN) {
+      depth = depth - 1u64
+      if (depth == 0u64) { return i }
+    }
+    if (k == TK_EOF || (k == TK_NL && depth == 0u64)) { return 0u64 }
+  }
+  0u64
+}
+
+// the token of attribute `@name` in front of declaration `dn`, or NONE (as U64)
+partial fun declAttr(c: &Ctx, dn: U32, name: &Bytes): U64 {
+  val j = c.tokOf(dn)
+  val h = declHeadTok(c, j)
+  for (p in h until j) {
+    if (c.tk(p) == TK_ATTR && c.symIs(c.tv(p), name)) { return p }
+  }
+  NONE.toU64()
+}
+
+// how many `@name` attributes are in front of `dn`; `second` gets the second one's token
+partial fun declAttrCount(c: &Ctx, dn: U32, name: &Bytes, second: &mut U64): U64 {
+  val j = c.tokOf(dn)
+  val h = declHeadTok(c, j)
+  var n = 0u64
+  for (p in h until j) {
+    if (c.tk(p) == TK_ATTR && c.symIs(c.tv(p), name)) {
+      n = n + 1u64
+      if (n == 2u64) { second = p }
+    }
+  }
+  n
+}
+
+// is the modifier `s` in front of `dn`?
+partial fun declHasMod(c: &Ctx, dn: U32, s: U32): Bool {
+  val j = c.tokOf(dn)
+  val h = declHeadTok(c, j)
+  for (p in h until j) {
+    if (c.tk(p) == TK_IDENT && c.tv(p) == s) { return true }
+  }
+  false
+}
+
+// the literal text of the ATTRARG after attribute token `p` (empty when none) into `out`
+partial fun attrArg(c: &Ctx, p: U64, out: &mut Buf<U8>): Bool {
+  if (c.tk(p + 1u64) != TK_ATTRARG) { return false }
+  val lid = c.tv(p + 1u64).toU64()
+  val off = c.litOff[lid].toU64()
+  val n = c.litLen[lid].toU64()
+  for (i in 0u64 until n) { out.push(c.lit[off + i]) }
+  true
+}
+
+// the token just past the end of declaration `dn`'s text: the next top-level declaration's head
+// (scanning to a newline at bracket depth 0 that is followed by a non-continuation)
+partial fun declEndTok(c: &Ctx, dn: U32): U64 {
+  var p = c.tokOf(dn)
+  var depth = 0u64
+  while (true) {
+    val k = c.tk(p)
+    if (k == TK_EOF) { return p }
+    if (k == TK_LBRACE || k == TK_LPAREN || k == TK_LBRACKET) { depth = depth + 1u64 }
+    if ((k == TK_RBRACE || k == TK_RPAREN || k == TK_RBRACKET) && depth > 0u64) { depth = depth - 1u64 }
+    if (k == TK_NL && depth == 0u64) {
+      var q = p
+      while (c.tk(q) == TK_NL) { q = q + 1u64 }
+      val nk = c.tk(q)
+      if (nk == TK_EOF || nk == TK_ATTR) { return q }
+      if (nk == TK_IDENT && isDeclStart(c, c.tv(q))) { return q }
+    }
+    p = p + 1u64
+  }
+  p
+}
+
+partial fun isDeclStart(c: &Ctx, s: U32): Bool =
+  s == S_fun || s == S_data || s == S_enum || s == S_const || s == S_law || s == S_import || s == S_trait ||
+  s == S_impl || s == S_module || s == S_instance || s == S_type || s == S_value || isModifierSym(s) ||
+  s == S_cap || c.symIs(s, b"locked") || c.symIs(s, b"actor")
+
+// ---- messages ---------------------------------------------------------------------------------
+
+partial fun msgSym(c: &Ctx, m: &mut Buf<U8>, s: U32) {
+  m.append(b"`")
+  c.appendSym(m, s)
+  m.append(b"`")
+}
+
+partial fun ckErrTok(c: &mut Ctx, t: U64, msg: &Bytes) {
+  c.errorTok(t, msg)
+}
+
+
+// ---- the typed walk ---------------------------------------------------------------------------
+// Every function that has an instance is walked once (its first instance) with the emitter's
+// scopes: parameters and locals are declared as the emitter declares them, so `quietType`
+// gives the types of expressions. `ckHook` sees every statement and expression (a binding before
+// its local is declared), `ckBound` every binding after.
+
+// the first instance of `decl`, or NONE
+partial fun firstInstance(e: &Em, decl: U32): U32 {
+  for (i in 0u64 until e.fiNode.len) {
+    if (e.fiNode[i] == decl) { return i.truncU32() }
+  }
+  NONE
+}
+
+partial fun ckTypedWalk(c: &mut Ctx, e: &mut Em, k: &mut Ck) {
+  val n0 = e.fiNode.len
+  for (di in 0u64 until k.decls.len) {
+    val decl = k.decls[di]
+    if (c.kindOf(decl) == D_FUN && c.a4(decl) != NONE && c.regs[R_NERR] == 0u64) {
+      val fi = firstInstance(e, decl)
+      if (fi != NONE && fi.toU64() < n0) { ckWalkInstance(c, e, k, fi) }
+    }
+  }
+}
+
+partial fun ckWalkInstance(c: &mut Ctx, e: &mut Em, k: &mut Ck, fi: U32) {
+  val decl = e.fiNode[fi.toU64()]
+  val tl = e.fiTargs[fi.toU64()]
+  val saved = e.regs[X_TMP]
+  val savedCur = e.regs[X_CURFI]
+  val savedRet = e.regs[X_RET]
+  val savedCs = e.regs[X_CSELF]
+  val savedSelf = e.regs[X_SELFTY]
+  val savedLam = e.regs[X_HASLAMBDA]
+  e.regs[X_TMP] = 0u64
+  e.regs[X_CSELF] = e.fiSelf[fi.toU64()].toU64()
+  val mark = enterCallee(c, e, 1000u64, decl, tl)
+  val rt = retTy(c, e, 1000u64, fi)
+  e.regs[X_RET] = rt.toU64()
+  e.regs[X_CURFI] = fi.toU64()
+  e.regs[X_HASLAMBDA] = if (e.declHasLambda(c, decl)) 1u64 else 0u64
+  e.pushScope()
+  var sig = Bytes()
+  var pro = Bytes()
+  val oldQ = c.regs[R_QUIET]
+  c.regs[R_QUIET] = 1u64
+  fnSignature(c, e, 1000u64, fi, sig, pro, true)
+  c.regs[R_QUIET] = oldQ
+  k.regs[K_FUN] = decl.toU64()
+  val b = c.a4(decl)
+  ckWalkExpr(c, e, k, 100000u64, b)
+  e.popScope()
+  e.tpPop(mark)
+  e.regs[X_SELFTY] = savedSelf
+  e.regs[X_CSELF] = savedCs
+  e.regs[X_RET] = savedRet
+  e.regs[X_CURFI] = savedCur
+  e.regs[X_TMP] = saved
+  e.regs[X_HASLAMBDA] = savedLam
+}
+
+partial fun ckWalkStmts(c: &mut Ctx, e: &mut Em, k: &mut Ck, d: U64, l: U32) decreases (d) {
+  for (i in 0u64 until c.listLen(l)) {
+    if (c.regs[R_NERR] != 0u64) { return }
+    ckWalkStmt(c, e, k, d - 1u64, c.listAt(l, i))
+  }
+}
+
+partial fun ckLocalType(c: &mut Ctx, e: &mut Em, d: U64, s: U32): U32 {
+  var want = NONE
+  if (c.a1(s) != NONE) {
+    val oldQ = c.regs[R_QUIET]
+    c.regs[R_QUIET] = 1u64
+    want = resolveType(c, e, d - 1u64, c.a1(s))
+    c.regs[R_QUIET] = oldQ
+    return want
+  }
+  val t = quietType(c, e, d - 1u64, c.a2(s), NONE)
+  if (t == TY_NEVER || t == TY_NULLT) { TY_ERR } else { t }
+}
+
+partial fun ckWalkStmt(c: &mut Ctx, e: &mut Em, k: &mut Ck, d: U64, s: U32) decreases (d) {
+  if (s == NONE) { return }
+  val sk = c.kindOf(s)
+  if (sk == S_VAL || sk == S_VAR) {
+    ckHook(c, e, k, s)
+    ckWalkExpr(c, e, k, d - 1u64, c.a2(s))
+    val t = ckLocalType(c, e, d - 1u64, s)
+    e.declLocal(c.a0(s), t, if (sk == S_VAR) LM_VAR else LM_VAL)
+    ckBound(c, e, k, s, t)
+    return
+  }
+  if (sk == S_VALTUP) {
+    ckHook(c, e, k, s)
+    ckWalkExpr(c, e, k, d - 1u64, c.a1(s))
+    val t = quietType(c, e, d - 1u64, c.a1(s), NONE)
+    val ns = c.a0(s)
+    for (i in 0u64 until c.listLen(ns)) {
+      var ct = TY_ERR
+      if (t != TY_ERR && t != TY_NEVER && e.tk(t) == K_TUPLE && i < e.tlLength(e.ta(t))) { ct = e.tlAt(e.ta(t), i) }
+      if (c.listAt(ns, i) != NONE) { e.declLocal(c.listAt(ns, i), ct, LM_VAL) }
+    }
+    ckBound(c, e, k, s, t)
+    return
+  }
+  if (sk == S_FOR) {
+    ckHook(c, e, k, s)
+    ckWalkExpr(c, e, k, d - 1u64, c.a1(s))
+    ckWalkExpr(c, e, k, d - 1u64, c.a2(s))
+    var t = quietType(c, e, d - 1u64, c.a1(s), NONE)
+    if (c.a4(s) != NONE) {
+      val oldQ = c.regs[R_QUIET]
+      c.regs[R_QUIET] = 1u64
+      t = resolveType(c, e, d - 1u64, c.a4(s))
+      c.regs[R_QUIET] = oldQ
+    }
+    e.pushScope()
+    e.declLocal(c.a0(s), t, LM_VAL)
+    ckWalkStmts(c, e, k, d - 1u64, c.a3(s))
+    e.popScope()
+    return
+  }
+  if (sk == S_WHILE) {
+    ckHook(c, e, k, s)
+    ckWalkExpr(c, e, k, d - 1u64, c.a0(s))
+    ckWalkExpr(c, e, k, d - 1u64, c.a2(s))
+    e.pushScope()
+    ckWalkStmts(c, e, k, d - 1u64, c.a1(s))
+    e.popScope()
+    return
+  }
+  if (sk == S_FORIN) {
+    ckHook(c, e, k, s)
+    ckWalkExpr(c, e, k, d - 1u64, c.a1(s))
+    val st = quietType(c, e, d - 1u64, c.a1(s), NONE)
+    e.pushScope()
+    val vs = c.a0(s)
+    for (i in 0u64 until c.listLen(vs)) {
+      var vt = TY_ERR
+      if (c.listLen(vs) == 1u64 && st != TY_ERR && st != TY_NEVER && (e.tk(st) == K_BUF || e.tk(st) == K_ARRAY)) { vt = e.ta(st) }
+      if (st == TY_BYTES && c.listLen(vs) == 1u64) { vt = TY_U8 }
+      e.declLocal(c.listAt(vs, i), vt, LM_VAL)
+    }
+    ckWalkStmts(c, e, k, d - 1u64, c.a2(s))
+    e.popScope()
+    return
+  }
+  if (sk == S_CHUNKS) {
+    ckHook(c, e, k, s)
+    val srcs = c.a1(s)
+    for (i in 0u64 until c.listLen(srcs)) { ckWalkExpr(c, e, k, d - 1u64, c.a1(c.listAt(srcs, i))) }
+    e.pushScope()
+    e.declLocal(c.a0(s), TY_U64, LM_VAL)
+    for (i in 0u64 until c.listLen(srcs)) { e.declLocal(c.a0(c.listAt(srcs, i)), TY_ERR, LM_VAL) }
+    ckWalkStmts(c, e, k, d - 1u64, c.a2(s))
+    e.popScope()
+    return
+  }
+  // S_ASSIGN, S_EXPR, S_RET, S_BREAK, or an expression
+  ckWalkExpr(c, e, k, d - 1u64, s)
+}
+
+partial fun ckWalkExpr(c: &mut Ctx, e: &mut Em, k: &mut Ck, d: U64, n: U32) decreases (d) {
+  if (n == NONE || c.regs[R_NERR] != 0u64) { return }
+  val nk = c.kindOf(n)
+  if (nk == S_VAL || nk == S_VAR || nk == S_VALTUP || nk == S_FOR || nk == S_WHILE || nk == S_FORIN || nk == S_CHUNKS) {
+    ckWalkStmt(c, e, k, d - 1u64, n)
+    return
+  }
+  ckHook(c, e, k, n)
+  if (nk == E_BLOCK) {
+    e.pushScope()
+    ckWalkStmts(c, e, k, d - 1u64, c.a0(n))
+    e.popScope()
+    return
+  }
+  if (nk == E_LAMBDA) {
+    e.pushScope()
+    val ps = c.a0(n)
+    if (ps == NONE) { e.declLocal(S_it, TY_ERR, LM_VAL) }
+    for (i in 0u64 until c.listLen(ps)) { e.declLocal(c.listAt(ps, i), TY_ERR, LM_VAL) }
+    ckWalkStmts(c, e, k, d - 1u64, c.a1(n))
+    e.popScope()
+    return
+  }
+  var ks = Buf<U32>()
+  ckKids(c, n, ks)
+  for (i in 0u64 until ks.len) { ckWalkExpr(c, e, k, d - 1u64, ks[i]) }
+}
+
+// the hooks of the passes
+partial fun ckHook(c: &mut Ctx, e: &mut Em, k: &mut Ck, n: U32) {
+  adtHook(c, e, k, n)
+}
+
+partial fun ckBound(c: &mut Ctx, e: &mut Em, k: &mut Ck, s: U32, t: U32) {
+  adtBound(c, e, k, s, t)
+}
+
+// ---- the orchestrator -------------------------------------------------------------------------
+
+partial fun runFullChecks(c: &mut Ctx, e: &mut Em): Bool {
+  if (c.regs[R_NERR] != 0u64) { return false }
+  var k = newCk()
+  val prog = c.regs[R_PROG].truncU32()
+  k.regs[K_PROG] = prog.toU64()
+  k.build(c, prog)
+  checkAdt(c, e, k)
+  checkConc(c, e, k)
+  checkEff(c, e, k)
+  checkTraits(c, e, k)
+  checkGpuSec(c, e, k)
+  if (c.regs[R_NERR] == 0u64) { ckTypedWalk(c, e, k) }
+  // instances the checks' type queries found are emitted like the others
+  drainWorklist(c, e)
+  c.regs[R_NERR] == 0u64
+}

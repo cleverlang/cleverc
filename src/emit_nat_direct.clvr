@@ -36,6 +36,8 @@ data Dz(
   val queue: Buf<U32>,
   val unsup: Bytes,        // every construct of a later slice (one per line)
   val globals: Bytes,      // module globals made while emitting functions
+  val helpQ: Buf<U64>,     // out-of-line helpers wanted: kind << 32 | type (1 eq, 2 show, 3 append)
+  val helpDone: Buf<U64>,
   val regs: Buf<U64>
 )
 
@@ -46,11 +48,12 @@ const DZ_NFN: U64 = 3u64     // functions emitted
 const DZ_NTRAP: U64 = 4u64   // functions emitted as traps
 const DZ_NGLOB: U64 = 5u64   // module globals made so far
 const DZ_OUT: U64 = 6u64     // the variable of the hidden result address (an aggregate result)
+const DZ_INLINE: U64 = 7u64  // the boxed type whose helper is being emitted (its body is inline)
 
 partial fun newDz(): Dz {
   var r = Buf<U64>()
   for (i in 0u64 until 8u64) { r.push(0u64) }
-  Dz(newNx(), Buf<U8>(), Buf<U32>(), Buf<U8>(), Buf<U64>(), Buf<U8>(), Buf<U32>(), Bytes(), Bytes(), r)
+  Dz(newNx(), Buf<U8>(), Buf<U32>(), Buf<U8>(), Buf<U64>(), Buf<U8>(), Buf<U32>(), Bytes(), Bytes(), Buf<U64>(), Buf<U64>(), r)
 }
 
 // the native type of a Clever type (VT_NONE: no value; NT_BAD: not in this slice)
@@ -438,7 +441,7 @@ partial fun dxBin(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, t: U32): U64 {
     }
     val ot = operandTy(c, e, l, r)
     val nt = dzTy(e, ot)
-    if ((op == TK_EQEQ || op == TK_NE) && nt == VT_I64 && (dzIsAgg(c, e, ot) || dzIsBuf(e, ot))) {
+    if ((op == TK_EQEQ || op == TK_NE) && nt == VT_I64 && (dzIsAgg(c, e, ot) || dzIsBuf(e, ot) || dzBoxed(c, e, ot))) {
       val a0 = dx(c, e, dz, l, ot)
       val a = dzCoerce(c, e, dz, a0, dz.regs[DZ_TY].truncU32(), ot)
       val b0 = dx(c, e, dz, r, ot)
@@ -1501,6 +1504,11 @@ partial fun dzHarness(c: &mut Ctx, e: &mut Em, dzm: &mut Dz, roots: &Buf<U32>, o
   var dc = newDz()
   dzShowCharFn(out, dc)
   dz.globals.append(dc.globals)
+  // the out-of-line helpers the entry wants: emitted with the module's
+  for (i in 0u64 until dz.helpQ.len) {
+    val key = dz.helpQ[i]
+    dzWantHelper(dzm, key >> 32u64, (key & 0xFFFFFFFFu64).truncU32())
+  }
   out.append(b"global #98 str ")
   out.push(34u8)
   out.append(b"Buf")
@@ -1548,9 +1556,10 @@ partial fun dzProgram(c: &mut Ctx, e: &mut Em, harness: Bool, out: &mut Buf<U8>,
     dzInstance(c, e, dz, fi, fns)
   }
   out.append(fns)
+  if (harness) { dzHarness(c, e, dz, roots, out) }
+  dzEmitHelpers(c, e, dz, out)
   out.append(dz.globals)
   dzAppHelpers(out)
-  if (harness) { dzHarness(c, e, dz, roots, out) }
   unsup.append(dz.unsup)
   dz.regs[DZ_NTRAP]
 }
@@ -1746,6 +1755,12 @@ partial fun dxOwned(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, want: U32): U6
     val r = dz.x.callNamed(b"__rt_buf_retain", VT_NONE, a)
     dz.regs[DZ_TY] = t.toU64()
   }
+  if (v != 0u64 && dzIsPlace(c, n) && dzBoxed(c, e, t)) {
+    var a = Buf<U64>()
+    a.push(v)
+    val r = dz.x.callNamed(b"__rt_rc_inc", VT_NONE, a)
+    dz.regs[DZ_TY] = t.toU64()
+  }
   v
 }
 
@@ -1793,7 +1808,24 @@ partial fun dzAgg(c: &Ctx, e: &Em, t: U32): U8 {
 
 partial fun dzIsAgg(c: &Ctx, e: &Em, t: U32): Bool {
   val a = dzAgg(c, e, t)
-  a != AG_NONE && a != AG_TAG
+  a != AG_NONE && a != AG_TAG && !(a == AG_ENUM && e.tyBox[t.toU64()] == 1u8)
+}
+
+// a recursive enum: a pointer to a reference-counted block (natrt __rt_rc_alloc) holding its
+// layout, as the C backend boxes it
+partial fun dzBoxed(c: &mut Ctx, e: &mut Em, t: U32): Bool = t >= TY_ERR && t != TY_ERR && t.toU64() < e.tyK.len && e.tk(t) == K_ENUM && isBoxedEnum(c, e, LD, t)
+
+// the bytes of a boxed enum's block: its index, then the largest variant
+partial fun dzBoxSize(c: &mut Ctx, e: &mut Em, t: U32): U64 {
+  var mx = 0u64
+  var seen = Buf<U32>()
+  val vs = c.a1(e.ta(t))
+  for (v in 0u64 until c.listLen(vs)) {
+    val sz = dzCompsSize(c, e, t, v, seen)
+    if (sz == NONE64) { return NONE64 }
+    if (sz > mx) { mx = sz }
+  }
+  8u64 + mx
 }
 
 partial fun r8(n: U64): U64 = if (n >= 0x4000000000000000u64) NONE64 else (n + 7u64) / 8u64 * 8u64
@@ -1824,6 +1856,7 @@ partial fun dzSize2(c: &mut Ctx, e: &mut Em, t: U32, seen: &mut Buf<U32>): U64 {
     return NONE64
   }
   if (ag == AG_W128) { return 16u64 }
+  if (ag == AG_ENUM && dzBoxed(c, e, t)) { return 8u64 }
   if (ag == AG_REC) { return dzCompsSize(c, e, t, 0u64, seen) }
   if (ag == AG_OPT) {
     val s = dzSize1(c, e, e.ta(t), seen)
@@ -1932,6 +1965,12 @@ partial fun dzRetainIn(c: &mut Ctx, e: &mut Em, dz: &mut Dz, a: U64, t: U32, dep
     val r = dz.x.callNamed(b"__rt_buf_retain", VT_NONE, ra)
     return
   }
+  if (dzBoxed(c, e, t)) {
+    var ra = Buf<U64>()
+    ra.push(dz.x.load(NR_I64, a, 0u64))
+    val r = dz.x.callNamed(b"__rt_rc_inc", VT_NONE, ra)
+    return
+  }
   val ag = dzAgg(c, e, t)
   if (ag == AG_REC) {
     var cts = Buf<U32>()
@@ -1993,6 +2032,7 @@ partial fun dzHasHeap(c: &mut Ctx, e: &mut Em, t: U32, depth: U64): Bool {
   if (dzIsBuf(e, t)) { return true }
   val ag = dzAgg(c, e, t)
   if (ag == AG_NONE || ag == AG_TAG || ag == AG_W128) { return false }
+  if (ag == AG_ENUM && dzBoxed(c, e, t)) { return true }
   if (dzSize(c, e, t, 16u64) == NONE64) { return false }
   if (ag == AG_OPT) { return dzHasHeap(c, e, e.ta(t), depth - 1u64) }
   if (ag == AG_RES) { return dzHasHeap(c, e, e.ta(t), depth - 1u64) || dzHasHeap(c, e, e.tb(t), depth - 1u64) }
@@ -2028,6 +2068,16 @@ partial fun dzCoerce(c: &mut Ctx, e: &mut Em, dz: &mut Dz, v: U64, from: U32, to
 
 // a new aggregate of type t in a fresh slot (variant index `variant` for a tagged one)
 partial fun dzNewAgg(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, t: U32): U64 {
+  if (dzBoxed(c, e, t)) {
+    val bs = dzBoxSize(c, e, t)
+    if (bs == NONE64) {
+      dz.bad(c, n, b"a recursive type of a later slice")
+      return 0u64
+    }
+    var ra = Buf<U64>()
+    ra.push(dz.k64(bs))
+    return dz.x.callNamed(b"__rt_rc_alloc", VT_I64, ra)
+  }
   val sz = dzSize(c, e, t, 16u64)
   if (sz == NONE64) {
     dz.bad(c, n, b"an aggregate with components of a later slice")
@@ -2111,6 +2161,20 @@ partial fun dzEq(c: &mut Ctx, e: &mut Em, dz: &mut Dz, a: U64, b: U64, t: U32, d
     dz.x.br(bj)
     dz.x.label(bj)
     return dz.x.vget(NT_I1, res)
+  }
+  if (dzBoxed(c, e, t) && dz.regs[DZ_INLINE] == t.toU64()) {
+    // the helper's own value: inline once; values inside it call the helper again
+    dz.regs[DZ_INLINE] = NONE64
+  } else if (dzBoxed(c, e, t)) {
+    // a recursive type: its out-of-line equality
+    var nm = Bytes()
+    nm.append(b"nat_eq_")
+    appendU64(nm, t.toU64())
+    dzWantHelper(dz, 1u64, t)
+    var ea = Buf<U64>()
+    ea.push(a)
+    ea.push(b)
+    return dz.x.callNamed(nm, NT_I1, ea)
   }
   val ag = dzAgg(c, e, t)
   if (ag == AG_W128) {
@@ -2683,6 +2747,25 @@ partial fun dzLoopEnd(dz: &mut Dz, iv: U64, blks: &mut Buf<U64>) {
 }
 
 partial fun dzShowVal(c: &mut Ctx, e: &mut Em, dz: &mut Dz, v: U64, t: U32, depth: U64) {
+  if (dzBoxed(c, e, t) && dz.regs[DZ_INLINE] == t.toU64()) {
+    dz.regs[DZ_INLINE] = NONE64
+  } else if (dzBoxed(c, e, t)) {
+    // a recursive type: its out-of-line printer (stdout) / appender (a buffer)
+    var nm = Bytes()
+    var ha = Buf<U64>()
+    if (dz.x.regs[NX_SINK] == 0u64) {
+      nm.append(b"nat_show_")
+      dzWantHelper(dz, 2u64, t)
+    } else {
+      nm.append(b"nat_app_v")
+      ha.push(dz.x.regs[NX_SINK])
+      dzWantHelper(dz, 3u64, t)
+    }
+    appendU64(nm, t.toU64())
+    ha.push(v)
+    val r = dz.x.callNamed(nm, VT_NONE, ha)
+    return
+  }
   if (depth == 0u64) {
     dzLit(dz, b"?")
     return
@@ -4092,4 +4175,76 @@ partial fun dxTemplate(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32): U64 {
     }
   }
   h
+}
+
+// ---- out-of-line helpers of recursive types (equality, printing) ----
+
+partial fun dzWantHelper(dz: &mut Dz, kind: U64, t: U32) {
+  val key = (kind << 32u64) | t.toU64()
+  for (i in 0u64 until dz.helpDone.len) { if (dz.helpDone[i] == key) { return } }
+  dz.helpDone.push(key)
+  dz.helpQ.push(key)
+}
+
+// emit the wanted helpers (each may want more)
+partial fun dzEmitHelpers(c: &mut Ctx, e: &mut Em, dz: &mut Dz, out: &mut Buf<U8>) {
+  var k = 0u64
+  while (dz.helpQ.len > 0u64 && k < 10000u64) {
+    k = k + 1u64
+    val key = dz.helpQ[dz.helpQ.len - 1u64]
+    dz.helpQ.pop()
+    val kind = key >> 32u64
+    val t = (key & 0xFFFFFFFFu64).truncU32()
+    var hz = newDz()
+    hz.regs[DZ_INLINE] = t.toU64()
+    hz.regs[DZ_NGLOB] = dz.regs[DZ_NGLOB] + 100000u64 * k
+    hz.x.label(0u64)
+    out.append(b"fun @")
+    if (kind == 1u64) { out.append(b"nat_eq_") } else if (kind == 2u64) { out.append(b"nat_show_") } else { out.append(b"nat_app_v") }
+    appendU64(out, t.toU64())
+    out.append(if (kind == 1u64) b"(i64, i64): i1 {\n" else if (kind == 2u64) b"(i64): void {\n" else b"(i64, i64): void {\n")
+    if (kind == 1u64) {
+      val a = hz.x.def()
+      hz.x.body.append(b"param i64 #0\n")
+      val b = hz.x.def()
+      hz.x.body.append(b"param i64 #1\n")
+      val r = dzEq(c, e, hz, a, b, t, 8u64)
+      hz.x.body.append(b"    ret ")
+      hz.x.ref(r)
+      hz.x.body.push(10u8)
+    } else {
+      var h = 0u64
+      if (kind == 3u64) {
+        h = hz.x.def()
+        hz.x.body.append(b"param i64 #0\n")
+      }
+      val v = hz.x.def()
+      hz.x.body.append(if (kind == 3u64) b"param i64 #1\n" else b"param i64 #0\n")
+      hz.x.regs[NX_SINK] = h
+      hz.x.regs[NX_GBASE] = 7000000u64 + 100000u64 * k
+      dzShowVal(c, e, hz, v, t, 8u64)
+      hz.x.body.append(b"    ret\n")
+    }
+    for (i in 0u64 until hz.vars.len) {
+      out.append(b"  var #")
+      appendU64(out, i)
+      out.push(32u8)
+      natTy(out, hz.vars[i])
+      out.push(10u8)
+    }
+    out.append(hz.x.decls)
+    out.append(hz.x.body)
+    out.append(b"}\n")
+    dz.globals.append(hz.globals)
+    // the helper's own wants
+    for (i in 0u64 until hz.helpQ.len) {
+      val key2 = hz.helpQ[i]
+      var dup = false
+      for (j in 0u64 until dz.helpDone.len) { if (dz.helpDone[j] == key2) { dup = true } }
+      if (!dup) {
+        dz.helpDone.push(key2)
+        dz.helpQ.push(key2)
+      }
+    }
+  }
 }

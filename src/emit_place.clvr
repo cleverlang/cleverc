@@ -230,6 +230,12 @@ partial fun xField(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut
     val bs = c.a0(base)
     val ed = tabGet(e.symEnum, bs)
     if (ed != NONE) { return xVariant(c, e, d - 1u64, n, ed, f, NONE, want, out) }
+    // `X.W`: a constant of the module instance X
+    val qs = c.symJoin(bs, 36u8, f)
+    if (tabGet(e.symConst, qs) != NONE) {
+      val qn = c.node(E_IDENT, c.tokOf(n), qs, NONE, NONE)
+      return xE(c, e, d - 1u64, qn, want, out)
+    }
   }
   if (c.symIs(f, b"value") && c.kindOf(base) == E_IDENT) {
     val li = e.findLocal(c.a0(base))

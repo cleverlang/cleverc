@@ -275,6 +275,10 @@ partial fun pTypeBase(c: &mut Ctx, d: U64): U32 decreases (d) {
       var lenNode = lenArg
       if (c.kindOf(lenArg) == T_INTARG) {
         lenNode = c.node(E_INT, c.tokOf(lenArg), c.a0(lenArg), 0u32, NONE)
+      } else if (c.kindOf(lenArg) == T_NAMED && c.a1(lenArg) != NONE) {
+        // `F.W`: a constant of a module instance
+        val q = c.node(E_IDENT, c.tokOf(lenArg), c.a1(lenArg), NONE, NONE)
+        lenNode = c.node(E_FIELD, c.tokOf(lenArg), q, c.a0(lenArg), NONE)
       } else if (c.kindOf(lenArg) == T_NAMED) {
         lenNode = c.node(E_IDENT, c.tokOf(lenArg), c.a0(lenArg), NONE, NONE)
       }
@@ -724,7 +728,7 @@ partial fun pArrayRest(c: &mut Ctx, d: U64, j: U64): U32 decreases (d) {
   val first = pExpr(c, d - 1u64)
   if (c.peekK() == TK_SEMI) {
     c.bump()
-    val cnt = pPrimary(c, d - 1u64)
+    val cnt = pExpr(c, d - 1u64)
     c.expect(TK_RBRACKET, b"`]` to close `[e; N]`")
     return c.node(E_REPEAT, j, first, cnt, NONE)
   }
@@ -1717,6 +1721,37 @@ partial fun pDecl(c: &mut Ctx, d: U64): U32 {
     n = c.node(D_PACKAGE, j, pl, NONE, NONE)
   }
   else if (s == S_trait) { n = pTrait(c, d - 1u64) }
+  else if (s == S_module && c.tk(j + 1u64) == TK_IDENT) {
+    // `module M(params) { decls }`: the body is parsed once per instance (expandInstances)
+    c.bump()
+    val name = c.expectIdent(b"a module name")
+    val pt = c.regs[R_POS]
+    pParams(c, d - 1u64)
+    c.skipNls()
+    c.expect(TK_LBRACE, b"`{` and the module's declarations")
+    val b0 = c.regs[R_POS]
+    var depth = 1u64
+    while (depth > 0u64 && c.peekK() != TK_EOF) {
+      val k = c.peekK()
+      if (k == TK_LBRACE) { depth = depth + 1u64 }
+      if (k == TK_RBRACE) { depth = depth - 1u64 }
+      if (depth > 0u64) { c.bump() }
+    }
+    val b1 = c.regs[R_POS]
+    c.expect(TK_RBRACE, b"`}`")
+    n = c.node(D_MODULE, j, name, pt.truncU32(), b0.truncU32())
+    c.setN3(n, b1.truncU32())
+  }
+  else if (s == S_instance && c.tk(j + 1u64) == TK_IDENT) {
+    // `instance X = M(args)`
+    c.bump()
+    val name = c.expectIdent(b"an instance name")
+    c.expect(TK_ASSIGN, b"`=`")
+    c.skipNls()
+    val m = c.expectIdent(b"a module name")
+    val args = pArgs(c, d - 1u64)
+    n = c.node(D_INSTANCE, j, name, m, args)
+  }
   else if (s == S_impl) { n = pImpl(c, d - 1u64) }
   else if (s == S_value && c.tk(j + 1u64) == TK_IDENT && c.tv(j + 1u64) == S_class) {
     n = pValueClass(c, d - 1u64)

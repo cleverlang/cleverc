@@ -91,6 +91,8 @@ partial fun xMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mu
       stt = e.tyIntern(c, K_ENUM, tabGet(e.symEnum, tn), NONE)
     }
     val ms = c.memberSym(stn, m)
+    val qd = tabGet(e.symData, ms)
+    if (qd != NONE && tpv == NONE) { return xRecord(c, e, d - 1u64, n, qd, args, want, out) }
     val f = tabGet(e.symFun, ms)
     if (f != NONE && tabGet(e.symConst, tn) == NONE) {
       val savedSt = e.regs[X_STATICSELF]
@@ -1294,7 +1296,8 @@ partial fun xFloatMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, out: &
 
 // is `a` a view `X.sub(off, n)`?
 partial fun isSubView(c: &mut Ctx, a: U32): Bool =
-  c.kindOf(a) == E_METHOD && c.a1(a) == S_sub && c.listLen(c.a2(a)) == 2u64
+  c.kindOf(a) == E_METHOD && c.a1(a) == S_sub && c.listLen(c.a2(a)) == 2u64 &&
+    !(c.kindOf(c.a0(a)) == E_IDENT && c.isUpperSym(c.a0(c.a0(a))))
 
 // `, ptr, len` of a view `X.sub(off, n)` (`off` and `n` checked against X) into C temporaries
 // declared in `pre`; `mutable`: X is made unique first. The base pointer expression into `bp`.

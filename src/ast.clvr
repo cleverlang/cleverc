@@ -78,6 +78,8 @@ const D_IMPL: U8 = 91u8      // n0 trait sym, n1 head type, n2 members, n5 tpara
 const D_SKIP: U8 = 92u8      // an unsupported declaration (n0 = keyword sym)
 const D_TYPEALIAS: U8 = 93u8 // n0 sym, n1 type
 const TP_PARAM: U8 = 94u8    // n0 sym, n1 bounds list (syms)
+const D_MODULE: U8 = 95u8    // n0 name, n1 token of the parameter list's `(`, n2 first body token, n3 the body's `}`
+const D_INSTANCE: U8 = 96u8  // n0 name, n1 module name, n2 args list
 
 // flags (nx)
 const FL_EXPORT: U32 = 1u32

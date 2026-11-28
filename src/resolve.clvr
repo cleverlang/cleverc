@@ -60,7 +60,18 @@ partial fun Ctx.isRootDecl(&this, dn: U32): Bool {
 partial fun Ctx.isNamedDecl(&this, dn: U32): Bool {
   val k = this.kindOf(dn)
   (k == D_FUN && this.a1(dn) == NONE) || k == D_DATA || k == D_ENUM || k == D_CONST ||
-    k == D_TRAIT || k == D_TYPEALIAS
+    k == D_TRAIT || k == D_TYPEALIAS || k == D_INSTANCE || k == D_MODULE
+}
+
+// a declaration of a module instance's member (`X$d`) or an instance: keeps its name in every
+// package (instance names are reached as `X.d`)
+partial fun Ctx.keepsName(&this, dn: U32): Bool {
+  if (this.kindOf(dn) == D_INSTANCE || this.kindOf(dn) == D_MODULE) { return true }
+  val s = this.a0(dn)
+  for (i in 0u64 until this.symLength(s)) {
+    if (this.symByte(s, i) == 36u8) { return true }
+  }
+  false
 }
 
 // the stem of the file `f`'s name (no directory, no `.clvr`)
@@ -226,7 +237,7 @@ partial fun resolveNames(c: &mut Ctx, prog: U32) {
       val s = c.a0(dn)
       val vis = if ((fl & FL_PRIVATE) != 0u32) { VIS_PRIV } else if ((fl & FL_INTERNAL) != 0u32) { VIS_INTERNAL } else { VIS_PUB }
       var g = s
-      if ((fl & FL_EXTERN) != 0u32) {
+      if ((fl & FL_EXTERN) != 0u32 || c.keepsName(dn)) {
         g = s
       } else if (vis == VIS_PRIV) {
         if (f != 0u64) {
@@ -299,7 +310,7 @@ partial fun resolveNames(c: &mut Ctx, prog: U32) {
   for (n in 0u64 until nn) {
     val k = c.nk[n]
     val nid = n.truncU32()
-    if (k == E_IDENT || k == E_CALL || k == T_NAMED || k == T_APP || k == PAT_NAME || k == PAT_IS || k == D_IMPL) {
+    if (k == E_IDENT || k == E_CALL || (k == T_NAMED && c.n1[n] == NONE) || k == T_APP || k == PAT_NAME || k == PAT_IS || k == D_IMPL) {
       val s = c.n0[n]
       if (s != NONE && s.toU64() < r.head.len && r.head[s.toU64()] != NONE) {
         val t = c.ntok[n].toU64()

@@ -27,6 +27,12 @@ partial fun constInt(c: &mut Ctx, e: &mut Em, d: U64, n: U32): U64 decreases (d)
     if (op == TK_SHL && b < 64u64) { return a << b }
   }
   if (k == E_METHOD) { return constInt(c, e, d - 1u64, c.a0(n)) }
+  if (k == E_FIELD && c.kindOf(c.a0(n)) == E_IDENT) {
+    // `X.W`: a constant of the module instance X
+    val qs = c.symJoin(c.a0(c.a0(n)), 36u8, c.a1(n))
+    val dq = tabGet(e.symConst, qs)
+    if (dq != NONE) { return constInt(c, e, d - 1u64, c.a2(dq)) }
+  }
   c.errorNode(n, b"expected a constant integer")
   0u64
 }
@@ -35,7 +41,8 @@ partial fun resolveType(c: &mut Ctx, e: &mut Em, d: U64, n: U32): U32 decreases 
   if (n == NONE) { return TY_UNIT }
   val k = c.kindOf(n)
   if (k == T_NAMED) {
-    val s = c.a0(n)
+    // `X.T`: a type member of the module instance X
+    val s = if (c.a1(n) != NONE) c.symJoin(c.a1(n), 36u8, c.a0(n)) else c.a0(n)
     val tp = e.tpLookup(s)
     if (tp != NONE) { return tp }
     if (s == S_Bool) { return TY_BOOL }

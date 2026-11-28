@@ -1239,8 +1239,11 @@ partial fun Lw.intConst(&mut this, t: U32, lo: U64, neg: Bool): U32 {
 // no type); lw.regs[LR_TY] its type
 partial fun lx(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, want: U32): U32 {
   val c0 = e.callTo.len
-  val t = quietType(c, e, LD, n, want)
+  var t = quietType(c, e, LD, n, want)
   val c1 = e.callTo.len
+  // a branching expression whose expected type is T?: its branches give T? (one may be null)
+  val k0 = c.kindOf(n)
+  if (want != NONE && e.tk(want) == K_OPT && e.tk(t) != K_OPT && (k0 == E_IF || k0 == E_WHEN || k0 == E_WHENS || k0 == E_BLOCK)) { t = want }
   val v = lx1(c, e, lw, n, want, t, c0, c1)
   lw.regs[LR_TY] = t.toU64()
   v
@@ -1561,7 +1564,7 @@ partial fun lxBin(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, t: U32): U32 {
     // x == null / x != null
     if (c.kindOf(r) == E_NULL || c.kindOf(l) == E_NULL) {
       val x = if (c.kindOf(r) == E_NULL) l else r
-      val h220 = lx(c, e, lw, x, NONE)
+      val h220 = rawOpt(c, e, lw, x)
       val z = lw.w.un(OP_I32_EQZ, VT_I32, h220)
       if (op == TK_EQEQ) { return z }
       return lw.w.un(OP_I32_EQZ, VT_I32, z)
@@ -1657,6 +1660,14 @@ partial fun lxBin(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, t: U32): U32 {
     var f = RT_DIVU
     if (op == TK_SLASH) { f = if (sg) RT_DIVS else RT_DIVU } else { f = if (sg) RT_REMS else RT_REMU }
     if (vt == VT_I64) { return lw.w.call2(f, VT_I64, a, b) }
+    if (sg && op == TK_PERCENT) {
+      val h5001 = lw.intConst(t, tyMinBits(t), false)
+      val isMin = lw.w.bin(OP_I32_EQ, VT_I32, a, h5001)
+      val h5002 = lw.w.c32(0xFFFFFFFFu64)
+      val isNeg1 = lw.w.bin(OP_I32_EQ, VT_I32, b, h5002)
+      val h5003 = lw.w.bin(OP_I32_AND, VT_I32, isMin, isNeg1)
+      lw.trapIf(h5003, TR_OVERFLOW)
+    }
     val h235 = lw.toI64(a, t)
     val h236 = lw.toI64(b, t)
     val h237 = lw.w.call2(f, VT_I64, h235, h236)
@@ -1975,7 +1986,8 @@ partial fun pickCall(c: &mut Ctx, e: &mut Em, decl: U32, t: U32, c0: U64, c1: U6
 partial fun Lw.holdArg(&mut this, v: U32): U32 {
   if (v == NONE) { return v }
   val k = this.w.nk[v.toU64()]
-  if (k == WK_CONST || k == WK_LGET) { return v }
+  // a local read too: a later argument may assign the local
+  if (k == WK_CONST) { return v }
   this.hold(v)
 }
 
@@ -2149,6 +2161,7 @@ partial fun lxCall(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, want: U32, t: U
   if ((c.symIs(s, b"declassify") || c.symIs(s, b"classify")) && na == 1u64) { return lx(c, e, lw, c.a1(c.listAt(args, 0u64)), want) }
   if ((c.symIs(s, b"rotl") || c.symIs(s, b"rotr")) && na == 2u64 && isIntTy(t)) { return lxRot(c, e, lw, n, t, c.symIs(s, b"rotl")) }
   if ((c.symIs(s, b"clz") || c.symIs(s, b"ctz") || c.symIs(s, b"popcount")) && na == 1u64) { return lxBitCount(c, e, lw, n, t, s) }
+  if ((s == S_likely || s == S_unlikely) && na == 1u64) { return lx(c, e, lw, c.a1(c.listAt(args, 0u64)), TY_BOOL) }
   if ((c.symIs(s, b"uabs") || c.symIs(s, b"abs")) && na == 1u64) { return lxAbs(c, e, lw, n, t, c.symIs(s, b"abs")) }
   if (c.symIs(s, b"byteSwap") && na == 1u64 && isIntTy(t)) { return lxByteSwap(c, e, lw, n, t) }
   if ((s == S_addCarry || s == S_subBorrow) && na == 3u64) { return lxCarry(c, e, lw, n, s == S_addCarry) }
@@ -2335,6 +2348,14 @@ partial fun lxMethod(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, want: U32, t:
       if (from == TY_U128 || from == TY_I128) { return narrow128(c, e, lw, v, from, to, ck[0] == 1u8) }
       return convertInt(c, e, lw, v, from, to, ck[0] == 1u8)
     }
+  }
+  // r.copy(f = v, ..): a copy of a record (or of a cast variant) with fields replaced
+  if (c.symIs(m, b"copy") && na > 0u64 && (e.tk(rt) == K_DATA || e.tk(rt) == K_ENUM)) { return lxCopyWith(c, e, lw, n, rt) }
+  if ((c.symIs(m, b"isSome") || c.symIs(m, b"isNone")) && na == 0u64 && e.tk(rt) == K_OPT) {
+    val v = lx(c, e, lw, recv, NONE)
+    val z = lw.w.un(OP_I32_EQZ, VT_I32, v)
+    if (c.symIs(m, b"isNone")) { return z }
+    return lw.w.un(OP_I32_EQZ, VT_I32, z)
   }
   // a shared or copied value: a copy (value semantics)
   if ((c.symIs(m, b"share") || c.symIs(m, b"copy") || c.symIs(m, b"clone")) && na == 0u64) {
@@ -3325,4 +3346,73 @@ partial fun lxByteSwap(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, t: U32): U3
     acc = lw.hold(h5024)
   }
   lw.fromI64(acc, t)
+}
+
+// r.copy(f = v, ..)
+partial fun lxCopyWith(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, rt: U32): U32 {
+  val recv = c.a0(n)
+  val args = c.a2(n)
+  var variant = 0u64
+  var base = 0u64
+  if (e.tk(rt) == K_ENUM) {
+    // the receiver is cast to its variant
+    var vi = NONE64
+    if (c.kindOf(recv) == E_IDENT) {
+      val li = e.findLocal(c.a0(recv))
+      if (li != NONE.toU64()) {
+        val ci = e.findCast(e.lCid[li])
+        if (ci != NONE.toU64() && e.castKind[ci] == CAST_VARIANT) { vi = e.castVar[ci].toU64() }
+      }
+    }
+    if (vi == NONE64) {
+      lw.unsupported(c, n, b"copy of an enum value not known to be one variant")
+      return NONE
+    }
+    variant = vi
+    base = 1u64
+  }
+  val src = lx(c, e, lw, recv, NONE)
+  val h5004 = copyOf(c, e, lw, src, rt)
+  val r = lw.hold(h5004)
+  val fl = e.fieldsOf(c, rt, variant)
+  for (i in 0u64 until c.listLen(args)) {
+    val a = c.listAt(args, i)
+    val fx = c.fieldIndex(fl, c.a0(a))
+    if (c.a0(a) == NONE || fx == NONE64) {
+      lw.unsupported(c, a, b"a copy argument that names no field")
+      return NONE
+    }
+    val ft = fieldTy(c, e, LD, rt, variant, fx)
+    val v = lxOwned(c, e, lw, c.a1(a), ft)
+    val h5005 = coerce(c, e, lw, v, lw.regs[LR_TY].truncU32(), ft)
+    val v2 = lw.hold(h5005)
+    val h5006 = lw.w.store(storeOp(ft, true), r, v2, 8u64 * (fx + base))
+    lw.emit(h5006)
+  }
+  r
+}
+
+// the pointer of an optional (its smart cast to the contents ignored): a null test
+partial fun rawOpt(c: &mut Ctx, e: &mut Em, lw: &mut Lw, x: U32): U32 {
+  if (c.kindOf(x) == E_IDENT) {
+    val li = e.findLocal(c.a0(x))
+    if (li != NONE.toU64()) {
+      val cid = e.lCid[li]
+      val l = lw.locOf(cid)
+      if (l != NONE && e.tk(e.lTy[li]) == K_OPT) {
+        if (lw.isCell(cid)) {
+          val a = lw.w.lget(l, VT_I32)
+          return lw.w.load(OP_I32_LOAD, VT_I32, a, 0u64)
+        }
+        return lw.w.lget(l, VT_I32)
+      }
+    }
+  }
+  val v = lx(c, e, lw, x, NONE)
+  val t = lw.regs[LR_TY].truncU32()
+  if (e.tk(t) != K_OPT && vtOf(e, t) != VT_I32) {
+    // a value that cannot be null
+    return lw.w.c32(1u64)
+  }
+  v
 }

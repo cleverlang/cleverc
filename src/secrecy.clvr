@@ -296,6 +296,9 @@ partial fun secBin(c: &mut Ctx, e: &mut Em, d: U64, n: U32, op: U8) decreases (d
 
 // a value of label `got` where `want` is declared (`what` names the place)
 partial fun secFlow(c: &mut Ctx, n: U32, got: U8, want: U8, msg: &Bytes) {
+  // a whole secret value into memory whose every element is secret (an element of an array
+  // of secret arrays): nothing public receives it
+  if (got == SEC_LEAF && want == SEC_ELEMS) { return }
   if ((got & (0xFFu8 ^ want)) != 0u8) { secReject(c, n, b"no leak by typing", msg) }
 }
 

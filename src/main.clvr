@@ -67,10 +67,41 @@ partial fun main(io: Io): U8 {
   var out = Bytes()
   var stdDir = Bytes()
   var preludeDir = Bytes()
+  if (bytesEq(cmd, b"pkg")) {
+    val (po, pe, pi, pf, pc, pr, pn, pa) = io
+    return pkgMain(pa, pf, po, pe)
+  }
+  if (bytesEq(cmd, b"verify-asm")) {
+    val (vo, ve, vi, vf, vc, vr, vn, va) = io
+    return verifyAsmMain(va, vf, vo, ve)
+  }
+  // security hardening (src/sec_hardening.clvr)
+  var secFlags = SECF_ZEROIZE
+  var sandbox = false
+  var printSandbox = false
+  var secMeta = false
+  var store = Bytes()
+  var allPublic = false
+  var requireNoabort = false
   var i = 1u64
   while (i < argc) {
     val a = io.args.bytes(i)
-    if (bytesEq(a, b"-o") && i + 1u64 < argc) {
+    if (bytesEq(a, b"--no-zeroize-secrets")) {
+      secFlags = secFlags & (0xFFFFFFFFFFFFFFFFu64 ^ SECF_ZEROIZE)
+      i = i + 1u64
+    } else if (bytesEq(a, b"--dit")) {
+      secFlags = secFlags | SECF_DIT
+      i = i + 1u64
+    } else if (bytesEq(a, b"--sandbox")) {
+      sandbox = true
+      i = i + 1u64
+    } else if (bytesEq(a, b"--print-sandbox")) {
+      printSandbox = true
+      i = i + 1u64
+    } else if (bytesEq(a, b"--secmeta")) {
+      secMeta = true
+      i = i + 1u64
+    } else if (bytesEq(a, b"-o") && i + 1u64 < argc) {
       out = io.args.bytes(i + 1u64)
       i = i + 2u64
     } else if (bytesEq(a, b"--prelude") && i + 1u64 < argc) {
@@ -88,6 +119,15 @@ partial fun main(io: Io): U8 {
         ctx.links.push(ld)
       }
       i = i + 2u64
+    } else if (bytesEq(a, b"--require-noabort")) {
+      requireNoabort = true
+      i = i + 1u64
+    } else if (bytesEq(a, b"--all-public")) {
+      allPublic = true
+      i = i + 1u64
+    } else if (bytesEq(a, b"--store") && i + 1u64 < argc) {
+      store = io.args.bytes(i + 1u64)
+      i = i + 2u64
     } else if (bytesEq(a, b"--std") && i + 1u64 < argc) {
       stdDir = io.args.bytes(i + 1u64)
       i = i + 2u64
@@ -102,9 +142,11 @@ partial fun main(io: Io): U8 {
       i = i + 1u64
     }
   }
-  loadPackages(ctx, io.fs, stdDir)
+  pkgLoad(ctx, io.fs, stdDir, store)
   if (ctx.fName.len > 0u64) {
     ctx.addSource(b"<prelude>", preludeSource())
+    // the direct backends' 128-bit runtime (wir_rt128.clvr)
+    if (bytesEq(cmd, b"js") || bytesEq(cmd, b"wasm-direct")) { ctx.addSource(b"<wir-rt128>", wirRt128Source()) }
     // the reference's intrinsic prelude (Clever/Prelude): reference implementations of the
     // hardware intrinsics, as source
     if (preludeDir.len > 0u64) {
@@ -141,17 +183,41 @@ partial fun main(io: Io): U8 {
   }
   var mode = MODE_CHECK
   if (bytesEq(cmd, b"c") || bytesEq(cmd, b"split")) { mode = MODE_EXE }
-  if (bytesEq(cmd, b"harness")) { mode = MODE_HARNESS }
+  if ((sandbox || printSandbox) && mode != MODE_EXE) {
+    io.err.println(b"cleverc: --sandbox / --print-sandbox belong to executables (`c`, `split`, `exe`, `build`)")
+    return 2u8
+  }
+  if (bytesEq(cmd, b"secrets")) { mode = MODE_LIB }
+  if (bytesEq(cmd, b"checks")) { mode = MODE_CHECK }
+  if (bytesEq(cmd, b"harness") || bytesEq(cmd, b"wasm-direct") || bytesEq(cmd, b"js")) { mode = MODE_HARNESS }
   if (bytesEq(cmd, b"lib")) { mode = MODE_LIB }
-  if (!bytesEq(cmd, b"check") && mode == MODE_CHECK) {
+  if (!bytesEq(cmd, b"check") && !bytesEq(cmd, b"checks") && mode == MODE_CHECK) {
     io.err.println(b"cleverc: unknown command")
     return 2u8
   }
   var em = newEm()
-  val ok = compileProgram(ctx, em, mode, io.fs, preludeDir) && runFullChecks(ctx, em)
+  var ok = compileProgram(ctx, em, mode, io.fs, preludeDir)
+  if (ok && allPublic) {
+    pkgInstantiateAll(ctx, em)
+    ok = ctx.regs[R_NERR] == 0u64
+  }
+  ok = ok && runFullChecks(ctx, em)
   if (!ok) {
     io.err.write(ctx.errs)
     return 1u8
+  }
+  // trap sites and @noabort obligations (noabort_check.clvr)
+  if (bytesEq(cmd, b"checks") || requireNoabort) {
+    var rep = Bytes()
+    val st = noabortReport(ctx, em, if (bytesEq(cmd, b"checks")) 0u64 else 1u64, rep)
+    io.out.write(rep)
+    if (st != 0u8 || bytesEq(cmd, b"checks") || mode == MODE_CHECK) { return st }
+  }
+  if (bytesEq(cmd, b"secrets")) {
+    var rep = Bytes()
+    secReport(ctx, em, rep)
+    io.out.write(rep)
+    return 0u8
   }
   if (mode == MODE_CHECK) {
     var m = Bytes()
@@ -161,15 +227,69 @@ partial fun main(io: Io): U8 {
     io.out.println(m)
     return 0u8
   }
+  // the direct backends (wir_lower.clvr, emit_wasm_direct.clvr, emit_js.clvr)
+  if (bytesEq(cmd, b"wasm-direct") || bytesEq(cmd, b"js")) {
+    if (out.len == 0u64) {
+      io.err.println(b"cleverc: missing -o OUT")
+      return 2u8
+    }
+    var lw = newLw()
+    lowerProgram(ctx, em, lw)
+    if (lw.unsup.len > 0u64) {
+      var m = Bytes()
+      m.append(b"cleverc: warning: ")
+      appendU64(m, lw.regs[LR_ERRS])
+      m.append(b" construct(s) not lowered by the direct backends (the functions trap if called); first: ")
+      m.append(lw.unsup)
+      io.err.println(m)
+    }
+    var bin = Bytes()
+    if (bytesEq(cmd, b"js")) { emitJsModule(ctx, em, lw, bin) } else { encodeModule(lw.w, bin) }
+    var okw = writeFile(io.fs, out, bin)
+    if (bytesEq(cmd, b"wasm-direct")) {
+      var rn = Bytes()
+      var base = Bytes()
+      var k = 0u64
+      for (q in 0u64 until out.len) {
+        if (out[q] == 47u8) { k = q + 1u64 }
+      }
+      base.append(slice(out, k, out.len))
+      wasmRunner(ctx, em, lw, base, rn)
+      var rp = Bytes()
+      rp.append(out)
+      rp.append(b".mjs")
+      okw = okw && writeFile(io.fs, rp, rn)
+    }
+    if (!okw) {
+      io.err.println(b"cleverc: cannot write the output")
+      return 2u8
+    }
+    return 0u8
+  }
+  if (printSandbox) {
+    var m = Bytes()
+    describeSandbox(m, capsOfCode(em.cFuns))
+    io.out.write(m)
+    return 0u8
+  }
   if (out.len == 0u64) {
     io.err.println(b"cleverc: missing -o OUT")
     return 2u8
   }
+  // secret erasure / DIT wrappers (sec_hardening.clvr): bodies renamed, wrappers after them
+  var secOut = Bytes()
+  var meta = Bytes()
+  secApply(ctx, em, mode, secFlags, secOut, meta)
   var entry = Bytes()
   var header = Bytes()
   if (mode == MODE_EXE) { exeEntry(ctx, em, entry) }
-  else if (mode == MODE_LIB) { libEntry(ctx, em, 100000u64, entry, header) }
+  else if (mode == MODE_LIB) { secLibEntry(ctx, em, 100000u64, entry, header) }
   else { harnessEntry(ctx, em, 100000u64, entry) }
+  if (secOut.len > 0u64) {
+    secOut.append(entry)
+    entry = secOut
+  }
+  if (sandbox) { entry = sandboxEntry(entry, capsOfCode(em.cFuns)) }
   if (ctx.regs[R_NERR] != 0u64) {
     io.err.write(ctx.errs)
     return 1u8
@@ -182,6 +302,7 @@ partial fun main(io: Io): U8 {
   var shared = Bytes()
   shared.append(b"/* Generated by cleverc. Do not edit. */\n#include \"clv_prelude.h\"\n")
   sharedDecls(em, shared)
+  if (contains(em.cFuns, b"clever_net_")) { appendNetProtos(shared) }
   var okw = writeFile(io.fs, joinPath(dir, b"clv_prelude.h"), prelude)
   okw = okw && writeFile(io.fs, joinPath(dir, b"clv_rt.c"), rt)
   if (bytesEq(cmd, b"split")) {
@@ -228,6 +349,12 @@ partial fun main(io: Io): U8 {
       okw = okw && writeFile(io.fs, hp, header)
     }
   }
+  if (secMeta) {
+    var mp = Bytes()
+    mp.append(out)
+    mp.append(b".secmeta")
+    okw = okw && writeFile(io.fs, mp, meta)
+  }
   if (!okw) {
     io.err.println(b"cleverc: cannot write the output")
     return 2u8
@@ -258,4 +385,84 @@ partial fun joinPath(dir: &Bytes, name: &Bytes): Bytes {
   if (r.len > 0u64 && r[r.len - 1u64] != 47u8) { r.push(47u8) }
   r.append(name)
   r
+}
+
+// `cleverc verify-asm META [--dit] [--json] LEVEL FILE.s ...` (sec_hardening.clvr)
+partial fun verifyAsmMain(args0: Args, fs0: Fs, out0: Out, err0: Out): U8 {
+  var args = args0
+  var fs = fs0
+  var out = out0
+  var err = err0
+  val argc = args.len()
+  if (argc < 3u64) {
+    err.println(b"usage: cleverc verify-asm META [--dit] [--json] LEVEL FILE.s ...")
+    return 2u8
+  }
+  var ok = true
+  val meta = readFile(fs, args.bytes(1u64), ok)
+  if (!ok) {
+    err.println(b"cleverc: cannot read the secret-function list")
+    return 2u8
+  }
+  var dit = false
+  var json = false
+  var levels = Bytes()
+  var body = Bytes()
+  var fails = 0u64
+  var nrows = Buf<U64>()
+  nrows.push(0u64)
+  nrows.push(0u64)
+  var i = 2u64
+  while (i < argc) {
+    val a = args.bytes(i)
+    if (bytesEq(a, b"--dit")) { dit = true }
+    else if (bytesEq(a, b"--json")) { json = true }
+    else if (i + 1u64 < argc) {
+      var okf = true
+      val asm = readFile(fs, args.bytes(i + 1u64), okf)
+      if (!okf) {
+        err.println(b"cleverc: cannot read an assembly file")
+        return 2u8
+      }
+      if (levels.len > 0u64) { levels.append(b", ") }
+      levels.append(a)
+      fails = fails + verifyAsmLevel(meta, a, asm, dit, json, body, nrows)
+      i = i + 1u64
+    }
+    i = i + 1u64
+  }
+  var nsec = 0u64
+  for (k in 0u64 until meta.len) {
+    if (meta[k] == 10u8) { nsec = nsec + 1u64 }
+  }
+  var m = Bytes()
+  if (json) {
+    m.append(b"{\"verify_bin\": {\"opt\": \"")
+    m.append(levels)
+    m.append(if (dit) b"\", \"dit\": true" else b"\", \"dit\": false")
+    m.append(b", \"functions\": [")
+    m.append(body)
+    m.append(b"], \"verdict\": ")
+    m.append(if (fails == 0u64) b"\"PASS\"}}" else b"\"FAIL\"}}")
+  } else {
+    m.append(b"verify-bin: ")
+    appendU64(m, nsec)
+    m.append(b" functions handle secret data; ")
+    appendU64(m, nrows[0])
+    m.append(b" (function, level) pairs in the code, the rest inlined into their callers or unreachable from the exports\n")
+    m.append(b"  function                      opt  insts  branches(back/fwd/ssp)  div  barriers  csel  erasure    verdict\n")
+    if (nrows[0] == 0u64) { m.append(b"  nothing to check: no function that handles secret data is in this build's code\n") }
+    m.append(body)
+    m.append(b"verdict: ")
+    if (fails == 0u64) { m.append(b"PASS") } else {
+      m.append(b"FAIL (")
+      appendU64(m, fails)
+      m.append(b")")
+    }
+    m.append(b" -- AArch64 code at ")
+    m.append(levels)
+    m.append(b"; back = loop back edges (the checker's public loop bounds), fwd = other forward branches (a FAIL where every parameter is secret, listed otherwise), ssp = the stack protector's canary check")
+  }
+  out.println(m)
+  if (fails == 0u64) 0u8 else 1u8
 }

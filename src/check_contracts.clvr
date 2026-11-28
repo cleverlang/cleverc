@@ -202,7 +202,7 @@ partial fun capFunRules(c: &mut Ctx, e: &mut Em, k: &Ck, prog: U32, f: U32) {
         // a later use of the capability
         for (q in i + 1u64 until ns.len) {
           val y = ns[q]
-          if (c.kindOf(y) == E_IDENT && c.a0(y) == c.a0(init) && bindingNode(c, k, y, c.a0(y)) == b && !k.isWithin(y, s)) {
+          if (c.kindOf(y) == E_IDENT && c.a0(y) == c.a0(init) && bindingNode(c, k, y, c.a0(y)) == b && !k.isWithin(y, s) && !movedOnExit(c, k, s, y)) {
             var m = Bytes()
             msgSym(c, m, c.a0(init))
             m.append(b" was moved at ")
@@ -215,6 +215,24 @@ partial fun capFunRules(c: &mut Ctx, e: &mut Em, k: &Ck, prog: U32, f: U32) {
       }
     }
   }
+}
+
+// the move `s` is in an `if` branch that returns (after the move) and `y` is outside it
+partial fun movedOnExit(c: &Ctx, k: &Ck, s: U32, y: U32): Bool {
+  var x = s
+  var p = k.parentOf(s)
+  while (p != NONE && !k.isWithin(y, p)) {
+    if (c.kindOf(p) == E_IF && x != c.a0(p)) {
+      var ns = Buf<U32>()
+      subtree(c, x, ns)
+      for (i in 0u64 until ns.len) {
+        if (c.kindOf(ns[i]) == S_RET && c.posOf(ns[i]) > c.posOf(s)) { return true }
+      }
+    }
+    x = p
+    p = k.parentOf(p)
+  }
+  false
 }
 
 // `cap class C models M { extern fun m(..) .. }`: every member has a model function

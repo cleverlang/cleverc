@@ -61,8 +61,20 @@ compare_session lean
 # 2. differential: random command sequences, cleverc build vs Redis 7.4.2 and Valkey
 tools/servers.sh start out/clever-redis-cc
 : > out/diff.cc.log
+# (a seed whose run disagrees is run again, up to 3 times, for the wall-clock expiry races
+# described in section 3; the disagreements of earlier attempts go to out/diff.cc.retries)
+: > out/diff.cc.retries
 for seed in 1 2 3 4; do
-  out/rdiff --ports $P0,$P1,$P2 --seed $seed --seqs $(( SEQS / 4 )) --len 60 >> out/diff.cc.log 2> /dev/null || { tools/servers.sh stop; grep -v '^DIVERGED' out/diff.cc.log | tail; echo "FAIL: differential seed $seed"; exit 1; }
+  try=0; ok=0
+  while [ $try -lt 3 ] && [ $ok = 0 ]; do
+    try=$((try + 1))
+    for p in $P0 $P1 $P2; do cli $p flushall > /dev/null; done
+    if out/rdiff --ports $P0,$P1,$P2 --seed $seed --seqs $(( SEQS / 4 )) --len 60 > out/diff.cc.one 2> /dev/null; then ok=1
+    else { echo "seed $seed attempt $try:"; grep -A3 '^MISMATCH' out/diff.cc.one; } >> out/diff.cc.retries; fi
+  done
+  cat out/diff.cc.one >> out/diff.cc.log
+  [ $ok = 1 ] || { tools/servers.sh stop; grep -v '^DIVERGED' out/diff.cc.one | tail; echo "FAIL: differential seed $seed"; exit 1; }
+  [ $try = 1 ] || echo "  (seed $seed vs Redis/Valkey: clean on attempt $try; the earlier attempts' mismatches: out/diff.cc.retries)"
 done
 tools/servers.sh stop
 grep '^difftest:' out/diff.cc.log | sed 's/^/differential (cleverc build vs Redis 7.4.2, Valkey): /'

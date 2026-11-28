@@ -20,6 +20,10 @@ partial fun xVal(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut B
   if (place && n == e.regs[X_MOVE].truncU32() && n != NONE) {
     // a move (`takeLocal`): the local's reference itself; the caller clears the local
     v.append(code)
+  } else if (place && isHeap(c, e, d - 1u64, t) && viewParam(c, e, n) != NONE) {
+    // an owned use of a view: a copy of its elements (emit_range.clvr)
+    ensureHeapHelpers(c, e, d - 1u64, t)
+    viewCopy(v, code)
   } else if (place && isHeap(c, e, d - 1u64, t)) {
     ensureHeapHelpers(c, e, d - 1u64, t)
     helperName(v, b"dup", t)
@@ -900,7 +904,7 @@ partial fun xBin(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut B
       x.append(b" y_ = ")
       x.append(b)
       x.append(b"; ")
-      cFunName(c, e, x, fi)
+      cFunNameStd(c, e, d - 1u64, x, fi)
       x.append(b"(&x_, &y_); })")
       if (op == TK_NE) { x.append(b")") }
     } else if (op == TK_EQEQ || op == TK_NE) {

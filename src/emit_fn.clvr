@@ -13,6 +13,8 @@ partial fun fnSignature(c: &mut Ctx, e: &mut Em, d: U64, fi: U32, out: &mut Buf<
   out.append(b"(")
   val ps = c.a2(decl)
   var np = 0u64
+  val ext = extAbi(c, e, d - 1u64, fi)
+  val kinds = extKinds(c, e, d - 1u64, fi)
   for (i in 0u64 until c.listLen(ps)) {
     val p = c.listAt(ps, i)
     val pt = resolveType(c, e, d - 1u64, c.a2(p))
@@ -36,10 +38,20 @@ partial fun fnSignature(c: &mut Ctx, e: &mut Em, d: U64, fi: U32, out: &mut Buf<
         // across the callee's stores
         out.append(if (mode == 1u32 && !e.isCap(pt)) b" *restrict " else b" *")
         cLocal(c, out, cid, s)
-        // a shared borrow of a buffer of plain elements: its data pointer and length cannot
-        // change during the call (no `&mut` reaches it, a store into a block it shares copies
-        // the block first): read once into locals that indexing, `len` and word loads use
-        if (declare && mode == 1u32 && e.isBufLike(pt) && !isHeap(c, e, d - 1u64, e.bufElem(pt)) && !e.isCap(pt)) {
+        val ek = if (i < kinds.len) kinds[i] else 0u8
+        if (declare && ext && ek != 0u8) {
+          // the extended ABI (emit_range.clvr): the data pointer and the length come along
+          out.append(if (ek == 1u8) b", const uint8_t *" else b", uint8_t *")
+          cLocal(c, out, cid, s)
+          out.append(b"_d, uint64_t ")
+          cLocal(c, out, cid, s)
+          out.append(b"_n")
+          e.cacheCid.push(cid)
+          if (ek == 2u8) { e.cacheMut.push(cid) }
+        } else if (declare && mode == 1u32 && e.isBufLike(pt) && !isHeap(c, e, d - 1u64, e.bufElem(pt)) && !e.isCap(pt)) {
+          // a shared borrow of a buffer of plain elements: its data pointer and length cannot
+          // change during the call (no `&mut` reaches it, a store into a block it shares copies
+          // the block first): read once into locals that indexing, `len` and word loads use
           body.append(b"const uint8_t *const ")
           cLocal(c, body, cid, s)
           body.append(b"_d = CLV_DATA(*")
@@ -50,6 +62,17 @@ partial fun fnSignature(c: &mut Ctx, e: &mut Em, d: U64, fi: U32, out: &mut Buf<
           cLocal(c, body, cid, s)
           body.append(b");\n")
           e.cacheCid.push(cid)
+        } else if (declare && ek == 2u8 && c.regs[R_QUIET] == 0u64) {
+          // a `&mut` view outside the extended ABI: made unique, then its data pointer and length
+          viewPrologue(c, e, body, cid, s, e.bufElem(pt))
+          e.cacheCid.push(cid)
+          e.cacheMut.push(cid)
+        }
+        // a view parameter (`&Bytes`, `&mut Bytes`, `&Slice<T>`, `&mut Slice<T>`) of plain
+        // elements: an owned use of it copies (emit_range.clvr)
+        if (declare && (mode == 1u32 || mode == 2u32) && !e.isCap(pt) && e.isBufLike(pt) &&
+            isViewTypeNode(c, c.a2(p)) && !isHeap(c, e, d - 1u64, e.bufElem(pt))) {
+          e.viewCid.push(cid)
         }
       } else if (isHeap(c, e, d - 1u64, pt)) {
         // an owned heap value: the callee drops it (a local with a cleanup)
@@ -173,12 +196,16 @@ partial fun emitInstance(c: &mut Ctx, e: &mut Em, d: U64, fi: U32) {
   }
   e.pushScope()
   e.cacheCid.clear()
+  e.viewCid.clear()
+  e.cacheMut.clear()
   var sig = Bytes()
   var prologue = Bytes()
   fnSignature(c, e, d - 1u64, fi, sig, prologue, true)
   var proto = Bytes()
   proto.append(sig)
   proto.append(b";\n")
+  // the plain-ABI wrapper of an extended-ABI instance (emit_range.clvr)
+  if (extAbi(c, e, d - 1u64, fi)) { extWrapper(c, e, d - 1u64, fi, proto) }
   e.cProtos.append(proto)
   var body = Bytes()
   // an extern: the host's symbol; a weak definition that traps stands in when no host
@@ -308,7 +335,7 @@ partial fun exeEntry(c: &mut Ctx, e: &mut Em, out: &mut Buf<U8>) {
   val rt = e.fiKey[fi.toU64()]
   out.append(b"int main(int argc, char **argv) {\n  clv_set_args(argc, argv);\n  clv_cap_io io;\n  memset(&io, 0, sizeof io);\n  io.out.w[0] = 1;\n  io.err.w[0] = 2;\n  int st = 0;\n  ")
   if (rt != TY_UNIT && rt != TY_NEVER) { out.append(b"st = (int)") }
-  cFunName(c, e, out, fi)
+  cFunNameStd(c, e, 100u64, out, fi)
   exeMainArgs(c, e, mf, out)
   out.append(b"  fflush(stdout);\n  if (getenv(\"CLEVERC_HEAP_REPORT\")) fprintf(stderr, \"clv_heap_used=%llu\\n\", (unsigned long long)clv_heap_live());\n  return st;\n}\n")
 }
@@ -665,7 +692,7 @@ partial fun harnessEntry(c: &mut Ctx, e: &mut Em, d: U64, out: &mut Buf<U8>) {
         appendU64(body, c.listLen(ps) + 2u64)
         body.append(b") { fprintf(stderr, \"wrong argument count\\n\"); return 2; }\n")
         var call = Bytes()
-        cFunName(c, e, call, fi)
+        cFunNameStd(c, e, d - 1u64, call, fi)
         call.append(b"(")
         for (i in 0u64 until c.listLen(ps)) {
           val p = c.listAt(ps, i)
@@ -920,7 +947,7 @@ partial fun libEntry(c: &mut Ctx, e: &mut Em, d: U64, out: &mut Buf<U8>, hdr: &m
           e.cType(out, rt)
           out.append(b" clv_r_ = ")
         }
-        cFunName(c, e, out, fi)
+        cFunNameStd(c, e, 100u64, out, fi)
         out.append(b"(")
         out.append(args)
         out.append(b");\n")
@@ -1144,7 +1171,7 @@ partial fun measureGroups(e: &mut Em) {
 partial fun cachedBuf(c: &Ctx, e: &Em, n: U32): U32 {
   if (c.kindOf(n) != E_IDENT) { return NONE }
   val li = e.findLocal(c.a0(n))
-  if (li == NONE.toU64() || e.lMode[li] != LM_REF) { return NONE }
+  if (li == NONE.toU64() || (e.lMode[li] != LM_REF && e.lMode[li] != LM_MUT)) { return NONE }
   val cid = e.lCid[li]
   for (i in 0u64 until e.cacheCid.len) {
     if (e.cacheCid[i] == cid) { return cid }

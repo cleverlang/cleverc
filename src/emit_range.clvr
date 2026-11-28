@@ -1,0 +1,197 @@
+package cleverc
+
+// ---- byte / slice views ------------------------------------------------------------------------
+//
+// `&Bytes`, `&mut Bytes`, `&Slice<T>` and `&mut Slice<T>` parameters are views of fixed length
+// (SPEC-v3 §2.2): a view cannot grow, and creating a `&mut` view first makes the block unique
+// (§2.3). So a `&mut` view's data pointer and length are read once at the function's entry,
+// after the block is made unique, and element / word stores go straight to that pointer.
+//
+// What keeps the block unique while the view lives: nothing can share it. Its owner is
+// borrowed for the call; and an owned use of a view (`val c = v`, returning it, passing it
+// by value) is a copy of its elements, as it is in the reference (a view is a pointer and a
+// length, so an owned buffer made from it is a new block), never a second reference to the
+// same block (`viewCopy`).
+
+// is the parameter type node `tn` a view type (`Bytes`, `Slice<T>`)?
+partial fun isViewTypeNode(c: &Ctx, tn: U32): Bool {
+  if (tn == NONE) { return false }
+  val k = c.kindOf(tn)
+  if (k == T_NAMED) { return c.a0(tn) == S_Bytes && c.a1(tn) == NONE }
+  if (k == T_APP) { return c.a0(tn) == S_Slice }
+  false
+}
+
+// the C id of identifier `n` when it names a view parameter, else NONE
+partial fun viewParam(c: &Ctx, e: &Em, n: U32): U32 {
+  if (c.kindOf(n) != E_IDENT) { return NONE }
+  val li = e.findLocal(c.a0(n))
+  if (li == NONE.toU64() || (e.lMode[li] != LM_REF && e.lMode[li] != LM_MUT)) { return NONE }
+  val cid = e.lCid[li]
+  for (i in 0u64 until e.viewCid.len) {
+    if (e.viewCid[i] == cid) { return cid }
+  }
+  NONE
+}
+
+// the C id of identifier `n` when it names a `&mut` view whose data pointer and length are
+// cached (fnSignature), else NONE
+partial fun cachedMutView(c: &Ctx, e: &Em, n: U32): U32 {
+  if (c.kindOf(n) != E_IDENT) { return NONE }
+  val li = e.findLocal(c.a0(n))
+  if (li == NONE.toU64() || e.lMode[li] != LM_MUT) { return NONE }
+  val cid = e.lCid[li]
+  for (i in 0u64 until e.cacheMut.len) {
+    if (e.cacheMut[i] == cid) { return cid }
+  }
+  NONE
+}
+
+// the prologue of a `&mut` view parameter `cid` (named `s`, elements of type `el`): the block
+// made unique, then its data pointer and length
+partial fun viewPrologue(c: &Ctx, e: &Em, body: &mut Buf<U8>, cid: U32, s: U32, el: U32) {
+  body.append(b"if (CLV_UNLIKELY(*")
+  cLocal(c, body, cid, s)
+  body.append(b" && (*")
+  cLocal(c, body, cid, s)
+  body.append(b")->rc != 1)) clv_buf_unique(")
+  cLocal(c, body, cid, s)
+  body.append(b", sizeof(")
+  e.cType(body, el)
+  body.append(b"), 0);\n")
+  body.append(b"uint8_t *const ")
+  cLocal(c, body, cid, s)
+  body.append(b"_d = CLV_DATA(*")
+  cLocal(c, body, cid, s)
+  body.append(b"); const uint64_t ")
+  cLocal(c, body, cid, s)
+  body.append(b"_n = clv_len(*")
+  cLocal(c, body, cid, s)
+  body.append(b");\n")
+}
+
+// an owned copy of view `code` (a `clv_buf *` place): a new block with its elements
+partial fun viewCopy(out: &mut Buf<U8>, code: &Bytes) {
+  out.append(b"({ clv_buf *vb_ = ")
+  out.append(code)
+  out.append(b"; clv_buf_sub_copy(vb_, 0, clv_len(vb_), 0); })")
+}
+
+// ---- the extended C ABI of buffer parameters ---------------------------------------------------
+//
+// A shared borrow of a buffer of plain elements (`&Bytes`, `&Buf<U32>`, `&Slice<T>`) and a
+// `&mut` view of plain elements (`&mut Bytes`, `&mut Slice<T>`) keep their data pointer and
+// length fixed for the whole call. An instance with such parameters takes, after each of
+// them, the data pointer and the length as two more C parameters (`NAME_d`, `NAME_n`): the
+// caller passes what it has in registers, so after inlining nothing is reloaded from the
+// block's header (the reference's `(ptr, len)` ABI of views, SPEC-v1 §1.2). The caller makes
+// a `&mut` view's block unique before taking its data pointer (SPEC-v3 §2.3: creating the
+// view does). Call sites other than direct calls (function values, the harness, exports,
+// operator and helper calls) call `NAME_s`, a static inline wrapper with the plain ABI.
+
+// the extended-ABI kind of each parameter of instance `fi`: 0 none, 1 a shared borrow of a
+// buffer of plain elements, 2 a `&mut` view of plain elements
+partial fun extKinds(c: &mut Ctx, e: &mut Em, d: U64, fi: U32): Buf<U8> {
+  val decl = e.fiNode[fi.toU64()]
+  val tl = e.fiTargs[fi.toU64()]
+  val ps = c.a2(decl)
+  var ks = Buf<U8>()
+  val lam = e.declHasLambda(c, decl)
+  for (i in 0u64 until c.listLen(ps)) {
+    val p = c.listAt(ps, i)
+    val pt = paramTy(c, e, d - 1u64, decl, tl, i)
+    val mode = c.a1(p)
+    var k = 0u8
+    if (!e.isVoid(pt) && !e.isCap(pt) && e.isBufLike(pt) && !isHeap(c, e, d - 1u64, e.bufElem(pt))) {
+      if (mode == 1u32) { k = 1u8 }
+      else if (mode == 2u32 && isViewTypeNode(c, c.a2(p)) && !lam) { k = 2u8 }
+    }
+    ks.push(k)
+  }
+  ks
+}
+
+// does instance `fi` take the extended ABI? (some parameter of kind 1 or 2, a body of its own,
+// no secret data: the erasure wrappers keep the plain ABI)
+partial fun extAbi(c: &mut Ctx, e: &mut Em, d: U64, fi: U32): Bool {
+  while (e.rg.fiExt.len <= fi.toU64()) { e.rg.fiExt.push(0u8) }
+  val have = e.rg.fiExt[fi.toU64()]
+  if (have != 0u8) { return have == 2u8 }
+  val decl = e.fiNode[fi.toU64()]
+  var ok = c.kindOf(decl) == D_FUN && c.a4(decl) != NONE && (c.flags(decl) & (FL_EXTERN | FL_HW | FL_EXPORT)) == 0u32 &&
+    !secDirect(c, e, decl)
+  if (ok) {
+    val ks = extKinds(c, e, d - 1u64, fi)
+    var any = false
+    for (i in 0u64 until ks.len) { if (ks[i] != 0u8) { any = true } }
+    ok = any
+  }
+  e.rg.fiExt[fi.toU64()] = if (ok) 2u8 else 1u8
+  ok
+}
+
+// the C name to call instance `fi` by with the plain ABI
+partial fun cFunNameStd(c: &mut Ctx, e: &mut Em, d: U64, out: &mut Buf<U8>, fi: U32) {
+  cFunName(c, e, out, fi)
+  if (extAbi(c, e, d - 1u64, fi)) { out.append(b"_s") }
+}
+
+// the plain-ABI wrapper of an extended-ABI instance (one line: rewriteProtos reads lines)
+partial fun extWrapper(c: &mut Ctx, e: &mut Em, d: U64, fi: U32, out: &mut Buf<U8>) {
+  val decl = e.fiNode[fi.toU64()]
+  val tl = e.fiTargs[fi.toU64()]
+  val ks = extKinds(c, e, d - 1u64, fi)
+  val rt = retTy(c, e, d - 1u64, fi)
+  out.append(b"static inline __attribute__((unused)) ")
+  if (e.isVoid(rt)) { out.append(b"void") } else { e.cType(out, rt) }
+  out.push(32u8)
+  cFunName(c, e, out, fi)
+  out.append(b"_s(")
+  var args = Bytes()
+  var uniq = Bytes()
+  var np = 0u64
+  val ps = c.a2(decl)
+  for (i in 0u64 until c.listLen(ps)) {
+    val p = c.listAt(ps, i)
+    val pt = paramTy(c, e, d - 1u64, decl, tl, i)
+    if (!e.isVoid(pt)) {
+      if (np > 0u64) {
+        out.append(b", ")
+        args.append(b", ")
+      }
+      np = np + 1u64
+      e.cType(out, pt)
+      out.append(if (c.a1(p) != 0u32 || e.isCap(pt)) b" *w" else b" w")
+      appendU64(out, i)
+      args.push(119u8)
+      appendU64(args, i)
+      if (ks[i] != 0u8) {
+        args.append(b", CLV_DATA(*w")
+        appendU64(args, i)
+        args.append(b"), clv_len(*w")
+        appendU64(args, i)
+        args.append(b")")
+      }
+      if (ks[i] == 2u8) {
+        uniq.append(b"clv_buf_unique(w")
+        appendU64(uniq, i)
+        uniq.append(b", sizeof(")
+        e.cType(uniq, e.bufElem(pt))
+        uniq.append(b"), 0); ")
+      }
+    }
+  }
+  if (np == 0u64) { out.append(b"void") }
+  out.append(b") { ")
+  out.append(uniq)
+  if (!e.isVoid(rt)) { out.append(b"return ") }
+  cFunName(c, e, out, fi)
+  out.append(b"(")
+  out.append(args)
+  out.append(b"); }\n")
+}
+
+// ---- the range analyzer's state (filled in below) ----------------------------------------------
+data Rg(val regs: Buf<U64>, val fiExt: Buf<U8>)
+
+partial fun newRg(): Rg = Rg(Buf<U64>(), Buf<U8>())

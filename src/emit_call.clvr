@@ -392,6 +392,11 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
   // two range views borrowed, one `&mut`: overlap checks after the arguments (all hoisted)
   val checkViews = needsViewChecks(c, params, slots)
   if (checkViews) { hoist = true }
+  // the extended ABI (emit_range.clvr): every argument through a temporary, so the data
+  // pointers and lengths passed along are read after all of them
+  val ext = extAbi(c, e, d - 1u64, fi)
+  val ekinds = if (ext) extKinds(c, e, d - 1u64, fi) else Buf<U8>()
+  if (ext) { hoist = true }
   var vps = Buf<Bytes>()
   var vns = Buf<Bytes>()
   var vws = Buf<U8>()
@@ -518,6 +523,44 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
           argv.append(v)
         }
       }
+    }
+    if (ext && i < ekinds.len && ekinds[i] != 0u8 && argv.len > 0u64 && a != NONE) {
+      // the block's data pointer and length after the buffer pointer (a `&mut` view's block
+      // made unique first; a cached buffer of the caller passes its own pair)
+      val pk = e.newTmp()
+      pre.append(b"clv_buf **")
+      cTmp(pre, pk)
+      pre.append(b" = ")
+      pre.append(argv)
+      pre.append(b"; ")
+      var ext2 = Bytes()
+      cTmp(ext2, pk)
+      ext2.append(b", ")
+      val cb = cachedBuf(c, e, a)
+      if (cb != NONE && (ekinds[i] == 1u8 || cachedMutView(c, e, a) != NONE)) {
+        cLocal(c, ext2, cb, c.a0(a))
+        ext2.append(b"_d, ")
+        cLocal(c, ext2, cb, c.a0(a))
+        ext2.append(b"_n")
+      } else {
+        if (ekinds[i] == 2u8) {
+          ext2.append(b"(clv_buf_unique(")
+          cTmp(ext2, pk)
+          ext2.append(b", sizeof(")
+          e.cType(ext2, e.bufElem(pt))
+          ext2.append(b"), 0), CLV_DATA(*")
+          cTmp(ext2, pk)
+          ext2.append(b"))")
+        } else {
+          ext2.append(b"CLV_DATA(*")
+          cTmp(ext2, pk)
+          ext2.append(b")")
+        }
+        ext2.append(b", clv_len(*")
+        cTmp(ext2, pk)
+        ext2.append(b")")
+      }
+      argv = ext2
     }
     pieces[i] = argv
   }

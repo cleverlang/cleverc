@@ -185,7 +185,7 @@ partial fun xFnRef(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, want: U32
   if (e.isVoid(r)) { out.append(b"void") } else { e.cType(out, r) }
   out.append(b" (")
   var call = Bytes()
-  cFunName(c, e, call, fi)
+  cFunNameStd(c, e, d - 1u64, call, fi)
   call.append(b"(")
   var k = 0u64
   for (i in 0u64 until e.fnArity(ft)) {

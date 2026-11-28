@@ -905,6 +905,25 @@ partial fun xBufMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, want: U3
     var pre = Bytes()
     var bp = Bytes()
     xMutPlace(c, e, d - 1u64, recv, bp, pre)
+    val mv = cachedMutView(c, e, recv)
+    if (wkind == 3u64 && mv != NONE && t == TY_BYTES) {
+      // a word store into a `&mut` view: its cached data pointer and length
+      out.append(b"({ uint64_t o_ = ")
+      out.append(off)
+      out.append(b"; clv_u128 v_ = (clv_u128)(")
+      out.append(v)
+      out.append(b"); ")
+      out.append(pre)
+      out.append(b"clv_stwn(")
+      cLocal(c, out, mv, c.a0(recv))
+      out.append(b"_d, ")
+      cLocal(c, out, mv, c.a0(recv))
+      out.append(b"_n, o_, ")
+      out.append(nb)
+      out.append(b", v_); })")
+      e.setPlace(false)
+      return TY_UNIT
+    }
     out.append(b"({ ")
     if (wkind == 3u64) {
       out.append(b"uint64_t o_ = ")

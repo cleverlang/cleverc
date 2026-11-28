@@ -64,7 +64,10 @@ data Em(
   val cfE: Buf<U64>,
   val cfTxt: Bytes,
   val cfNode: Buf<U32>,
-  val cacheCid: Buf<U32>
+  val cacheCid: Buf<U32>,
+  val viewCid: Buf<U32>,
+  val cacheMut: Buf<U32>,
+  val rg: Rg
 )
 
 // emitter registers
@@ -108,7 +111,7 @@ partial fun newEm(): Em {
     Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(),
     Buf<U64>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(),
     Buf<U64>(), Buf<U32>(), Buf<U32>(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(),
-    Buf<U32>(), Buf<U64>(), Buf<U64>(), Bytes(), Buf<U32>(), Buf<U32>())
+    Buf<U32>(), Buf<U64>(), Buf<U64>(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), newRg())
 }
 
 // ---- symbol-indexed tables -------------------------------------------------------------------

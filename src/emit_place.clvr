@@ -64,6 +64,26 @@ partial fun xMutPlace(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>
     pre.append(b" = (uint64_t)(")
     pre.append(iv)
     pre.append(b"); ")
+    val mv = cachedMutView(c, e, c.a0(n))
+    if (e.isBufLike(bt) && mv != NONE) {
+      // an element of a `&mut` view: its cached data pointer and length (emit_range.clvr)
+      val el = e.bufElem(bt)
+      ensureType(c, e, d - 1u64, el)
+      pre.append(b"clv_chkn(")
+      cTmp(pre, ik)
+      pre.append(b", ")
+      cLocal(c, pre, mv, c.a0(c.a0(n)))
+      pre.append(b"_n); ")
+      out.append(b"(((")
+      e.cType(out, el)
+      out.append(b" *)")
+      cLocal(c, out, mv, c.a0(c.a0(n)))
+      out.append(b"_d)[")
+      cTmp(out, ik)
+      out.append(b"])")
+      e.setPlace(true)
+      return el
+    }
     if (e.isBufLike(bt)) {
       val el = e.bufElem(bt)
       ensureType(c, e, d - 1u64, el)

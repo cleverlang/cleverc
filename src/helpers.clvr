@@ -555,7 +555,7 @@ partial fun ensureShow(c: &mut Ctx, e: &mut Em, d: U64, t: U32) decreases (d) {
   if (userShow != NONE) {
     val tl = if (c.listLen(c.a5(userShow)) > 0u64) e.tb(t) else NONE
     val fi = instFor(c, e, userShow, tl)
-    cFunName(c, e, body, fi)
+    cFunNameStd(c, e, d - 1u64, body, fi)
     body.append(b"(&v, o); ")
   } else if (k == K_BUF) {
     showLit(body, b"Buf[")

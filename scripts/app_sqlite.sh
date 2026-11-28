@@ -8,7 +8,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 N=${1:-500}
 FUZZ=${2:-2000}
-W=/tmp/cleverc-apps/w
+W=${APPS_W:-/tmp/cleverc-apps/w}
 SRC=/Users/betterclever/projects/clever-sqlite
 LEAN=${LEAN_CLEVER:-/Users/betterclever/projects/cleverlang/.lake/build/bin/clever}
 export CLEVERC_CORE=${CLEVERC_CORE:-$here/out/dev/cleverc-core}

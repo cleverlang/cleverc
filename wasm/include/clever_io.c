@@ -160,12 +160,12 @@ uint64_t clever_io_clock_now(uint8_t *a0) { (void)a0; return 0; }
 uint64_t clever_io_random(uint8_t *a0) { (void)a0; return 4; }
 
 /* ---- the host's entry points ---- */
-static char *clv_w_args[64];
+static char *clv_w_args[256];
 static int clv_w_nargs = 1;
 __attribute__((export_name("w_alloc"))) uint8_t *w_alloc(uint32_t n) { return clv_hrealloc(0, n); }
 __attribute__((export_name("w_arg"))) void w_arg(uint8_t *p, uint32_t n) {
   char *a = (char *)clv_hrealloc(0, n + 1); memcpy(a, p, n); a[n] = 0;
-  if (clv_w_nargs < 64) clv_w_args[clv_w_nargs++] = a;
+  if (clv_w_nargs < 256) clv_w_args[clv_w_nargs++] = a;
 }
 __attribute__((export_name("w_fs_put"))) void w_fs_put(uint8_t *p, uint32_t pn, uint8_t *d, uint32_t dn) {
   int i = clv_w_find(p, pn); if (i < 0) i = clv_w_create(p, pn);

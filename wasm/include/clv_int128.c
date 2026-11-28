@@ -68,3 +68,13 @@ clv_w_i128 __modti3(clv_w_i128 a, clv_w_i128 b) {
   clv_w_udivmod(a < 0 ? (clv_w_u128)0 - (clv_w_u128)a : (clv_w_u128)a, b < 0 ? (clv_w_u128)0 - (clv_w_u128)b : (clv_w_u128)b, &r);
   return a < 0 ? (clv_w_i128)((clv_w_u128)0 - r) : (clv_w_i128)r;
 }
+/* checked signed 128-bit multiplication (`__builtin_mul_overflow` on __int128) */
+clv_w_i128 __muloti4(clv_w_i128 a, clv_w_i128 b, int *overflow) {
+  const clv_w_i128 min = (clv_w_i128)((clv_w_u128)1 << 127);
+  clv_w_i128 r = (clv_w_i128)((clv_w_u128)a * (clv_w_u128)b);
+  *overflow = 0;
+  if (a == 0 || b == 0) return r;
+  if ((a == -1 && b == min) || (b == -1 && a == min)) { *overflow = 1; return r; }
+  if (r / b != a) *overflow = 1;
+  return r;
+}

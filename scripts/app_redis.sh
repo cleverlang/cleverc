@@ -8,7 +8,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 SEQS=${1:-2000}
 FRAMES=${2:-5000}
-W=/tmp/cleverc-apps/w
+W=${APPS_W:-/tmp/cleverc-apps/w}
 SRC=/Users/betterclever/projects/clever-redis
 LEAN=${LEAN_CLEVER:-/Users/betterclever/projects/cleverlang-buildsys-v2/.lake/build/bin/clever}
 export CLEVERC_CORE=${CLEVERC_CORE:-$here/out/dev/cleverc-core}

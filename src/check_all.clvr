@@ -661,10 +661,12 @@ partial fun ckWalkExpr(c: &mut Ctx, e: &mut Em, k: &mut Ck, d: U64, n: U32) decr
 partial fun ckHook(c: &mut Ctx, e: &mut Em, k: &mut Ck, n: U32) {
   adtHook(c, e, k, n)
   effHook(c, e, k, n)
+  valuesHook(c, e, k, n)
 }
 
 partial fun ckBound(c: &mut Ctx, e: &mut Em, k: &mut Ck, s: U32, t: U32) {
   adtBound(c, e, k, s, t)
+  valuesBound(c, e, k, s, t)
   // a local holding heap memory is dropped: heap work of its function
   if (t != TY_ERR && t != TY_NEVER && !e.isCap(t) && isHeap(c, e, 100u64, t) && !isHandleInit(c, c.a2(s)) && !isHandleType(c, c.a1(s))) {
     val f = k.regs[K_FUN].truncU32()
@@ -849,6 +851,7 @@ partial fun runFullChecks(c: &mut Ctx, e: &mut Em): Bool {
   checkConc(c, e, k)
   checkEff(c, e, k)
   checkContracts(c, e, k)
+  checkValues(c, e, k)
   checkTraits(c, e, k)
   checkGpuSec(c, e, k)
   e.restoreFrom(snap, done, help)

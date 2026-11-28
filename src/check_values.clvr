@@ -1,0 +1,1293 @@
+package cleverc
+
+// Rules on values and the arguments of calls (SPEC-v3 §1–§3, §5.7; the reference's Elab type
+// rules, Core/Moves and Core/Ownership): lossless `toT()` conversions, shift amounts, FastF32,
+// order on composite values, strings, slices and views, tuples, maps, the arguments of one call
+// (a place lent `&mut` or `&` is not changed by another argument; nothing is moved out of a
+// borrow or a record), function values and `once` parameters, stored functions, explicit type
+// arguments and trait bounds.
+
+partial fun checkValues(c: &mut Ctx, e: &mut Em, k: &mut Ck) {
+  for (i in 0u64 until k.decls.len) {
+    if (c.regs[R_NERR] != 0u64) { return }
+    val dn = k.decls[i]
+    var ts = Buf<U32>()
+    declTypeNodes(c, k, dn, ts)
+    var targs = Buf<U32>()
+    var all = Buf<U32>()
+    subtree(c, dn, all)
+    for (j in 0u64 until all.len) {
+      if (c.kindOf(all[j]) == E_CALL) { pushList(c, c.a2(all[j]), targs) }
+      if (c.kindOf(all[j]) == E_BUFCONS) { pushNode(c.a0(all[j]), targs) }
+    }
+    val dk = c.kindOf(dn)
+    for (j in 0u64 until ts.len) {
+      var isTarg = false
+      for (q in 0u64 until targs.len) {
+        if (targs[q] == ts[j]) { isTarg = true }
+      }
+      if (c.regs[R_NERR] == 0u64 && !isTarg) { valueTypeRules(c, e, k, dn, ts[j], 16u64, true) }
+    }
+    if (c.regs[R_NERR] != 0u64) { return }
+    if (dk == D_FUN) { funValueRules(c, e, k, dn) }
+    if (dk == D_DATA) {
+      val fs = c.a1(dn)
+      for (j in 0u64 until c.listLen(fs)) {
+        val tn = c.a1(c.listAt(fs, j))
+        if (tn != NONE && c.kindOf(tn) == T_APP && c.a0(tn) == S_Slice) {
+          c.errorNode(tn, b"slices are borrows: pass it to a function instead of storing it")
+          return
+        }
+      }
+    }
+    var ns = Buf<U32>()
+    subtree(c, dn, ns)
+    for (j in 0u64 until ns.len) {
+      if (c.regs[R_NERR] != 0u64) { return }
+      astValueRules(c, e, k, dn, ns[j])
+    }
+  }
+}
+
+// ---- types --------------------------------------------------------------------------------------
+
+partial fun isPlainField(c: &Ctx, tn: U32): Bool {
+  if (tn == NONE) { return false }
+  if (c.kindOf(tn) == T_ARRAY) { return isPlainField(c, c.a0(tn)) }
+  if (c.kindOf(tn) == T_APP && c.a0(tn) == S_Array && c.listLen(c.a1(tn)) >= 1u64) { return isPlainField(c, c.listAt(c.a1(tn), 0u64)) }
+  if (c.kindOf(tn) != T_NAMED) { return false }
+  val s = c.a0(tn)
+  c.symIs(s, b"U8") || c.symIs(s, b"U16") || c.symIs(s, b"U32") || c.symIs(s, b"U64") ||
+    c.symIs(s, b"I8") || c.symIs(s, b"I16") || c.symIs(s, b"I32") || c.symIs(s, b"I64") || c.symIs(s, b"Bool")
+}
+
+// rules on a written type: slices, maps, tuples, arrays of heap records, vectors in arrays
+partial fun valueTypeRules(c: &mut Ctx, e: &mut Em, k: &Ck, dn: U32, tn: U32, depth: U64, top: Bool) decreases (depth) {
+  if (tn == NONE || depth == 0u64 || c.regs[R_NERR] != 0u64) { return }
+  val tk = c.kindOf(tn)
+  if (tk == T_APP) {
+    val s = c.a0(tn)
+    val args = c.a1(tn)
+    if (s == S_Slice && c.listLen(args) == 1u64) {
+      val el = c.listAt(args, 0u64)
+      val h = typeHeadSym(c, el)
+      val rec = if (h == NONE) NONE else tabGet(e.symData, h)
+      if (rec != NONE && c.kindOf(el) == T_NAMED) {
+        val fs = c.a1(rec)
+        for (i in 0u64 until c.listLen(fs)) {
+          val f = c.listAt(fs, i)
+          if (!isPlainField(c, c.a1(f))) {
+            var m = Bytes()
+            m.append(b"`Slice<")
+            c.appendSym(m, h)
+            m.append(b">` needs a plain record (SPEC-v2 §4.3): field ")
+            msgSym(c, m, c.a0(f))
+            val fh = typeHeadSym(c, c.a1(f))
+            if (fh != NONE && tabGet(e.symData, fh) != NONE) { m.append(b" is a record that is not plain") }
+            else {
+              m.append(b" is ")
+              appendTypeNode(c, m, c.a1(f), 8u64)
+            }
+            c.errorNode(tn, m)
+            return
+          }
+        }
+      } else if (el != NONE && c.kindOf(el) == T_NAMED && (c.symIs(c.a0(el), b"U128") || c.symIs(c.a0(el), b"I128"))) {
+        c.errorNode(tn, b"`Slice<T>` needs T in U8, U16, U32 or U64 (or a plain record)")
+        return
+      }
+    }
+    if ((c.symIs(s, b"Map") || c.symIs(s, b"Set")) && c.listLen(args) >= 1u64) {
+      val kt = c.listAt(args, 0u64)
+      if (kt != NONE && c.kindOf(kt) == T_NAMED && (c.symIs(c.a0(kt), b"U128") || c.symIs(c.a0(kt), b"I128"))) {
+        var m = Bytes()
+        m.append(b"not implemented yet: map and set keys of type ")
+        c.appendSym(m, c.a0(kt))
+        c.errorNode(tn, m)
+        return
+      }
+      if (c.symIs(s, b"Map") && c.listLen(args) == 2u64 && c.kindOf(c.listAt(args, 1u64)) == T_OPT) {
+        var m = Bytes()
+        m.append(b"not implemented yet: map values of type ")
+        appendTypeNode(c, m, c.listAt(args, 1u64), 8u64)
+        m.append(b" (an optional value: wrap it in a record)")
+        c.errorNode(tn, m)
+        return
+      }
+    }
+    if ((s == S_Option || s == S_Result) && tupleArg(c, args)) {
+      c.errorNode(tn, b"a tuple cannot be a field of an enum, Option or Result")
+      return
+    }
+    if (s == S_Array && c.listLen(args) >= 1u64) { arrayElemRule(c, e, tn, c.listAt(args, 0u64)) }
+    for (i in 0u64 until c.listLen(args)) { valueTypeRules(c, e, k, dn, c.listAt(args, i), depth - 1u64, false) }
+  } else if (tk == T_OPT) {
+    if (c.kindOf(c.a0(tn)) == T_TUPLE) {
+      c.errorNode(tn, b"a tuple cannot be a field of an enum, Option or Result")
+      return
+    }
+    valueTypeRules(c, e, k, dn, c.a0(tn), depth - 1u64, false)
+  } else if (tk == T_ARRAY) {
+    arrayElemRule(c, e, tn, c.a0(tn))
+    valueTypeRules(c, e, k, dn, c.a0(tn), depth - 1u64, false)
+  } else if (tk == T_TUPLE) {
+    val l = c.a0(tn)
+    // a tuple of scalars (Secret ones included) is a value; any other is the record Tuple$n
+    if (tupleAllScalar(c, l)) { return }
+    for (i in 0u64 until c.listLen(l)) {
+      val x = c.listAt(l, i)
+      if (c.kindOf(x) == T_TUPLE) {
+        c.errorNode(x, b"a tuple cannot be a component of a tuple")
+        return
+      }
+      if (c.kindOf(x) == T_APP && c.symIs(c.a0(x), b"Secret")) {
+        c.errorNode(x, b"not implemented yet: a tuple with a Secret component and an aggregate or heap component (a tuple of secrets holds scalars)")
+        return
+      }
+      if (c.kindOf(x) == T_APP && c.a0(x) == S_Vec) {
+        var m = Bytes()
+        m.append(b"a tuple component of type ")
+        appendTypeNode(c, m, x, 8u64)
+        m.append(b" is not allowed: a tuple holding an array, record, enum or heap value holds no Vec, slice or Unit components")
+        c.errorNode(x, m)
+        return
+      }
+      valueTypeRules(c, e, k, dn, x, depth - 1u64, false)
+    }
+  }
+}
+
+// are the components scalars (Bool, integers, floats, vectors, Secret scalars)?
+partial fun tupleAllScalar(c: &Ctx, l: U32): Bool {
+  for (i in 0u64 until c.listLen(l)) {
+    var x = c.listAt(l, i)
+    if (c.kindOf(x) == T_APP && c.symIs(c.a0(x), b"Secret") && c.listLen(c.a1(x)) == 1u64) { x = c.listAt(c.a1(x), 0u64) }
+    val ok = (c.kindOf(x) == T_NAMED && isScalarTypeName(c, c.a0(x))) || (c.kindOf(x) == T_APP && c.a0(x) == S_Vec)
+    if (!ok) { return false }
+  }
+  true
+}
+
+// a tuple with an array or record component (returned through memory, where a Vec cannot go)
+partial fun tupleHasAggregate(c: &Ctx, e: &Em, l: U32): Bool {
+  for (i in 0u64 until c.listLen(l)) {
+    val x = c.listAt(l, i)
+    val xk = c.kindOf(x)
+    if (xk == T_ARRAY) { return true }
+    if (xk == T_APP && c.a0(x) == S_Array) { return true }
+    if ((xk == T_NAMED || xk == T_APP) && tabGet(e.symData, c.a0(x)) != NONE) { return true }
+  }
+  false
+}
+
+partial fun isSecretLike(c: &Ctx, tn: U32): Bool = c.kindOf(tn) == T_APP && c.symIs(c.a0(tn), b"Secret")
+
+partial fun typeIsTparam(c: &Ctx, k: &Ck, dn: U32, s: U32): Bool {
+  if (c.kindOf(dn) == D_FUN || c.kindOf(dn) == D_DATA || c.kindOf(dn) == D_ENUM) {
+    if (isTparamOf(c, c.a5(dn), s)) { return true }
+  }
+  val p = k.parentOf(dn)
+  p != NONE && isTparamOf(c, c.a5(p), s)
+}
+
+partial fun tupleArg(c: &Ctx, args: U32): Bool {
+  for (i in 0u64 until c.listLen(args)) {
+    if (c.kindOf(c.listAt(args, i)) == T_TUPLE) { return true }
+  }
+  false
+}
+
+// an array of records holding heap values, or of vectors
+partial fun arrayElemRule(c: &mut Ctx, e: &mut Em, tn: U32, el: U32) {
+  if (el == NONE) { return }
+  val h = typeHeadSym(c, el)
+  val rec = if (h == NONE) NONE else tabGet(e.symData, h)
+  if (rec != NONE && c.listLen(c.a5(rec)) == 0u64) {
+    val oldQ = c.regs[R_QUIET]
+    c.regs[R_QUIET] = 1u64
+    val t = resolveType(c, e, 1000u64, el)
+    c.regs[R_QUIET] = oldQ
+    if (t != TY_ERR && isHeap(c, e, 100u64, t)) {
+      var m = Bytes()
+      m.append(b"not implemented yet: a record holding heap values inside an array or a tuple (")
+      typeName(c, e, 100u64, m, t)
+      m.append(b")")
+      c.errorNode(tn, m)
+    }
+  }
+}
+
+// ---- declarations -----------------------------------------------------------------------------
+
+partial fun isOnceFnType(c: &Ctx, tn: U32): Bool {
+  if (tn == NONE || c.kindOf(tn) != T_FN) { return false }
+  val j = c.tokOf(tn)
+  j > 0u64 && c.tk(j - 1u64) == TK_IDENT && c.symIs(c.tv(j - 1u64), b"once")
+}
+
+partial fun funValueRules(c: &mut Ctx, e: &mut Em, k: &Ck, f: U32) {
+  val ps = c.a2(f)
+  for (i in 0u64 until c.listLen(ps)) {
+    val p = c.listAt(ps, i)
+    val tn = c.a2(p)
+    if (tn != NONE && c.kindOf(tn) == T_APP && c.a0(tn) == S_Slice && c.a1(p) == 0u32) {
+      c.errorNode(p, b"a slice parameter is a borrow: write `&Slice<T>` or `&mut Slice<T>`")
+      return
+    }
+    // a stored function type over a type parameter
+    if (tn != NONE && c.kindOf(tn) == T_APP && c.symIs(c.a0(tn), b"Fn") && typeHasParamNode(c, c.a5(f), tn, 16u64)) {
+      c.errorNode(tn, b"not implemented yet: a stored function type that mentions a type parameter (SPEC-v3 §3.5 P6: each signature is one enum of the whole program)")
+      return
+    }
+    if (tn != NONE && isOnceFnType(c, tn) && c.a4(f) != NONE) { onceParamRules(c, e, k, f, p) }
+    if (c.regs[R_NERR] != 0u64) { return }
+  }
+  val rt = c.a3(f)
+  if (rt != NONE && c.kindOf(rt) == T_APP && c.a0(rt) == S_Slice) {
+    c.errorNode(rt, b"slices are borrows: pass it to a function instead of storing it")
+    return
+  }
+  if (c.a1(f) == NONE && c.symIs(c.a0(f), b"declassify")) { return }
+}
+
+// a `once` function parameter: called or passed on at most once on a path, never in a loop,
+// passed on only to `once` parameters, and its template is not recursive
+partial fun onceParamRules(c: &mut Ctx, e: &mut Em, k: &Ck, f: U32, p: U32) {
+  val g = c.a0(p)
+  var ns = Buf<U32>()
+  subtree(c, c.a4(f), ns)
+  var uses = 0u64
+  var first = NONE
+  for (i in 0u64 until ns.len) {
+    val x = ns[i]
+    val isUse = (c.kindOf(x) == E_IDENT && c.a0(x) == g) || (c.kindOf(x) == E_CALL && c.a0(x) == g)
+    if (isUse && bindingNode(c, k, x, g) == p) {
+      uses = uses + 1u64
+      if (first == NONE) { first = x }
+      if (loopBetween(c, k, x, f)) {
+        var m = Bytes()
+        m.append(b"the `once` function parameter ")
+        msgSym(c, m, g)
+        m.append(b" is used inside a loop")
+        c.errorNode(x, m)
+        return
+      }
+      // passed on as an argument: the parameter must be `once` too
+      val par = k.parentOf(x)
+      if (c.kindOf(x) == E_IDENT && par != NONE) {
+        val call = if (c.kindOf(par) == A_ARG) k.parentOf(par) else par
+        if (call != NONE && c.kindOf(call) == E_CALL) {
+          val callee = tabGet(e.symFun, c.a0(call))
+          if (callee != NONE && c.kindOf(callee) == D_FUN) {
+            val args = c.a1(call)
+            for (q in 0u64 until c.listLen(args)) {
+              val a = c.listAt(args, q)
+              val ax = if (c.kindOf(a) == A_ARG) c.a1(a) else a
+              if (ax == x && q < c.listLen(c.a2(callee))) {
+                val cp = c.listAt(c.a2(callee), q)
+                if (callee == f) {
+                  var m = Bytes()
+                  m.append(b"template ")
+                  msgSym(c, m, c.a0(f))
+                  m.append(b" has a `once` function parameter, so it cannot be recursive (SPEC-v3 §3.5)")
+                  c.errorNode(call, m)
+                  return
+                }
+                if (!isOnceFnType(c, c.a2(cp))) {
+                  var m = Bytes()
+                  msgSym(c, m, g)
+                  m.append(b" is a `once` function parameter: it may be passed on only to a `once` parameter, and ")
+                  msgSym(c, m, c.a0(cp))
+                  m.append(b" of ")
+                  msgSym(c, m, c.a0(callee))
+                  m.append(b" is not (SPEC-v3 §3.5)")
+                  c.errorNode(x, m)
+                  return
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    // a recursive call of the template
+    if (c.kindOf(x) == E_CALL && c.a0(x) == c.a0(f) && tabGet(e.symFun, c.a0(x)) == f) {
+      var m = Bytes()
+      m.append(b"template ")
+      msgSym(c, m, c.a0(f))
+      m.append(b" has a `once` function parameter, so it cannot be recursive (SPEC-v3 §3.5)")
+      c.errorNode(x, m)
+      return
+    }
+  }
+  // two uses on one path: count the uses not split by `if` / `when` branches (a simple bound:
+  // two uses with no conditional between them and their common ancestor)
+  if (uses >= 2u64) {
+    var us = Buf<U32>()
+    for (i in 0u64 until ns.len) {
+      val x = ns[i]
+      if (((c.kindOf(x) == E_IDENT && c.a0(x) == g) || (c.kindOf(x) == E_CALL && c.a0(x) == g)) && bindingNode(c, k, x, g) == p) { us.push(x) }
+    }
+    for (a in 0u64 until us.len) {
+      for (b in a + 1u64 until us.len) {
+        if (!onDifferentBranches(c, k, us[a], us[b])) {
+          var m = Bytes()
+          m.append(b"the `once` function parameter ")
+          msgSym(c, m, g)
+          m.append(b" may be used 2 times on one path of ")
+          msgSym(c, m, c.a0(f))
+          m.append(b"; a `once` function is called or passed on at most once (SPEC-v3 §3.5)")
+          c.errorNode(p, m)
+          return
+        }
+      }
+    }
+  }
+}
+
+// are `a` and `b` in different branches of one `if` / `when`?
+partial fun onDifferentBranches(c: &Ctx, k: &Ck, a: U32, b: U32): Bool {
+  var p = k.parentOf(a)
+  while (p != NONE) {
+    if (k.isWithin(b, p)) {
+      val pk = c.kindOf(p)
+      if (pk == E_IF) {
+        val ina1 = k.isWithin(a, c.a1(p))
+        val ina2 = c.a2(p) != NONE && k.isWithin(a, c.a2(p))
+        val inb1 = k.isWithin(b, c.a1(p))
+        val inb2 = c.a2(p) != NONE && k.isWithin(b, c.a2(p))
+        return (ina1 && inb2) || (ina2 && inb1)
+      }
+      if (pk == E_WHEN || pk == E_WHENS) {
+        val arms = if (pk == E_WHEN) c.a0(p) else c.a1(p)
+        var ia = NONE
+        var ib = NONE
+        for (i in 0u64 until c.listLen(arms)) {
+          if (k.isWithin(a, c.listAt(arms, i))) { ia = i.truncU32() }
+          if (k.isWithin(b, c.listAt(arms, i))) { ib = i.truncU32() }
+        }
+        val el = if (pk == E_WHEN) c.a1(p) else c.a2(p)
+        if (el != NONE && k.isWithin(a, el)) { ia = 1000000u32 }
+        if (el != NONE && k.isWithin(b, el)) { ib = 1000000u32 }
+        return ia != NONE && ib != NONE && ia != ib
+      }
+      return false
+    }
+    p = k.parentOf(p)
+  }
+  false
+}
+
+// ---- expressions and statements (no types needed) --------------------------------------------
+
+partial fun astValueRules(c: &mut Ctx, e: &mut Em, k: &Ck, dn: U32, n: U32) {
+  val nk = c.kindOf(n)
+  if (nk == E_STR) {
+    val parts = c.a0(n)
+    for (i in 0u64 until c.listLen(parts)) {
+      val x = c.listAt(parts, i)
+      if (c.kindOf(x) != E_BYTES) {
+        var ns = Buf<U32>()
+        subtree(c, x, ns)
+        for (q in 0u64 until ns.len) {
+          if (c.kindOf(ns[q]) == E_STR) {
+            c.errorNode(ns[q], b"a string literal inside `${..}` is not supported; bind it to a name first")
+            return
+          }
+        }
+      }
+    }
+  } else if (nk == S_RET) {
+    if (k.ancestorKind(c, n, E_LAMBDA) != NONE) {
+      c.errorNode(n, b"non-local exit from a lambda: `return` cannot leave a lambda's body; its value is its last expression (SPEC-v3 §3.5)")
+    }
+  } else if (nk == S_VAL || nk == S_VAR) {
+    val init = c.a2(n)
+    if (c.a1(n) == NONE && init != NONE && c.kindOf(init) == E_FLOAT && !floatHasSuffix(c, init)) {
+      c.errorNode(init, b"cannot infer the type of a float literal; add a suffix (`2.5f64`) or a type")
+      return
+    }
+    val subRoot = if (init != NONE && c.kindOf(init) == E_METHOD) placeRoot(c, c.a0(init), 16u64) else NONE
+    if (init != NONE && c.kindOf(init) == E_METHOD && c.a1(init) == S_sub && c.listLen(c.a2(init)) == 2u64 &&
+        subRoot != NONE && bindsName(c, k, init, subRoot)) {
+      c.errorNode(init, b"slices are borrows: pass it to a function instead of storing it")
+      return
+    }
+    // a function parameter used as a value
+    if (init != NONE && c.kindOf(init) == E_IDENT) {
+      val b = bindingNode(c, k, init, c.a0(init))
+      if (b != NONE && c.kindOf(b) == P_PARAM && c.a2(b) != NONE && c.kindOf(c.a2(b)) == T_FN) {
+        var m = Bytes()
+        msgSym(c, m, c.a0(init))
+        m.append(b" is a function parameter: a function-typed value is second class, it can be called or passed on to a template, not stored, returned or used as a value (SPEC-v3 §3.5)")
+        c.errorNode(init, m)
+        return
+      }
+    }
+    // a generic variant without the expected type
+    if (c.a1(n) == NONE && init != NONE && c.kindOf(init) == E_FIELD && c.kindOf(c.a0(init)) == E_IDENT) {
+      val ed = tabGet(e.symEnum, c.a0(c.a0(init)))
+      if (ed != NONE && c.listLen(c.a5(ed)) > 0u64 && !bindsName(c, k, init, c.a0(c.a0(init)))) {
+        var m = Bytes()
+        m.append(b"cannot infer ")
+        c.appendSym(m, c.a0(c.listAt(c.a5(ed), 0u64)))
+        m.append(b" in `")
+        c.appendSym(m, c.a0(ed))
+        m.append(b".")
+        c.appendSym(m, c.a1(init))
+        m.append(b"`: annotate the expected type (`val x: ")
+        c.appendSym(m, c.a0(ed))
+        m.append(b"<T> = ..`)")
+        c.errorNode(init, m)
+        return
+      }
+    }
+    // an array of vectors is a `var` local only
+    if (nk == S_VAL && c.a1(n) != NONE) {
+      val an = c.a1(n)
+      val el = if (c.kindOf(an) == T_ARRAY) c.a0(an) else if (c.kindOf(an) == T_APP && c.a0(an) == S_Array && c.listLen(c.a1(an)) >= 1u64) c.listAt(c.a1(an), 0u64) else NONE
+      if (el != NONE && c.kindOf(el) == T_APP && c.a0(el) == S_Vec) {
+        c.errorNode(an, b"Vec values live in locals; store them with .storeLe / .store (an array of vectors is a `var`)")
+        return
+      }
+    }
+    // stored functions
+    if (c.a1(n) != NONE && (c.kindOf(c.a1(n)) == T_FN || (c.kindOf(c.a1(n)) == T_APP && c.symIs(c.a0(c.a1(n)), b"Fn")))) {
+      storedRules(c, e, k, n)
+    }
+  } else if (nk == E_CALL) {
+    callTypeArgs(c, e, k, n)
+  } else if (nk == S_FORIN) {
+    val src = c.a1(n)
+    if (c.kindOf(src) == E_IDENT) {
+      val bnd = bindingNode(c, k, src, c.a0(src))
+      var ns = Buf<U32>()
+      for (i in 0u64 until c.listLen(c.a2(n))) { subtree(c, c.listAt(c.a2(n), i), ns) }
+      for (i in 0u64 until ns.len) {
+        val y = ns[i]
+        if (c.kindOf(y) == E_IDENT && c.a0(y) == c.a0(src) && bindingNode(c, k, y, c.a0(y)) == bnd && useKind(c, e, k, y) == 1u8) {
+          var m = Bytes()
+          msgSym(c, m, c.a0(src))
+          m.append(b" cannot be changed inside `for (.. in ")
+          c.appendSym(m, c.a0(src))
+          m.append(b")`")
+          if (c.listLen(c.a0(n)) == 1u64) { m.append(b": the loop variable borrows its elements") }
+          c.errorNode(y, m)
+          return
+        }
+      }
+    }
+  } else if (nk == S_ASSIGN && c.kindOf(c.a0(n)) == E_INDEX) {
+    val r = placeRoot(c, c.a0(n), 16u64)
+    if (r != NONE) {
+      val bnd = bindingNode(c, k, n, r)
+      var ns = Buf<U32>()
+      subtree(c, c.a1(c.a0(n)), ns)
+      for (i in 0u64 until ns.len) {
+        val y = ns[i]
+        if (c.kindOf(y) == E_IDENT && c.a0(y) == r && bindingNode(c, k, y, r) == bnd && useKind(c, e, k, y) == 1u8) {
+          var m = Bytes()
+          m.append(b"an index of ")
+          msgSym(c, m, r)
+          m.append(b" changes ")
+          msgSym(c, m, r)
+          m.append(b" while its place is evaluated; compute the index first (`val i = ..`)")
+          c.errorNode(y, m)
+          return
+        }
+      }
+    }
+  } else if (nk == S_CHUNKS && loopKind(c, n) == 0u8) {
+    val srcs = c.a1(n)
+    for (i in 0u64 until c.listLen(srcs)) {
+      val sm = sourceMethod(c, c.a1(c.listAt(srcs, i)))
+      if (sm != NONE && c.symIs(sm, b"elements")) {
+        c.errorNode(c.listAt(srcs, i), b"`elements()` is a source of a `par for` or `par(gpu) for`; a sequential loop uses `chunksExact(1)` or indexes")
+        return
+      }
+    }
+  } else if (nk == E_BIN) {
+    // arithmetic on a type parameter without a bound
+    val op = c.a0(n).truncU8()
+    if (op == TK_PLUS || op == TK_MINUS || op == TK_STAR || op == TK_SLASH || op == TK_PERCENT || op == TK_PLUSW || op == TK_MINUSW || op == TK_STARW) {
+      for (q in 0u64 until 2u64) {
+        val x = if (q == 0u64) c.a1(n) else c.a2(n)
+        if (c.kindOf(x) == E_IDENT) {
+          val b = bindingNode(c, k, x, c.a0(x))
+          val f = k.ownerOf(n)
+          if (b != NONE && c.kindOf(b) == P_PARAM && f != NONE && c.kindOf(f) == D_FUN && c.a2(b) != NONE && c.kindOf(c.a2(b)) == T_NAMED) {
+            val tps = c.a5(f)
+            for (z in 0u64 until c.listLen(tps)) {
+              val tp = c.listAt(tps, z)
+              if (c.a0(tp) == c.a0(c.a2(b)) && c.listLen(c.a1(tp)) == 0u64) {
+                var m = Bytes()
+                m.append(b"`")
+                appendOpText(m, op)
+                if (op == TK_PLUSW || op == TK_MINUSW || op == TK_STARW) { m.push(37u8) }
+                m.append(b"` needs integers, found ")
+                c.appendSym(m, c.a0(tp))
+                c.errorNode(n, m)
+                return
+              }
+            }
+          }
+        }
+      }
+    }
+  } else if (nk == E_METHOD) {
+    // `x.m()` on a type parameter with no bound: no methods but the built-in ones
+    val r = c.a0(n)
+    if (c.kindOf(r) == E_IDENT && c.a1(n) != S_share && c.a1(n) != S_copy) {
+      val b = bindingNode(c, k, r, c.a0(r))
+      val f = k.ownerOf(n)
+      if (b != NONE && c.kindOf(b) == P_PARAM && f != NONE && c.kindOf(f) == D_FUN && c.a2(b) != NONE && c.kindOf(c.a2(b)) == T_NAMED) {
+        val tps = c.a5(f)
+        for (z in 0u64 until c.listLen(tps)) {
+          val tp = c.listAt(tps, z)
+          if (c.a0(tp) == c.a0(c.a2(b)) && c.listLen(c.a1(tp)) == 0u64) {
+            var m = Bytes()
+            msgSym(c, m, c.a0(tp))
+            m.append(b" has no method ")
+            msgSym(c, m, c.a1(n))
+            m.append(b": a type parameter has the methods of its bounds (`")
+            c.appendSym(m, c.a0(tp))
+            m.append(b": Trait`)")
+            c.errorNode(n, m)
+            return
+          }
+        }
+      }
+    }
+  }
+}
+
+partial fun floatHasSuffix(c: &Ctx, n: U32): Bool {
+  val j = c.tokOf(n)
+  val a = c.tkStart[j].toU64()
+  val b = c.tkEnd[j].toU64()
+  for (i in a until b) {
+    if (c.src[i] == 102u8) { return true }
+  }
+  false
+}
+
+// `val g: (A) -> R = { .. }`: what a stored function may capture
+partial fun storedRules(c: &mut Ctx, e: &mut Em, k: &Ck, s: U32) {
+  val tn = c.a1(s)
+  if (isOnceFnType(c, tn)) {
+    c.errorNode(tn, b"a stored function cannot be `once`: it may be called any number of times (SPEC-v3 §3.5); `once (..) -> R` is the type of a template parameter")
+    return
+  }
+  val lam = c.a2(s)
+  if (lam == NONE || c.kindOf(lam) != E_LAMBDA) { return }
+  var cs = Buf<U32>()
+  capturesOf(c, k, lam, lam, cs)
+  for (i in 0u64 until cs.len) {
+    val x = cs[i]
+    val b = bindingNode(c, k, x, c.a0(x))
+    if (useKind(c, e, k, x) == 1u8) {
+      var m = Bytes()
+      m.append(b"a stored function cannot assign ")
+      msgSym(c, m, c.a0(x))
+      m.append(b": it outlives this scope, so its captures are copies (SPEC-v3 §3.5 P6)")
+      c.errorNode(x, m)
+      return
+    }
+    if (b != NONE && (c.kindOf(b) == S_VAL || c.kindOf(b) == S_VAR)) {
+      val bt = c.a1(b)
+      if (bt != NONE && (c.kindOf(bt) == T_FN || (c.kindOf(bt) == T_APP && c.symIs(c.a0(bt), b"Fn")))) {
+        var m = Bytes()
+        m.append(b"not implemented yet: a stored function capturing ")
+        msgSym(c, m, c.a0(x))
+        m.append(b", a function of its own type (its environment would be recursive; SPEC-v3 §3.5 P6)")
+        c.errorNode(x, m)
+        return
+      }
+      if (localIsHeap(c, e, k, x)) {
+        var m = Bytes()
+        m.append(b"not implemented yet: a stored function capturing the heap value ")
+        msgSym(c, m, c.a0(x))
+        m.append(b" (its environment holds copies of scalars, arrays, records and other functions; SPEC-v3 §3.5 P6)")
+        c.errorNode(x, m)
+        return
+      }
+    }
+  }
+}
+
+// explicit type arguments of a call
+partial fun callTypeArgs(c: &mut Ctx, e: &mut Em, k: &Ck, n: U32) {
+  val f = tabGet(e.symFun, c.a0(n))
+  if (f == NONE || c.kindOf(f) != D_FUN || bindsName(c, k, n, c.a0(n))) { return }
+  val tas = c.a2(n)
+  val tps = c.a5(f)
+  if (tas != NONE && c.listLen(tas) > 0u64) {
+    if (c.listLen(tps) == 0u64) {
+      var m = Bytes()
+      msgSym(c, m, c.a0(f))
+      m.append(b" is not a generic function")
+      c.errorNode(n, m)
+      return
+    }
+    if (c.listLen(tps) != c.listLen(tas)) {
+      var m = Bytes()
+      msgSym(c, m, c.a0(f))
+      m.append(b" takes ")
+      appendU64(m, c.listLen(tps))
+      m.append(b" type argument(s), found ")
+      appendU64(m, c.listLen(tas))
+      c.errorNode(n, m)
+      return
+    }
+    for (i in 0u64 until c.listLen(tas)) {
+      val ta = c.listAt(tas, i)
+      if (ta != NONE && c.kindOf(ta) == T_NAMED && c.a0(ta) == S_Unit) {
+        tyArgUnitErr(c, n, f, i)
+        return
+      }
+    }
+  }
+  // an inferred Unit: `()` for a parameter of type T
+  if (c.listLen(tps) > 0u64 && (tas == NONE || c.listLen(tas) == 0u64)) {
+    val ps = c.a2(f)
+    val args = c.a1(n)
+    for (i in 0u64 until c.listLen(args)) {
+      val a = c.listAt(args, i)
+      val ax = if (c.kindOf(a) == A_ARG) c.a1(a) else a
+      if (c.kindOf(ax) == E_UNIT && i < c.listLen(ps)) {
+        val pt = c.a2(c.listAt(ps, i))
+        if (pt != NONE && c.kindOf(pt) == T_NAMED) {
+          for (z in 0u64 until c.listLen(tps)) {
+            if (c.a0(c.listAt(tps, z)) == c.a0(pt)) {
+              tyArgUnitErr(c, n, f, z)
+              return
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+partial fun tyArgUnitErr(c: &mut Ctx, n: U32, f: U32, i: U64) {
+  var m = Bytes()
+  m.append(b"type argument ")
+  c.appendSym(m, c.a0(c.listAt(c.a5(f), i)))
+  m.append(b" = Unit of ")
+  msgSym(c, m, c.a0(f))
+  m.append(b" is not allowed (a Unit value has no storage)")
+  c.errorNode(n, m)
+}
+
+// ---- typed rules (the typed walk) -------------------------------------------------------------
+
+// is `x` a FastF32 expression: `y.fast()`, arithmetic on one, or a local bound to one?
+partial fun isFastExpr(c: &Ctx, k: &Ck, x: U32, depth: U64): Bool decreases (depth) {
+  if (x == NONE || depth == 0u64) { return false }
+  val xk = c.kindOf(x)
+  if (xk == E_METHOD && c.symIs(c.a1(x), b"fast") && c.listLen(c.a2(x)) == 0u64) { return true }
+  if (xk == E_BIN) {
+    val op = c.a0(x).truncU8()
+    if (op == TK_PLUS || op == TK_MINUS || op == TK_STAR || op == TK_SLASH) {
+      return isFastExpr(c, k, c.a1(x), depth - 1u64) && isFastExpr(c, k, c.a2(x), depth - 1u64)
+    }
+    return false
+  }
+  if (xk == E_UNARY) { return isFastExpr(c, k, c.a1(x), depth - 1u64) }
+  if (xk == E_IDENT) {
+    val b = bindingNode(c, k, x, c.a0(x))
+    if (b != NONE && (c.kindOf(b) == S_VAL || c.kindOf(b) == S_VAR) && c.a1(b) == NONE) { return isFastExpr(c, k, c.a2(b), depth - 1u64) }
+    if (b != NONE && c.kindOf(b) == P_PARAM) { return c.a2(b) != NONE && c.kindOf(c.a2(b)) == T_NAMED && c.symIs(c.a0(c.a2(b)), b"FastF32") }
+  }
+  false
+}
+
+partial fun valuesHook(c: &mut Ctx, e: &mut Em, k: &mut Ck, n: U32) {
+  val nk = c.kindOf(n)
+  if (nk == E_METHOD) { methodValueRules(c, e, k, n) }
+  else if (nk == E_BIN) { binValueRules(c, e, k, n) }
+  else if (nk == E_INDEX) {
+    val t = quietType(c, e, 1000u64, c.a0(n), NONE)
+    if (t == TY_STRING) {
+      c.errorNode(n, b"cannot index a value of type String; index its bytes (`s.utf8[i]`)")
+    }
+  } else if (nk == E_CALL) {
+    callValueRules(c, e, k, n)
+  }
+}
+
+partial fun valuesBound(c: &mut Ctx, e: &mut Em, k: &mut Ck, s: U32, t: U32) {
+  if (t == TY_ERR || t == TY_NEVER) { return }
+  val sk = c.kindOf(s)
+  if ((sk == S_VAL || sk == S_VAR) && t >= TY_FIXED && e.tk(t) == K_TUPLE && !isCallOf(c, c.a2(s), S_par)) {
+    c.errorNode(s, b"a tuple can only be destructured: `val (a, b) = ..`")
+    return
+  }
+  if (sk == S_VALTUP && t >= TY_FIXED && e.tk(t) == K_TUPLE && !isCallOf(c, c.a1(s), S_par)) {
+    val nn = c.listLen(c.a0(s))
+    val nt = e.tlLength(e.ta(t))
+    if (nn != nt) {
+      var m = Bytes()
+      m.append(b"the pattern has ")
+      appendU64(m, nn)
+      m.append(b" names but the value has ")
+      appendU64(m, nt)
+      m.append(b" components")
+      c.errorNode(s, m)
+    }
+  }
+  // destructuring a record local moves it
+  if (sk == S_VALTUP && t >= TY_FIXED && e.tk(t) == K_DATA && c.kindOf(c.a1(s)) == E_IDENT && isHeap(c, e, 100u64, t)) {
+    val x = c.a1(s)
+    val b = bindingNode(c, k, x, c.a0(x))
+    val blk = k.parentOf(s)
+    if (blk != NONE && c.kindOf(blk) == E_BLOCK) {
+      val i0 = stmtIndexIn(c, k, blk, s)
+      val l = c.a0(blk)
+      for (q in i0 + 1u64 until c.listLen(l)) {
+        var ns = Buf<U32>()
+        subtree(c, c.listAt(l, q), ns)
+        for (z in 0u64 until ns.len) {
+          val y = ns[z]
+          if (c.kindOf(y) == E_IDENT && c.a0(y) == c.a0(x) && bindingNode(c, k, y, c.a0(y)) == b) {
+            var m = Bytes()
+            msgSym(c, m, c.a0(x))
+            m.append(b" was moved at ")
+            appendLineCol(c, m, c.posOf(s))
+            m.append(b" (destructured); write `")
+            c.appendSym(m, c.a0(x))
+            m.append(b".share()` to keep a second reference")
+            c.errorNode(y, m)
+            return
+          }
+        }
+      }
+    }
+  }
+}
+
+partial fun intName(m: &mut Buf<U8>, t: U32) {
+  if (isSignedTy(t)) { m.push(73u8) } else { m.push(85u8) }
+  appendU64(m, intBits(t))
+}
+
+partial fun methodValueRules(c: &mut Ctx, e: &mut Em, k: &Ck, n: U32) {
+  val m0 = c.a1(n)
+  val recv = c.a0(n)
+  if (c.kindOf(recv) == E_IDENT && e.findLocal(c.a0(recv)) == NONE.toU64()) { return }
+  if (c.symIs(m0, b"toBits") && isFastExpr(c, k, recv, 16u64)) {
+    c.errorNode(n, b"`toBits()` is not defined on FastF32; convert back with `.exact()` first")
+    return
+  }
+  val rt = quietType(c, e, 1000u64, recv, NONE)
+  if (rt == TY_ERR || rt == TY_NEVER) { return }
+  if (c.symIs(m0, b"fast") && rt == TY_F64) {
+    c.errorNode(n, b"`fast()` converts an F32 to FastF32, found F64")
+    return
+  }
+  if (m0 == S_share && e.isCap(rt)) {
+    c.errorNode(n, b"`share` needs a Buf (or another heap value), found a capability: a capability is affine (SPEC-v3 §4.4)")
+    return
+  }
+  var kind = 0u64
+  val tgt = convTarget(c, m0, kind)
+  if (tgt != NONE && kind == 1u64 && c.listLen(c.a2(n)) == 0u64 && c.kindOf(recv) != E_INT) {
+    if (isFloatTy(rt)) {
+      var m = Bytes()
+      m.append(b"`")
+      c.appendSym(m, m0)
+      m.append(b"()`: a float converts to an integer by truncation, `.trunc")
+      intName(m, tgt)
+      m.append(b"()`, or rounding (SPEC-v3 §5.7)")
+      c.errorNode(n, m)
+      return
+    }
+    if (isIntTy(rt)) {
+      if (isSignedTy(rt) && !isSignedTy(tgt)) {
+        var m = Bytes()
+        m.append(b"`")
+        c.appendSym(m, m0)
+        m.append(b"()` would lose the sign of ")
+        intName(m, rt)
+        m.append(b"; use `trunc")
+        intName(m, tgt)
+        m.append(b"()` or `checked")
+        intName(m, tgt)
+        m.append(b"()`")
+        c.errorNode(n, m)
+        return
+      }
+      val narrow = intBits(tgt) < intBits(rt) || (intBits(tgt) == intBits(rt) && !isSignedTy(rt) && isSignedTy(tgt))
+      if (narrow) {
+        var m = Bytes()
+        m.append(b"`")
+        c.appendSym(m, m0)
+        m.append(b"()` would narrow ")
+        intName(m, rt)
+        m.append(b" to ")
+        intName(m, tgt)
+        m.append(b"; use `trunc")
+        intName(m, tgt)
+        m.append(b"()` or `checked")
+        intName(m, tgt)
+        m.append(b"()`")
+        c.errorNode(n, m)
+        return
+      }
+    }
+  }
+  // a buffer and itself
+  val args = c.a2(n)
+  if ((c.symIs(m0, b"append") || c.symIs(m0, b"copyFrom")) && c.listLen(args) == 1u64) {
+    val a = c.listAt(args, 0u64)
+    val ax = if (c.kindOf(a) == A_ARG) c.a1(a) else a
+    val r1 = placeRoot(c, recv, 16u64)
+    val r2 = placeRoot(c, ax, 16u64)
+    if (r1 != NONE && r1 == r2 && !(c.symIs(m0, b"copyFrom") && isSubView(c, recv) && isSubView(c, ax))) {
+      var m = Bytes()
+      if (c.symIs(m0, b"append")) {
+        m.append(b"`append`: the source is ")
+        msgSym(c, m, r1)
+        m.append(b" itself; copy it first (`")
+        c.appendSym(m, r1)
+        m.append(b".share()`)")
+      } else {
+        m.append(b"`copyFrom`: source and destination are both ")
+        msgSym(c, m, r1)
+        m.append(b"; use two `sub` views of it")
+      }
+      c.errorNode(n, m)
+      return
+    }
+  }
+  if (c.symIs(m0, b"swapWith") && c.listLen(args) == 3u64) {
+    val a = c.listAt(args, 1u64)
+    val ax = if (c.kindOf(a) == A_ARG) c.a1(a) else a
+    val r1 = placeRoot(c, recv, 16u64)
+    if (r1 != NONE && r1 == placeRoot(c, ax, 16u64)) {
+      var m = Bytes()
+      m.append(b"`swapWith`: both buffers are ")
+      msgSym(c, m, r1)
+      m.append(b"; use `b.swap(i, j)` within one buffer")
+      c.errorNode(n, m)
+      return
+    }
+  }
+  // `push` on a byte view
+  if ((m0 == S_push || c.symIs(m0, b"append")) && c.kindOf(recv) == E_IDENT) {
+    val b = bindingNode(c, k, recv, c.a0(recv))
+    if (b != NONE && c.kindOf(b) == P_PARAM && c.a1(b) == 2u32 && c.a2(b) != NONE && c.kindOf(c.a2(b)) == T_NAMED && c.symIs(c.a0(c.a2(b)), b"Bytes")) {
+      var m = Bytes()
+      m.append(b"cannot grow ")
+      msgSym(c, m, c.a0(recv))
+      m.append(b" with `")
+      c.appendSym(m, m0)
+      m.append(b"`: `&mut Bytes` is a byte view of fixed length; declare the parameter `&mut Buf<U8>` to grow it")
+      c.errorNode(n, m)
+      return
+    }
+  }
+  // `copy` keeps the fields it does not name, which a record holding heap values cannot share
+  if (m0 == S_copy && rt >= TY_FIXED && e.tk(rt) == K_DATA) {
+    val fl = e.fieldsOf(c, rt, 0u64)
+    for (i in 0u64 until c.listLen(fl)) {
+      val f = c.listAt(fl, i)
+      var named = false
+      for (q in 0u64 until c.listLen(args)) {
+        val a = c.listAt(args, q)
+        if (c.kindOf(a) == A_ARG && c.a0(a) == c.a0(f)) { named = true }
+      }
+      if (!named) {
+        val ft = fieldTy(c, e, 100u64, rt, 0u64, i)
+        if (ft != TY_ERR && ft >= TY_FIXED && e.tk(ft) == K_DATA && isHeap(c, e, 100u64, ft)) {
+          var m = Bytes()
+          m.append(b"not implemented yet: `copy` that keeps the field ")
+          msgSym(c, m, c.a0(f))
+          m.append(b" (a heap value: give it in the `copy`)")
+          c.errorNode(n, m)
+          return
+        }
+      }
+    }
+  }
+  // `m.update(k) { v -> .. m .. }`: the map is lent `&mut` to the update
+  if (c.symIs(m0, b"update")) {
+    val r = placeRoot(c, recv, 16u64)
+    for (q in 0u64 until c.listLen(args)) {
+      val a = c.listAt(args, q)
+      val ax = if (c.kindOf(a) == A_ARG) c.a1(a) else a
+      if (r != NONE && c.kindOf(ax) == E_LAMBDA) {
+        var ns = Buf<U32>()
+        subtree(c, ax, ns)
+        for (z in 0u64 until ns.len) {
+          if (c.kindOf(ns[z]) == E_IDENT && c.a0(ns[z]) == r) {
+            var m = Bytes()
+            msgSym(c, m, r)
+            m.append(b" is passed as `&mut` to `update` and also borrowed in its function argument")
+            c.errorNode(ns[z], m)
+            return
+          }
+        }
+      }
+    }
+  }
+}
+
+partial fun isOrderOp(op: U8): Bool = op == TK_LT || op == TK_GT || op == TK_LE || op == TK_GE
+
+// does type `t` have an order of integers (an integer, or a composite of them)?
+partial fun orderedInts(e: &Em, t: U32, depth: U64): Bool decreases (depth) {
+  if (depth == 0u64) { return false }
+  if (isIntTy(t)) { return true }
+  if (t < TY_FIXED) { return t == TY_BYTES || t == TY_STRING }
+  val k = e.tk(t)
+  if (k == K_ARRAY || k == K_BUF) { return orderedInts(e, e.ta(t), depth - 1u64) }
+  if (k == K_TUPLE) {
+    val l = e.ta(t)
+    for (i in 0u64 until e.tlLength(l)) {
+      if (!orderedInts(e, e.tlAt(l, i), depth - 1u64)) { return false }
+    }
+    return true
+  }
+  false
+}
+
+// the first component of `t` that is not an integer
+partial fun firstNonInt(e: &Em, t: U32, depth: U64): U32 decreases (depth) {
+  if (depth == 0u64 || isIntTy(t)) { return NONE }
+  if (t < TY_FIXED) { return t }
+  val k = e.tk(t)
+  if (k == K_ARRAY || k == K_BUF) { return firstNonInt(e, e.ta(t), depth - 1u64) }
+  if (k == K_TUPLE) {
+    val l = e.ta(t)
+    for (i in 0u64 until e.tlLength(l)) {
+      val x = firstNonInt(e, e.tlAt(l, i), depth - 1u64)
+      if (x != NONE) { return x }
+    }
+    return NONE
+  }
+  t
+}
+
+partial fun binValueRules(c: &mut Ctx, e: &mut Em, k: &Ck, n: U32) {
+  val op = c.a0(n).truncU8()
+  val fa = isFastExpr(c, k, c.a1(n), 16u64)
+  val fb = isFastExpr(c, k, c.a2(n), 16u64)
+  if ((op == TK_PLUS || op == TK_MINUS || op == TK_STAR || op == TK_SLASH) && fa != fb) {
+    val other = if (fa) c.a2(n) else c.a1(n)
+    val ot = quietType(c, e, 1000u64, other, NONE)
+    if (ot == TY_F32 || c.kindOf(other) == E_FLOAT) {
+      c.errorNode(n, b"type mismatch: expected FastF32, found F32 (FastF32 and F32 do not mix; convert with `.fast()` or `.exact()`)")
+      return
+    }
+  }
+  if (op == TK_SHL || op == TK_SHR) {
+    val vt = quietType(c, e, 1000u64, c.a1(n), NONE)
+    val at = quietType(c, e, 1000u64, c.a2(n), NONE)
+    if (isIntTy(at) && c.kindOf(c.a2(n)) != E_INT) {
+      if (isSignedTy(at)) {
+        var m = Bytes()
+        m.append(b"shift amount must be an unsigned integer, found ")
+        intName(m, at)
+        c.errorNode(c.a2(n), m)
+        return
+      }
+      if (isIntTy(vt) && intBits(at) > intBits(vt)) {
+        var m = Bytes()
+        m.append(b"the shift amount has type ")
+        intName(m, at)
+        m.append(b", wider than the shifted ")
+        intName(m, vt)
+        m.append(b"; convert it first (`.trunc")
+        intName(m, if (isSignedTy(vt)) vt - 5u32 else vt)
+        m.append(b"()`)")
+        c.errorNode(c.a2(n), m)
+        return
+      }
+    }
+  }
+  if (isOrderOp(op)) {
+    val t = quietType(c, e, 1000u64, c.a1(n), NONE)
+    if (t != TY_ERR && t >= TY_FIXED && !orderedInts(e, t, 16u64)) {
+      val tk = e.tk(t)
+      if (tk == K_BUF || tk == K_ARRAY || tk == K_TUPLE) {
+        val bad = firstNonInt(e, t, 16u64)
+        var m = Bytes()
+        m.append(b"`<` ")
+        if (tk == K_BUF) { m.append(b"on buffers needs integer elements") }
+        else if (tk == K_ARRAY) { m.append(b"on arrays needs integers") }
+        else { m.append(b"needs integers") }
+        if (bad != NONE) {
+          m.append(b", found ")
+          typeName(c, e, 100u64, m, bad)
+        }
+        if (bad == TY_BOOL) { m.append(b" (Bool elements have `==` and `!=` only)") }
+        c.errorNode(n, m)
+        return
+      }
+    }
+  }
+  if (op == TK_EQEQ || op == TK_NE) {
+    val ta = quietType(c, e, 1000u64, c.a1(n), NONE)
+    val tb = quietType(c, e, 1000u64, c.a2(n), NONE)
+    if ((ta == TY_STRING && tb == TY_BYTES) || (ta == TY_BYTES && tb == TY_STRING)) {
+      c.errorNode(c.a2(n), b"`==` compares two strings; convert the other operand (`s.utf8` is a string's bytes)")
+    }
+  }
+}
+
+// does type `t` implement the prelude trait Eq / Ord (`ord`: Ord)?
+partial fun implementsEqOrd(c: &mut Ctx, e: &mut Em, k: &Ck, t: U32, ord: Bool, depth: U64): Bool decreases (depth) {
+  if (depth == 0u64) { return false }
+  if (isIntTy(t) || t == TY_BOOL || t == TY_BYTES || t == TY_STRING || t == TY_UNIT) { return true }
+  if (isFloatTy(t) || t < TY_FIXED) { return false }
+  val tk = e.tk(t)
+  if (tk == K_ARRAY || tk == K_BUF || tk == K_OPT) { return implementsEqOrd(c, e, k, e.ta(t), ord, depth - 1u64) }
+  if (tk == K_TUPLE) {
+    val l = e.ta(t)
+    for (i in 0u64 until e.tlLength(l)) {
+      if (!implementsEqOrd(c, e, k, e.tlAt(l, i), ord, depth - 1u64)) { return false }
+    }
+    return true
+  }
+  if (tk == K_DATA || tk == K_ENUM) {
+    val d = e.ta(t)
+    return hasTrait(c, k, d, if (ord) b"Ord" else b"Eq")
+  }
+  true
+}
+
+partial fun callValueRules(c: &mut Ctx, e: &mut Em, k: &Ck, n: U32) {
+  val s = c.a0(n)
+  val args = c.a1(n)
+  if (e.findLocal(s) != NONE.toU64()) { return }
+  // rotations of a signed value
+  if ((c.symIs(s, b"rotl") || c.symIs(s, b"rotr")) && c.listLen(args) == 2u64 && tabGet(e.symFun, s) == NONE) {
+    val a = c.listAt(args, 0u64)
+    val t = quietType(c, e, 1000u64, if (c.kindOf(a) == A_ARG) c.a1(a) else a, NONE)
+    if (isSignedTy(t)) {
+      var m = Bytes()
+      msgSym(c, m, s)
+      m.append(b" needs an unsigned integer, found ")
+      intName(m, t)
+      c.errorNode(n, m)
+      return
+    }
+  }
+  // the vector intrinsics' shapes
+  if (c.symIs(s, b"maskBits") && c.listLen(args) == 1u64 && tabGet(e.symFun, s) == NONE) {
+    val a = c.listAt(args, 0u64)
+    val t = quietType(c, e, 1000u64, if (c.kindOf(a) == A_ARG) c.a1(a) else a, NONE)
+    if (t != TY_ERR && t >= TY_FIXED && e.tk(t) == K_VEC && !(e.ta(t) == TY_U8 && (e.tb(t) == 16u32 || e.tb(t) == 32u32 || e.tb(t) == 64u32))) {
+      var m = Bytes()
+      m.append(b"`maskBits` needs a Vec<U8, 16>, Vec<U8, 32> or Vec<U8, 64>, found ")
+      typeName(c, e, 100u64, m, t)
+      c.errorNode(n, m)
+      return
+    }
+  }
+  if ((c.symIs(s, b"eor3") || c.symIs(s, b"bcax") || c.symIs(s, b"rax1") || c.symIs(s, b"xar")) && tabGet(e.symFun, s) == NONE) {
+    var bad = false
+    var m = Bytes()
+    m.append(b"`")
+    c.appendSym(m, s)
+    m.append(b"` needs Vec<U64, 2> or U64 operands, found ")
+    for (i in 0u64 until c.listLen(args)) {
+      val a = c.listAt(args, i)
+      val ax = if (c.kindOf(a) == A_ARG) c.a1(a) else a
+      if (c.kindOf(ax) != E_INT) {
+        val t = quietType(c, e, 1000u64, ax, NONE)
+        if (t != TY_ERR && t != TY_U64 && !(t >= TY_FIXED && e.tk(t) == K_VEC && e.ta(t) == TY_U64 && e.tb(t) == 2u32)) { bad = true }
+        if (i > 0u64) { m.append(b", ") }
+        typeName(c, e, 100u64, m, t)
+      }
+    }
+    if (bad) {
+      c.errorNode(n, m)
+      return
+    }
+  }
+  if (c.symIs(s, b"Atomic") && c.listLen(c.a2(n)) == 1u64) {
+    atomicArg(c, n, c.listAt(c.a2(n), 0u64))
+    if (c.regs[R_NERR] != 0u64) { return }
+  }
+  val f = tabGet(e.symFun, s)
+  if (f == NONE || c.kindOf(f) != D_FUN) { return }
+  val ps = c.a2(f)
+  // the bounds of a generic callee
+  val tps = c.a5(f)
+  for (i in 0u64 until c.listLen(args)) {
+    if (i < c.listLen(ps)) {
+      val pt = c.a2(c.listAt(ps, i))
+      if (pt != NONE && c.kindOf(pt) == T_NAMED) {
+        for (z in 0u64 until c.listLen(tps)) {
+          val tp = c.listAt(tps, z)
+          if (c.a0(tp) == c.a0(pt)) {
+            val bs = c.a1(tp)
+            for (q in 0u64 until c.listLen(bs)) {
+              val b = c.listAt(bs, q)
+              if (c.symIs(b, b"Eq") || c.symIs(b, b"Ord")) {
+                val a = c.listAt(args, i)
+                val at = quietType(c, e, 1000u64, if (c.kindOf(a) == A_ARG) c.a1(a) else a, NONE)
+                if (at != TY_ERR && at != TY_NEVER && !implementsEqOrd(c, e, k, at, c.symIs(b, b"Ord"), 16u64)) {
+                  var m = Bytes()
+                  typeName(c, e, 100u64, m, at)
+                  m.append(b" does not implement trait `")
+                  c.appendSym(m, b)
+                  m.append(b"` (needed by `")
+                  c.appendSym(m, c.a0(tp))
+                  m.append(b": ")
+                  c.appendSym(m, b)
+                  m.append(b"` of ")
+                  msgSym(c, m, c.a0(f))
+                  m.append(b")")
+                  c.errorNode(a, m)
+                  return
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  // the arguments of one call: moves out of borrows and records, borrowed and moved together,
+  // a place lent by one argument and changed by another
+  for (i in 0u64 until c.listLen(args)) {
+    if (i >= c.listLen(ps)) { return }
+    val a = c.listAt(args, i)
+    val ax = if (c.kindOf(a) == A_ARG) c.a1(a) else a
+    val p = c.listAt(ps, i)
+    val md = c.a1(p)
+    if (md == 0u32 && c.listLen(tps) == 0u64) {
+      val oldQ = c.regs[R_QUIET]
+      c.regs[R_QUIET] = 1u64
+      val pt = resolveType(c, e, 1000u64, c.a2(p))
+      c.regs[R_QUIET] = oldQ
+      if (pt != TY_ERR && !e.isCap(pt) && isHeap(c, e, 100u64, pt)) {
+        if (c.kindOf(ax) == E_IDENT) {
+          val li = e.findLocal(c.a0(ax))
+          if (li != NONE.toU64() && (e.lMode[li] == LM_REF || e.lMode[li] == LM_MUT) && !e.isHandle(li)) {
+            var m = Bytes()
+            m.append(b"cannot move ")
+            msgSym(c, m, c.a0(ax))
+            m.append(b" out of a borrowed parameter; share it (`")
+            c.appendSym(m, c.a0(ax))
+            m.append(b".share()`)")
+            c.errorNode(ax, m)
+            return
+          }
+          // the same local borrowed by another argument
+          for (j in 0u64 until c.listLen(args)) {
+            if (j != i && j < c.listLen(ps) && c.a1(c.listAt(ps, j)) != 0u32) {
+              val bj = c.listAt(args, j)
+              val bx = if (c.kindOf(bj) == A_ARG) c.a1(bj) else bj
+              if (placeRoot(c, bx, 16u64) == c.a0(ax)) {
+                var m = Bytes()
+                msgSym(c, m, c.a0(ax))
+                m.append(b" is borrowed by this call and moved or shared by another of its arguments")
+                c.errorNode(n, m)
+                return
+              }
+            }
+          }
+        }
+        if (c.kindOf(ax) == E_FIELD && (c.kindOf(c.a0(ax)) == E_IDENT || c.kindOf(c.a0(ax)) == E_FIELD)) {
+          val r = placeRoot(c, ax, 16u64)
+          val bt = quietType(c, e, 1000u64, c.a0(ax), NONE)
+          if (r != NONE && e.findLocal(r) != NONE.toU64() && bt != TY_ERR && bt >= TY_FIXED && e.tk(bt) == K_DATA) {
+            var m = Bytes()
+            m.append(b"cannot move field ")
+            c.appendSym(m, c.a1(ax))
+            m.append(b" out of its record; share it (`.share()`) or destructure the record")
+            c.errorNode(ax, m)
+            return
+          }
+        }
+      }
+    }
+    // lent by this argument, changed by another
+    if (md != 0u32) {
+      val r = placeRoot(c, ax, 16u64)
+      if (r != NONE && e.findLocal(r) != NONE.toU64() && e.tk(e.lTy[e.findLocal(r)]) != K_FN) {
+        val bnd = bindingNode(c, k, ax, r)
+        for (j in 0u64 until c.listLen(args)) {
+          if (j != i) {
+            val bj = c.listAt(args, j)
+            val bx = if (c.kindOf(bj) == A_ARG) c.a1(bj) else bj
+            var ns = Buf<U32>()
+            subtree(c, bx, ns)
+            for (z in 0u64 until ns.len) {
+              val y = ns[z]
+              if (c.kindOf(y) == E_IDENT && c.a0(y) == r && bindingNode(c, k, y, r) == bnd && y != ax) {
+                val uk = useKind(c, e, k, y)
+                val inLam = lambdaBetween(c, k, y, bx) || c.kindOf(bx) == E_LAMBDA
+                if (uk == 1u8 || (inLam && md == 2u32)) {
+                  var m = Bytes()
+                  msgSym(c, m, r)
+                  if (md == 2u32) {
+                    m.append(b" is passed as `&mut` to ")
+                    msgSym(c, m, c.a0(f))
+                    m.append(b" and modified by another argument of the same call")
+                  } else {
+                    m.append(b" is borrowed by ")
+                    msgSym(c, m, c.a0(f))
+                    m.append(b" and modified by a later argument of the same call")
+                  }
+                  c.errorNode(n, m)
+                  return
+                }
+              }
+            }
+            // two views of one root: `&mut` of one, any borrow of the other (no overlap check
+            // between different bases)
+            if (md == 2u32 && j < c.listLen(ps) && c.a1(c.listAt(ps, j)) != 0u32 && placeRoot(c, bx, 16u64) == r &&
+                isSubView(c, ax) && isSubView(c, bx) && !sameView(c, ax, bx)) {
+              var m = Bytes()
+              msgSym(c, m, r)
+              m.append(b" is passed as `&mut` to ")
+              msgSym(c, m, c.a0(f))
+              m.append(b" and also borrowed in another argument of the same call")
+              c.errorNode(bx, m)
+              return
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+partial fun sameView(c: &mut Ctx, a: U32, b: U32): Bool {
+  val pa = stripSubs(c, a)
+  val pb = stripSubs(c, b)
+  sameBase(c, pa, pb, 8u64)
+}
+
+// the place a view is of: `x.sub(a, b).sub(c, d)` -> `x`
+partial fun stripSubs(c: &mut Ctx, x: U32): U32 {
+  var y = x
+  var fuel = 32u64
+  while (fuel > 0u64 && isSubView(c, y)) {
+    y = c.a0(y)
+    fuel = fuel - 1u64
+  }
+  y
+}
+
+// are two places syntactically the same (`m[0]` and `m[0]`, `x.f` and `x.f`)?
+partial fun sameBase(c: &Ctx, a: U32, b: U32, depth: U64): Bool decreases (depth) {
+  if (depth == 0u64 || a == NONE || b == NONE) { return false }
+  val ka = c.kindOf(a)
+  if (ka != c.kindOf(b)) { return false }
+  if (ka == E_IDENT) { return c.a0(a) == c.a0(b) }
+  if (ka == E_FIELD) { return c.a1(a) == c.a1(b) && sameBase(c, c.a0(a), c.a0(b), depth - 1u64) }
+  if (ka == E_INDEX) {
+    val ia = c.a1(a)
+    val ib = c.a1(b)
+    val sameIx = (c.kindOf(ia) == E_INT && c.kindOf(ib) == E_INT && c.intLo[c.a0(ia).toU64()] == c.intLo[c.a0(ib).toU64()]) ||
+      (c.kindOf(ia) == E_IDENT && c.kindOf(ib) == E_IDENT && c.a0(ia) == c.a0(ib))
+    return sameIx && sameBase(c, c.a0(a), c.a0(b), depth - 1u64)
+  }
+  false
+}

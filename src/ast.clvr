@@ -103,6 +103,7 @@ const FL_LOCKED: U32 = 131072u32   // a `locked class` (a record shared behind a
 const FL_ACTOR: U32 = 262144u32    // an `actor class`
 const FL_HW: U32 = 524288u32
 const FL_PARLOOP: U32 = 1048576u32 // a `par for` / `par(gpu) for` / `lanes for`       // a hardware intrinsic (`@hw`): takes and gives secrets
+const E_REDUCE: U8 = 36u8          // n0 index sym, n1 element sym, n2 source place, n3 body block, n4 grain expr | NONE
 const E_LOCKDEREF: U8 = 35u8       // n0 a handle (Locked / ActorRef / Atomic): its state, a place
 
 partial fun Ctx.node(&mut this, kind: U8, tok: U64, a: U32, b: U32, cc: U32): U32 {

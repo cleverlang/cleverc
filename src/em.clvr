@@ -56,7 +56,9 @@ data Em(
   val tyPend: Buf<U32>,
   val lSec: Buf<U8>,
   val lMoved: Buf<U32>,
-  val lAsg: Buf<U32>
+  val lAsg: Buf<U32>,
+  val fnMark: Buf<U32>,
+  val fiMark: Buf<U32>
 )
 
 // emitter registers
@@ -76,7 +78,9 @@ const X_HASLAMBDA: U64 = 12u64 // the function being emitted contains a lambda (
 const X_TYDEPTH: U64 = 13u64  // nesting of ensureType (pending buffer element types)
 const X_RETSEC: U64 = 14u64   // the declared label of the current function's result (255: not checked)
 const X_PARBASE: U64 = 15u64  // inside a `par for` body: the number of locals declared outside it (0: none)
-const X_COUNT: U64 = 16u64
+const X_HASOPS: U64 = 16u64    // the program declares an `operator fun`
+const X_MARKER: U64 = 17u64    // the marker of the trait family in effect (`Codec<Scale>`: Scale), NONE
+const X_COUNT: U64 = 18u64
 
 // local modes
 const LM_VAL: U8 = 0u8       // an immutable local (C variable)
@@ -93,7 +97,7 @@ partial fun newEm(): Em {
     Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Bytes(), Bytes(), Bytes(), Bytes(),
     Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(),
     Buf<U64>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(),
-    Buf<U64>(), Buf<U32>(), Buf<U32>(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U32>())
+    Buf<U64>(), Buf<U32>(), Buf<U32>(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>())
 }
 
 // ---- symbol-indexed tables -------------------------------------------------------------------
@@ -134,6 +138,13 @@ partial fun Em.collect(&mut this, c: &mut Ctx, prog: U32) {
     else if (k == D_FUN) { this.addFun(c, dn) }
     else if (k == D_DATA) {
       tabSet(this.symData, c.a0(dn), dn)
+      val dcs = c.a4(dn)
+      if (dcs != NONE) {
+        for (j in 0u64 until c.listLen(dcs)) {
+          val cd = c.listAt(dcs, j)
+          tabSet(this.symConst, c.memberSym(c.a0(dn), c.a0(cd)), cd)
+        }
+      }
       val ms = c.a2(dn)
       for (j in 0u64 until c.listLen(ms)) { this.addFun(c, c.listAt(ms, j)) }
     } else if (k == D_ENUM) {
@@ -153,17 +164,46 @@ partial fun Em.collect(&mut this, c: &mut Ctx, prog: U32) {
     } else if (k == D_TYPEALIAS) {
       tabSet(this.symAlias, c.a0(dn), dn)
     } else if (k == D_IMPL) {
-      // methods of an impl become members of the head type
+      // methods of an impl become members of the head type; an impl of a marked trait
+      // (`Codec<Le>`) also under `Head$m%Le`, preferred where that marker is in effect
       val ms = c.a2(dn)
       val headT = c.a1(dn)
       val head = c.typeHead(headT)
+      val mk = c.a3(dn)
       for (j in 0u64 until c.listLen(ms)) {
         val f = c.listAt(ms, j)
         if (c.a1(f) == NONE && head != NONE) {
           c.n1[f.toU64()] = headT
-          if (c.listLen(c.a5(f)) == 0u64) { c.n5[f.toU64()] = c.a5(dn) }
+          if (c.listLen(c.a5(f)) == 0u64) {
+            c.n5[f.toU64()] = c.a5(dn)
+          } else if (c.listLen(c.a5(dn)) > 0u64) {
+            // a generic method of a generic impl: the impl's parameters first
+            var items = Buf<U32>()
+            for (q in 0u64 until c.listLen(c.a5(dn))) { items.push(c.listAt(c.a5(dn), q)) }
+            for (q in 0u64 until c.listLen(c.a5(f))) { items.push(c.listAt(c.a5(f), q)) }
+            val ml = c.makeList(items)
+            c.n5[f.toU64()] = ml
+          }
         }
-        this.addFun(c, f)
+        if (mk != NONE && head != NONE) {
+          while (this.fnMark.len <= f.toU64()) { this.fnMark.push(NONE) }
+          this.fnMark[f.toU64()] = mk
+          val msm = c.memberSym(head, c.a0(f))
+          val mms = c.symJoin(msm, 37u8, mk)
+          tabSet(this.symFun, mms, f)
+          if (tabGet(this.symFun, msm) == NONE) { this.addFun(c, f) }
+        } else {
+          this.addFun(c, f)
+        }
+      }
+      val cs = c.a4(dn)
+      if (cs != NONE && head != NONE) {
+        for (j in 0u64 until c.listLen(cs)) {
+          val cd = c.listAt(cs, j)
+          tabSet(this.symConst, c.memberSym(head, c.a0(cd)), cd)
+          // the impl's type parameters, bound to the head's arguments where it is read
+          if (c.listLen(c.a5(dn)) > 0u64) { c.setN3(cd, c.a5(dn)) }
+        }
       }
     }
   }
@@ -185,6 +225,10 @@ partial fun Em.collect(&mut this, c: &mut Ctx, prog: U32) {
           if (c.a4(f) != NONE) {
             val ms = c.memberSym(head, c.a0(f))
             if (tabGet(this.symFun, ms) == NONE) { tabSet(this.symFun, ms, f) }
+            if (c.a3(dn) != NONE) {
+              val mms = c.symJoin(ms, 37u8, c.a3(dn))
+              if (tabGet(this.symFun, mms) == NONE) { tabSet(this.symFun, mms, f) }
+            }
           }
         }
       }
@@ -193,6 +237,7 @@ partial fun Em.collect(&mut this, c: &mut Ctx, prog: U32) {
 }
 
 partial fun Em.addFun(&mut this, c: &mut Ctx, f: U32) {
+  if ((c.flags(f) & FL_OPERATOR) != 0u32) { this.regs[X_HASOPS] = 1u64 }
   val recv = c.a1(f)
   if (recv == NONE) {
     tabSet(this.symFun, c.a0(f), f)
@@ -234,4 +279,32 @@ partial fun Em.tpPop(&mut this, mark: U64) {
     this.tpSym.pop()
     this.tpTy.pop()
   }
+}
+
+// the member `m` of the type named `head`: the impl of the marker in effect first
+partial fun Em.memberFun(&mut this, c: &mut Ctx, head: U32, m: U32): U32 {
+  val ms = c.memberSym(head, m)
+  val mk = this.regs[X_MARKER]
+  if (mk != NONE.toU64() && mk != 0u64) {
+    val f = tabGet(this.symFun, c.symJoin(ms, 37u8, mk.truncU32()))
+    if (f != NONE) { return f }
+  }
+  tabGet(this.symFun, ms)
+}
+
+// the marker of function `decl`: its impl's (`impl Codec<Le> for ..`) or a bound's
+// (`<T: Codec<Le>>`), else NONE
+partial fun Em.ownMarker(&this, c: &Ctx, decl: U32): U32 {
+  if (decl.toU64() < this.fnMark.len && this.fnMark[decl.toU64()] != NONE) { return this.fnMark[decl.toU64()] }
+  val tps = c.a5(decl)
+  for (i in 0u64 until c.listLen(tps)) {
+    val tp = c.listAt(tps, i)
+    if (c.kindOf(tp) == TP_PARAM && c.a2(tp) != NONE) { return c.a2(tp) }
+  }
+  NONE
+}
+
+partial fun Em.fiMarkOf(&this, fi: U32): U64 {
+  if (fi.toU64() < this.fiMark.len && this.fiMark[fi.toU64()] != NONE) { return this.fiMark[fi.toU64()].toU64() }
+  0u64
 }

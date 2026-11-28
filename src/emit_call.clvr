@@ -12,6 +12,12 @@ partial fun instFor(c: &mut Ctx, e: &mut Em, decl: U32, tl: U32): U32 {
   val self = if (c.isThisRecv(decl)) e.regs[X_CSELF].truncU32() else NONE
   key.push(46u8)
   appendU64(key, self.toU64())
+  var mark = e.ownMarker(c, decl)
+  if (mark == NONE && (c.isThisRecv(decl) || c.listLen(c.a5(decl)) > 0u64) && e.regs[X_MARKER] != 0u64) { mark = e.regs[X_MARKER].truncU32() }
+  if (mark != NONE) {
+    key.push(37u8)
+    appendU64(key, mark.toU64())
+  }
   val s = c.intern(key, 0u64, key.len)
   val have = tabGet(e.symFi, s)
   if (have != NONE) { return have }
@@ -30,6 +36,8 @@ partial fun instFor(c: &mut Ctx, e: &mut Em, decl: U32, tl: U32): U32 {
   e.fiKey.push(NONE)
   e.unitFile.push(0u32)
   e.fiSelf.push(self)
+  while (e.fiMark.len < id.toU64()) { e.fiMark.push(NONE) }
+  e.fiMark.push(mark)
   tabSet(e.symFi, s, id)
   id
 }
@@ -105,6 +113,8 @@ partial fun retTy(c: &mut Ctx, e: &mut Em, d: U64, fi: U32): U32 decreases (d) {
   if (e.fiKey[fi.toU64()] != NONE) { return e.fiKey[fi.toU64()] }
   val savedCs = e.regs[X_CSELF]
   e.regs[X_CSELF] = e.fiSelf[fi.toU64()].toU64()
+  val savedMk = e.regs[X_MARKER]
+  e.regs[X_MARKER] = e.fiMarkOf(fi)
   val savedSelf = e.regs[X_SELFTY]
   val mark = enterCallee(c, e, d - 1u64, decl, tl)
   var t = TY_UNIT
@@ -136,6 +146,7 @@ partial fun retTy(c: &mut Ctx, e: &mut Em, d: U64, fi: U32): U32 decreases (d) {
   e.tpPop(mark)
   e.regs[X_SELFTY] = savedSelf
   e.regs[X_CSELF] = savedCs
+  e.regs[X_MARKER] = savedMk
   e.fiKey[fi.toU64()] = t
   t
 }
@@ -267,6 +278,9 @@ partial fun matchArgs(c: &mut Ctx, n: U32, params: U32, args: U32, first: U64, s
 // a call of function `decl`; `recv` the receiver expression (method syntax) or NONE; `targs`
 // explicit type arguments (a list of type nodes) or NONE
 partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: U32, args: U32, targs: U32, want: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  // the type of a static call `T.m(..)` (for this call only, not the calls in its arguments)
+  val staticSelf = e.regs[X_STATICSELF]
+  e.regs[X_STATICSELF] = 0u64
   val params = c.a2(decl)
   val np = c.listLen(params)
   val tps = c.a5(decl)
@@ -280,7 +294,7 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
   matchArgs(c, n, params, args, first, slots)
   val savedCs = e.regs[X_CSELF]
   if (c.isThisRecv(decl)) {
-    var st = e.regs[X_STATICSELF].truncU32()
+    var st = staticSelf.truncU32()
     if (recv != NONE) {
       val oldQ = c.regs[R_QUIET]
       c.regs[R_QUIET] = 1u64
@@ -308,6 +322,10 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
       val rt0 = xE(c, e, d - 1u64, recv, NONE, scratch)
       c.regs[R_QUIET] = oldQ
       unifyTE(c, e, d - 1u64, c.a1(decl), rt0, tps, binds)
+    }
+    // a static member (`T.decode(..)` / `Compact<U32>`'s): from the type named
+    if (recv == NONE && c.a1(decl) != NONE && !c.isThisRecv(decl) && staticSelf != NONE.toU64() && staticSelf != 0u64) {
+      unifyTE(c, e, d - 1u64, c.a1(decl), staticSelf.truncU32(), tps, binds)
     }
     // from the arguments (quietly emitted)
     for (i in first until np) {
@@ -845,6 +863,21 @@ partial fun xCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut 
   }
   val f = tabGet(e.symFun, s)
   if (f != NONE) { return xUserCall(c, e, d - 1u64, n, f, NONE, args, targs, want, out) }
+  // inside a trait's default method: `encode(this, e)` / `decode(b, o)` are members of `This`
+  if (e.regs[X_SELFTY] != NONE.toU64() && e.regs[X_SELFTY] != 0u64) {
+    val st = e.regs[X_SELFTY].truncU32()
+    val sh = e.headSym(c, st)
+    if (sh != NONE) {
+      val mf = e.memberFun(c, sh, s)
+      if (mf != NONE && c.isMemberOfTraitCall(mf)) {
+        val savedSt = e.regs[X_STATICSELF]
+        e.regs[X_STATICSELF] = st.toU64()
+        val r = xUserCall(c, e, d - 1u64, n, mf, NONE, args, targs, want, out)
+        e.regs[X_STATICSELF] = savedSt
+        return r
+      }
+    }
+  }
   val dd = tabGet(e.symData, s)
   if (dd != NONE) { return xRecord(c, e, d - 1u64, n, dd, args, want, out) }
   if (s == S_Some || s == S_Ok || s == S_Err) { return xWrapCtor(c, e, d - 1u64, n, s, args, want, out) }
@@ -888,6 +921,8 @@ partial fun xCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut 
   }
   val ur = xUnsafeCall(c, e, d - 1u64, n, s, args, targs, out)
   if (ur != NONE) { return ur }
+  val gr = xGpuCall(c, e, d - 1u64, n, s, args, out)
+  if (gr != NONE) { return gr }
   val cr = xConcCall(c, e, d - 1u64, n, s, args, targs, want, out)
   if (cr != NONE) { return cr }
   return xIntrinsic(c, e, d - 1u64, n, s, args, want, out)
@@ -1266,3 +1301,7 @@ partial fun checkInvariantWith(c: &mut Ctx, e: &mut Em, d: U64, t: U32, v: &Byte
   out.append(b"} ")
   e.popScope()
 }
+
+// can `f` be called by its bare name from a default method of its trait? (a member whose
+// receiver is a type: an impl method or a trait default)
+partial fun Ctx.isMemberOfTraitCall(&this, f: U32): Bool = this.kindOf(f) == D_FUN && this.a1(f) != NONE

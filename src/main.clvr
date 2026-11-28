@@ -73,6 +73,18 @@ partial fun main(io: Io): U8 {
     } else if (bytesEq(a, b"--prelude") && i + 1u64 < argc) {
       preludeDir = io.args.bytes(i + 1u64)
       i = i + 2u64
+    } else if (bytesEq(a, b"--link") && i + 1u64 < argc) {
+      // `--link SRC=DST`: the directory SRC is a symbolic link to DST
+      val l = io.args.bytes(i + 1u64)
+      var eq = 0u64
+      while (eq < l.len && l[eq] != 61u8) { eq = eq + 1u64 }
+      if (eq < l.len) {
+        val ls = ctx.intern(l, 0u64, eq)
+        val ld = ctx.intern(l, eq + 1u64, l.len - eq - 1u64)
+        ctx.links.push(ls)
+        ctx.links.push(ld)
+      }
+      i = i + 2u64
     } else if (bytesEq(a, b"--std") && i + 1u64 < argc) {
       stdDir = io.args.bytes(i + 1u64)
       i = i + 2u64
@@ -133,7 +145,7 @@ partial fun main(io: Io): U8 {
     return 2u8
   }
   var em = newEm()
-  val ok = compileProgram(ctx, em, mode)
+  val ok = compileProgram(ctx, em, mode, io.fs, preludeDir)
   if (!ok) {
     io.err.write(ctx.errs)
     return 1u8

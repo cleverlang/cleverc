@@ -73,6 +73,7 @@ partial fun emitInstance(c: &mut Ctx, e: &mut Em, d: U64, fi: U32) {
   e.regs[X_TMP] = 0u64
   e.regs[X_LOOP] = 0u64
   e.regs[X_CSELF] = e.fiSelf[fi.toU64()].toU64()
+  e.regs[X_MARKER] = e.fiMarkOf(fi)
   val savedSelf = e.regs[X_SELFTY]
   val mark = enterCallee(c, e, d - 1u64, decl, tl)
   val rt = retTy(c, e, d - 1u64, fi)
@@ -161,8 +162,10 @@ const MODE_EXE: U64 = 1u64
 const MODE_HARNESS: U64 = 2u64
 
 // type-check / emit the program; the roots depend on the mode
-partial fun compileProgram(c: &mut Ctx, e: &mut Em, mode: U64): Bool {
-  val prog0 = parseProgram(c)
+partial fun compileProgram(c: &mut Ctx, e: &mut Em, mode: U64, fs: &mut Fs, preludeDir: &Bytes): Bool {
+  val prog00 = parseProgram(c)
+  if (c.regs[R_NERR] != 0u64) { return false }
+  val prog0 = synthesize(c, fs, preludeDir, prog00)
   if (c.regs[R_NERR] != 0u64) { return false }
   val prog = expandInstances(c, prog0)
   if (c.regs[R_NERR] != 0u64) { return false }

@@ -53,6 +53,28 @@ stdopt=""; [ -d "$STD" ] && stdopt="--std $(cd "$STD" && pwd -P | sed 's|^/||')"
 PRE=${CLEVER_PRELUDE:-$(dirname "$RT")/Clever/Prelude}
 [ -d "$PRE" ] && stdopt="$stdopt --prelude $(cd "$PRE" && pwd -P | sed 's|^/||')"
 files=""; out=""; orig=""
+# symbolic links to directories inside the packages of the input files (e.g. a
+# `vendor/cleverlang` link named by clever.toml [deps]): the core's Fs capability never
+# follows links, so each is passed as `--link SRC=DST` (physical paths without the leading /)
+links_for() { # the package root of file $1 (the nearest clever.toml above it)
+  d=$(cd "$(dirname "$1")" 2>/dev/null && pwd -P) || return 0
+  while [ -n "$d" ] && [ "$d" != / ] && [ ! -f "$d/clever.toml" ]; do d=$(dirname "$d"); done
+  [ -f "$d/clever.toml" ] || return 0
+  case " $linkroots " in *" $d "*) return 0;; esac
+  linkroots="$linkroots $d"
+  for l in $(find "$d" -maxdepth 3 -type l \( -path '*/.git' -o -path '*/out' -o -path '*/node_modules' \) -prune -o -type l -print 2>/dev/null); do
+    [ -d "$l" ] || continue
+    t=$(cd "$l" && pwd -P)
+    stdopt="$stdopt --link ${l#/}=${t#/}"
+  done
+}
+linkroots=""
+# the package store (`crypto = { hash = "sha256:.." }` dependencies): $CLEVER_CACHE/store, else
+# ~/.clever/store
+store=${CLEVER_CACHE:+$CLEVER_CACHE/store}
+store=${store:-$HOME/.clever/store}
+[ -d "$store" ] && stdopt="$stdopt --link @store=$(cd "$store" && pwd -P | sed 's|^/||')"
+for a in "$@"; do case "$a" in *.clvr) [ -f "$a" ] && links_for "$a";; esac; done
 while [ $# -gt 0 ]; do
   case "$1" in
     -o) out=$2; shift 2;;

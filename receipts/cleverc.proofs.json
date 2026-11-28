@@ -1,4 +1,4 @@
-{ "version": 1, "lean": "4.34.0", "source": "src/laws.clvr", "source_sha256": "sha256:ce540a7e80854c1795feb6f1ae5f836b17f7da70706f5624412d15feb0b896fc",
+{ "version": 1, "lean": "4.34.0", "source": "src/laws.clvr", "source_sha256": "sha256:37838e7b69e593414eaacbc7d6a752c02631f5d865049e09490200d9fa789714",
   "laws": [
     { "name": "digit_is_ident_char", "kind": "law", "key": "sha256:763232f57b63e19eeb91fccc984d2cc45839d68a776a5caf9bff9f45d930c694", "status": "proven (clever kernel)", "message": "bv" },
     { "name": "digit_not_ident_start", "kind": "law", "key": "sha256:809c5d5767314651d7300531e9d59621901992dba88e7bc832ec94c47c9d5146", "status": "proven (clever kernel)", "message": "bv" },

@@ -1,27 +1,165 @@
-# cleverc — status report (v2)
+# cleverc — status report (v3, Track 1: full language and real-application parity)
 
-`cleverc` is a self-hosted CleverLang compiler written in pure CleverLang: 17,115 lines in 29
-files of `src/` (one package `cleverc`; 0 `unsafe`, 0 `extern`). It compiles CleverLang to
-C11 (with GNU statement expressions and, for function values, clang blocks) that links
-against CleverLang's own runtime, and is built with clang. It now also runs as WebAssembly.
-All numbers were measured on an Apple M5 Max (18 cores) on 2026-11-28; every section names the
-script that reproduces it, and `receipts/` holds the outputs.
+`cleverc` is a self-hosted CleverLang compiler written in pure CleverLang: 22,658 lines in 37
+files of `src/` (one package `cleverc`; still 0 `unsafe`, 0 `extern`). It compiles CleverLang
+to C11 (GNU statement expressions; clang blocks for function values) linked against
+CleverLang's runtime, and also runs as WebAssembly. All numbers below were measured on an
+Apple M5 Max (18 cores) on 2026-11-28; every section names the script that reproduces it and
+`receipts/` holds the outputs. Main is at the commit that adds this report; nothing is pushed.
 
-| | v1 (`e0e50f3`) | v2 (this report) |
+| | v2 (`59a91d8`) | v3 (this report) |
 |---|---|---|
-| Source | 11,658 lines, 21 files | 17,115 lines, 29 files (still 0 `unsafe`, 0 `extern`) |
-| Packages | one package; `import` parsed, not resolved | `clever.toml` `[package]`/`[deps]`, `import p.*` / `p.x` / `p.{x, y}`, visibility, `pkg::name` gnames, `std` (`--std`), modules and instances |
-| Real applications | none | **clever-sat**: 360 CNFs × {plain, binary LRAT} = 720 runs byte-identical to the Lean build (stdout, exit code, proof file); **clever-json**: C ABI identical to `clever header`, JSONTestSuite identical in 5 modes, its 20,000-input `difftest.py` passes at -O2 and under ASan/UBSan |
-| Differential cases (`tests/cases`, runnable) | 110 / 248 | **210 / 253** (31,456 calls; the suite grew by 5 cases) |
-| … under ASan + UBSan, `clv_heap_used == 0` after every returning call | 110 | **210** (the same 210) |
-| … with the stage2 (self-built) compiler | 110 | **210** (the same 210) |
-| Negative cases (`err_*`) rejected | 310 / 644 (see §4: inflated by unsupported features) | **318 / 644**, by real checks (secrecy, moves, borrows, assignability, exhaustiveness, …) |
-| Parser | 882 / 892 files | 887 / 897 files |
-| Bootstrap fixpoint | stage2 C == stage3 C, binaries equal | **holds**: stage2 C == stage3 C (35 files), stage2 binary == stage3 binary |
-| Proofs (Lean 4 trust root) | 12 laws, 13 `@noabort(strict)` | **16 / 16 laws** proven by the Clever kernel, **16** `@noabort(strict)` functions |
-| WebAssembly (stretch) | — | **achieved**: cleverc's own C → `wasm32` (507 KB); in node it compiles cleverc's 17k lines in 74 ms to C **byte-identical** to the native compiler's |
+| Source | 17,115 lines, 29 files | 22,658 lines, 37 files (0 `unsafe`, 0 `extern`; `scripts/leancheck.sh`: `ok: 818 functions`) |
+| Differential cases (`tests/cases`) | 210 / 253 | **255 / 255** (the suite grew by 2), with the dev core, the stage2 core, and the stage2 core under ASan + UBSan with `clv_heap_used == 0` after every returning call |
+| Native-only calls (`NAME.native.expect`) | not run | run, as the reference's `tools/difftest.py` does for compiled targets (bn254 pairings, raw-byte ADT arguments, a million-cell drop) |
+| Real applications | clever-sat, clever-json | **+ zeclever, clever-redis, clever-sqlite, clever-browser** (all six built by cleverc and checked against their Lean builds, below) |
+| Bootstrap | stage2 == stage3 | **holds**: stage2 C == stage3 C, stage2 binary == stage3 binary |
+| Proofs | 16 laws, 16 `@noabort(strict)` | 16 / 16 laws proven by the Clever kernel, 16 `@noabort(strict)` functions with no trap site (`scripts/prove.sh`) |
+| WebAssembly | self-host byte-identical | **still byte-identical**: in node, `cleverc.wasm` compiles cleverc's 22.7k lines in 94 ms to C identical to the native compiler's; 8/8 test programs identical |
 
-## 1. What changed (architecture additions)
+## 1. Results
+
+### Differential cases: 255 / 255
+
+```sh
+scripts/run_cases.sh                                                    # receipts/cases_dev.txt
+CLEVERC_CORE=$PWD/out/stage2/cleverc-core scripts/run_cases.sh          # receipts/cases_stage2.txt
+CHECK_HEAP=1 CFLAGS="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined" \
+  CLEVERC_CORE=$PWD/out/stage2/cleverc-core scripts/run_cases.sh        # receipts/cases_asan_stage2.txt
+```
+
+Each of the 255 `tests/cases/NAME.clvr` with a `NAME.expect` is compiled with the `clever
+run`-style harness and every `>>> fn args` call (now including `NAME.native.expect`) is
+compared byte for byte with the Lean compiler's expected output: 255 PASS, 0 FAIL, 0 CFAIL in
+all three sweeps. `macro_fields.gen` has no calls; it passes by compiling (as in difftest).
+
+What closed the 45 cases that did not pass at v2 (the mission's 43, plus
+`heap_generic_borrow_share` and `adt_rec_deep`, which were added or gained native calls):
+
+| area | cases | what was implemented |
+|---|---|---|
+| unsafe code (SPEC-v3 §11.4) | `unsafe_raw`, `unsafe_buf`, `unsafe_resize_uninit`, `hashmap_slots_hidden`, `std_hashmap_share`, `heap_generic_borrow_share` | `RawPtr` / `Perm`, `unsafe { }`, `alloc` / `free` / `load<T>` / `store<T>` / `offset`, token `split` / `join`, `resizeUninit`; lambdas that update a captured `var` share it (`__block`); `is Result.Ok` patterns |
+| derives and traits | `derive_codec`, `derive_codec_heap`, `derive_codec_rec`, `derive_show`, `std_hash`, `std_hashmap`, `std_json`, `poly_by`, `poly_eq_more`, `poly_operator`, `poly_trait_method_generic`, `poly_trait_more` | `@derive(Hash, Codec<F>, Codec<Json>)` written out as Clever source (a port of Clever/Core/Derive.lean) and parsed like a prelude file, with the reference's codec / json preludes; marker traits (`impl Codec<Le> for U32` beside `Codec<Scale>`, chosen by the impl or bound in effect); `by` delegation; trait and impl constants (`T.W` of a generic impl); operator overloading (`plus` .. `rem`, `unaryMinus`, `get` / `set`, `x[i] += v`); user `Show` in templates and `x.show(out)` |
+| compile-time evaluation | `bn254_fixed_pairing`, `bn254_sparse_cyclotomic`, `macro_fields`, `macro_fields.gen` | an interpreter of `const fun` (128-bit integers with their types, arrays, tuples, loops, `addCarry` / `mulWide` ..) for constants used as array sizes; `macro fun` + `generate` run at compile time, their text parsed |
+| GPU / float / misc | `gpu_reduce`, `gpu_flt`, `gpu_tile`, `flt_fast`, `diverging`, `view_records` | `par [(gpu)] reduce [(grain = G)] for` with the reference's fixed reduction tree; `gpuLoadTile`; `FastF32` (IEEE binary32 on CPU targets) and float compound assignment; operands that always `return`; record views `X.records<R>(o, n)` and `R.SIZE` |
+| capabilities | `eff_caps`, `eff_moves`, `eff_stf`, `eff_storage` | `cap class X models M`, `Storage` / `Budget`, `main(io, s: &mut Storage)`, the full host `Io` API of Clever/Prelude/io.clvr (clock, rng, every Fs and Net operation, the `*Async` forms as blocking waits) |
+| concurrency | `conc_actors`, `conc_heapmsg` | one thread per spawned task, run one at a time (a baton at `send` / `receive` / `await`), blocking channels with their capacity, `trap: deadlock` |
+| memory | `adt_rec_nil`, `heap_flow`, `mem_limit_heap_elem`, `mem_limit_small`, `stack_overflow`, `adt_boundary`, `adt_rec_deep` | `@limits(heap = ..)` and the reference's accounting (cost per block, growth rules, layouts, moves); the reference's stack check on recursive functions; nested value-class invariants at the boundary (also for raw-byte arguments); recursive enums dropped iteratively |
+| views | `chk_axioms`, `view_alias`, `par_capture`, `par_chunks` | the run-time `overlapping borrows` check of two range views borrowed by one call; chunk loops' traps and order |
+
+### Real applications
+
+All six are untouched checkouts: cleverc reads them in place (or works in copies under
+`/tmp/cleverc-apps` where the applications' own tools write files) and writes nothing into them.
+
+| application | size | build | correctness vs the Lean build (and other references) | receipt |
+|---|---|---|---|---|
+| **zeclever** (Zcash node) | 29.8k lines in `main.clvr` + `src/` (112 files, 10 packages) + std + crypto | `bin/cleverc build main.clvr` and `tests/tests.clvr` | every fixture command of its README's test entry point: **48 / 48 identical** (stdout, exit code; ZIP 244/215 vectors, Sapling/Orchard/Sprout, Halo2, Groth16, genesis → checkpoint 400 replays, fork journals, archive imports); the CLI: 3 / 3 identical | `receipts/app_zeclever.txt` (`scripts/app_zeclever.sh`) |
+| **clever-redis** | 5.0k lines | `bin/cleverc build src/main.clvr` | the redis-cli session byte-identical to Redis 7.4.2 and to the Lean build; 4 × 500 random sequences (122k commands): 0 disagree with Redis and Valkey, every reply identical to the Lean build's; 5,000 malformed frames: 0 differ; AOF crash safety (40 crashes + 8 kill -9) | `receipts/app_redis.txt` (`scripts/app_redis.sh`) |
+| **clever-sqlite** | 10.9k lines | `bin/cleverc build src/main.clvr` | interop with `/usr/bin/sqlite3` 9 / 9 both ways, `PRAGMA integrity_check` ok; 500 sessions and 2,000 fuzzed files identical to the Lean build (stdout, stderr, status, database bytes); crash recovery 48 / 48 | `receipts/app_sqlite.txt` (`scripts/app_sqlite.sh`) |
+| **clever-browser** | 15.5k lines + png, jpeg, http, tls13, tui packages + crypto from the store | `CLEVER_CACHE=../clever-tls13/vendor bin/cleverc build src/main.clvr` | its local test pages rendered by both builds: PNG bytes, `--dump`, render logs and `tui --snapshot`: **6 / 6 identical** (timing lines and the per-document opaque-origin nonce, which differ between two runs of one build, masked) | `receipts/app_browser.txt` (`scripts/app_browser.sh`) |
+| **clever-sat** | 4.1k lines | `bin/cleverc exe sat/main.clvr` | 120 CNFs × {plain, binary LRAT}: 240 identical runs (verdicts, models, proof files) | `receipts/app_sat.txt` (`scripts/app_sat.sh`) |
+| **clever-json** | 4.3k lines (SIMD) | `bin/cleverc lib json/json.clvr` | header == `dist/clever_json.h`; its C driver on all 318 JSONTestSuite files in 5 modes: identical to the Lean build | `receipts/app_json_v3.txt` (`scripts/app_json.sh`) |
+
+What the applications needed beyond the cases: package loading through a symlinked
+`vendor/cleverlang` (the driver passes `--link SRC=DST`; the core's Fs capability never follows
+links), content-hash dependencies from the package store (`{ hash = "sha256:.." }`, checked
+against the package's content hash exactly as the reference computes it), `.clv` files,
+derived impls generated per source file (in its package, with its imports), private record
+fields, `val f = f()` resolving the global, a smart-cast optional of a record with a `value`
+field, `Array.fill`, moves on a diverging `?:` branch, secrecy labels of views and nested
+arrays, `&Args`, and cleverc's own heap limit (`@limits(heap = 4096 MiB)` in its `main`).
+
+### Build speed (`scripts/bench_apps.sh`, `scripts/bench.sh`; `receipts/bench.txt`)
+
+Wall clock, stage2 core, machine load average 4–16 at the start of each measurement. "Lean"
+is the buildsys-v2 `clever c F --exe --release` with its build cache emptied (cold) or warm
+(edit); cleverc is `bin/cleverc build` (split units, clang -O2 in parallel, `.o` cache by
+content). The 1-line edit changes a string literal of the entry file.
+
+| workload | `.clvr → C` cleverc / Lean | cold native build cleverc / Lean | 1-line edit cleverc / Lean |
+|---|---|---|---|
+| zeclever (best of 1) | **0.34 s** / 106.8 s (**317×**) | **3.48 s** / 24.9 s (7.1×) | **1.54 s** / 7.73 s (5.0×) |
+| clever-browser (best of 1) | **0.45 s** / 22.8 s (50×) | **2.99 s** / 9.54 s (3.2×) | **1.81 s** / 3.36 s (1.9×) |
+| clever-sqlite (best of 3) | **0.080 s** / 5.98 s (75×) | **0.93 s** / 2.74 s (3.0×) | **0.50 s** / 1.26 s (2.5×) |
+| clever-redis (best of 3) | **0.067 s** / 2.91 s (43×) | **0.77 s** / 1.70 s (2.2×) | **0.40 s** / 0.88 s (2.2×) |
+| clever-sat (best of 3, `scripts/bench.sh`) | **0.021 s** / 1.26 s (61×) | **0.64 s** / 3.25 s (5.1×) | **0.44 s** / 3.29 s (7.4×) |
+| cleverc itself (22.7k lines) | **0.094 s** / 15.1 s (161×) | **1.85 s** / 25.3 s (14×) | **0.83 s** / 33.2 s (40×) |
+| the 255 test programs | **3.09 s** / 135 s (44×) | | |
+
+(The non-release Lean `clever c --exe` of zeclever, used for the correctness runs, took
+6 min 3 s for `main.clvr` and 5 min 11 s for `tests/tests.clvr`.)
+
+### Bootstrap, proofs, WebAssembly (`receipts/bootstrap.sha256`, `receipts/prove.txt`, `receipts/wasm.txt`)
+
+```
+C: out/stage2/c == out/stage3/c (byte-identical)
+1c2219748ceba7ac3c2342623ac79f2d913e560bb06b326684b0030fb5b87408  out/stage1/cleverc-core   (Lean-built)
+7b3c1ee5d492395a3b3bcf4ff786dda55ed5db1e14445b995b050e9deb30c92e  out/stage2/cleverc-core
+7b3c1ee5d492395a3b3bcf4ff786dda55ed5db1e14445b995b050e9deb30c92e  out/stage3/cleverc-core
+0f3f8313cadf36a95072959f163a5530bd3ac9a8ec9067139354c65a41d5b02b  (all stage2 C == all stage3 C)
+prove: 16 / 16 laws proven by the Clever kernel; ok: no trap site survives in any of the
+       16 @noabort(strict) functions; `clever check src/main.clvr`: ok (818 functions)
+wasm:  843 KB module; in node it compiles cleverc to C in 94 ms, byte-identical to the native
+       compiler's (2,763,180 bytes, sha256 158b1aeb..); 8 / 8 test programs identical
+```
+
+### Static checking (`scripts/run_errs.sh`; `receipts/errs.txt`)
+
+279 of the 648 `err_*` cases are rejected (v2: 318 of 644). As in v1 → v2, the number fell
+because features got implemented: 40 of v2's rejections were "unknown type `Storage`",
+"unknown function `alloc`", "this file-system operation is not supported" and the like, for
+programs cleverc can now compile. Every rejection v2 made by a real rule is still made, and
+these rules are new: secret `sub` offsets / lengths, record views of secret memory, private
+record fields, a capability model function that is `partial` / `suspend`, a capability holder
+as a record field. The remaining accepted `err_*` cases are rules cleverc does not check
+(`--verify-with-lean` runs the reference's complete checker).
+
+## 2. Honest caveats
+
+- **Run-time speed of the generated code**: correct everywhere, but slower than the Lean
+  build in buffer-heavy inner loops. The renderer of clever-browser takes ~217 ms on its acid
+  test page against ~31 ms for the Lean build, and a zeclever checkpoint-400 replay 0.31 s
+  against 0.03 s. Profiling the browser shows the time in clever-png's deflate (one
+  `parseLazy` over 27.7 MB of filtered rows in both builds: the same work): cleverc passes
+  `&Bytes` as `clv_buf **` handles, so every load and store re-reads the buffer header, while
+  the reference passes `restrict` (pointer, length) pairs and uses NEON intrinsics for `Vec`.
+  The word loads / stores were made inline in this version (they were out-of-line runtime
+  calls); passing views as (pointer, length) pairs is the change that remains. Build times
+  are not affected.
+- **Concurrency**: tasks are threads that run one at a time (deterministic, the reference's
+  results), `par` / `par for` / `par reduce` run sequentially, and the `*Async` network members
+  block (no reactor). A task borrowing a loop-local `var` that outlives the iteration is not
+  rejected.
+- **Views** of buffers passed as `&mut` (including record views) are copied in and out around
+  the call; the `overlapping borrows` check covers range views but not views of buffers of
+  heap elements.
+- **Heap accounting** follows the reference except: a value moved into a constructor / `push`
+  / method argument is shared until its scope ends; `Map` / `Set` are sorted buffers; recursive
+  enums keep one cell per value (charged as the reference's cells).
+- **Capabilities**: model mode only (no `--caps=host` for user cap classes); `withMappedFile`
+  copies instead of mapping.
+- **`@derive(Eq, Ord, Show)`** generate no code: cleverc's built-in structural `==`,
+  `compare()` and rendering are what those impls compute (a user `impl Show` is used).
+- **Marker traits** (`Codec<Scale>` vs `Codec<Le>` on one type) pick the impl of the marker in
+  effect (the enclosing impl's or a bound's); an unmarked call on a type with two impls takes
+  the first declared instead of being rejected as ambiguous.
+- **Packages**: content hashes are checked, but `[override]`, isolation of conflicting
+  versions, lock files and `clever fetch` are not implemented.
+- **Lambdas** are clang blocks; a stored closure's heap captures are outside `clv_heap_used`.
+- The mission brief listed browser times of 20.1 s cold / 2.45 s edit for the Lean
+  buildsys-v2; measured here on a quiet machine they were 9.54 s / 3.36 s, and those are the
+  numbers in the table.
+
+## 3. How the work was organised (for the record)
+
+The cases were closed on `main` in this session and by three parallel branches merged into it
+(concurrency and views; heap limits and stack checks; capabilities with clever-redis /
+clever-sqlite); each branch was merged with main, re-swept (dev and ASan) and Lean-checked
+before the merge back. Commits since v2: see `git log 59a91d8..`.
+
+## Appendix A: architecture as of v2 (still current)
+
 
 ```
 src/pkg.clvr       clever.toml ([package] name, [deps] name = { path = .. }), header scan
@@ -74,109 +212,11 @@ the callee had already dropped (a double free); a field of a temporary lost the 
 declaration (C did not compile); a record and an enum reaching each other through a buffer
 were typedef'd in the wrong order.
 
-## 2. Goal 1: packages and real applications
+v3 adds: `src/derive.clvr` (derives, `by`, the per-file generated sources), `src/emit_traits.clvr` (operators, `get`/`set`, diverging operands, `par reduce`, `gpuLoadTile`), `src/consteval.clvr` (`const fun` and `macro fun` at compile time), `src/emit_unsafe.clvr`, `src/sha256.clvr` (package content hashes), `src/emit_caps.clvr` / `src/emit_app.clvr` (capabilities), `src/emit_records.clvr` (record views).
 
-```sh
-scripts/multipkg.sh        # tests/multipkg: app -> geo, util (geo -> util); output == Lean clever's;
-                           # importing an `internal` name is rejected by both
-scripts/app_sat.sh 300     # clever-sat by cleverc vs by Lean clever: receipts/app_sat.txt
-```
+## Appendix B: the static checks of v2 (still made)
 
-**Packages.** `cleverc` reads the manifest next to the entry file (or the nearest one above
-it for a header-less file with imports), loads every imported package's directory (its
-`.clvr` files, sorted), follows each package's own `[deps]`, and resolves names with
-package-qualified gnames and visibility (`public` / `internal` / `private`). `import std.*`
-finds `lib/std` through `[deps]` or the driver's `--std`. The differential suite exercises
-this on the real libraries: 24 cases import `std`, and `gen_safegcd` / `gpu_msm` import
-modules of `lib/crypto` (instantiated in the test file or in `crypto` itself).
-
-**clever-sat** (`/Users/betterclever/projects/clever-sat`, 4,084 lines, untouched; built into
-`/tmp/cleverc-apps/sat`): `bin/cleverc exe sat/main.clvr` (the package is found from the entry
-file's `package sat` header). Run on every CNF of its benchmark sets (`out/cnf`, `out/cnf2`,
-`out/suite`, `out/suite-extra`, `out/emacnf`, `out/bench`) plus 300 of `out/bvcnf`, without and
-with a binary LRAT proof, against the same solver built by the Lean `clever`:
-
-```
-clever-sat: 360 CNFs x {plain, binary LRAT}: 720 identical runs, 0 differ, 0 timeouts;
-verdicts: 216 SAT, 144 UNSAT
-```
-
-"identical" = same exit code (10/20), byte-identical stdout (the `v` model lines included) and
-a byte-identical LRAT proof file.
-
-**clever-json** (`/Users/betterclever/projects/clever-json`, 4,299 lines in `json/`, SIMD-heavy, untouched;
-built into `/tmp/cleverc-apps/json`): `bin/cleverc lib json/json.clvr -o clever_json.c` emits
-one C unit plus `clever_json.h`. Receipts in `receipts/app_json.txt`:
-
-- the generated header declares exactly the functions of the committed `dist/clever_json.h`
-  (the reference's `clever header`), with the same signatures;
-- its own C test driver `tests/c/cj.c`, linked against the cleverc build and against the Lean
-  build, gives byte-identical output on all 318 JSONTestSuite files in each of the five modes
-  (`validate`, `canon`, `minify`, `roundtrip`, `query`);
-- its differential test `tests/difftest.py --n 20000 --seed 1 --san` (run from a mirror under
-  `/tmp` whose `out/c/cj` and `out/c/cj-san` are the cleverc builds, -O2 and ASan/UBSan):
-  "parse, validate, minify, write equal the model on all 20000 inputs; 802351 values found back
-  by JSON Pointer" for both builds.
-
-## 3. Goal 2: differential cases
-
-```sh
-scripts/run_cases.sh                                       # receipts/cases_dev.txt
-CLEVERC_CORE=$PWD/out/stage2/cleverc-core scripts/run_cases.sh   # receipts/cases_stage2.txt
-CHECK_HEAP=1 CFLAGS="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined" \
-  CLEVERC_CORE=$PWD/out/stage2/cleverc-core scripts/run_cases.sh # receipts/cases_asan_stage2.txt
-```
-
-Every `tests/cases/NAME.clvr` with a `NAME.expect` (253 now; 248 in v1) is compiled with the
-`clever run`-style harness and every `>>> fn args` call is compared byte for byte with the
-Lean compiler's expected output (`~ulp N` blocks compare floats within N ulps, as the
-reference's `tools/difftest.py` does: `scripts/ulpcmp.py`).
-
-| | v1 | v2 |
-|---|---|---|
-| PASS (every call identical) | 110 (21,552 calls) | **210 (31,456 calls)** |
-| FAIL (compiles, a call differs) | 11 | 14 |
-| CFAIL (not compiled) | 127 | 29 |
-
-The same 210 pass with the dev core, the stage2 core, and the stage2 core with every program
-under ASan + UBSan with the leak check (no sanitizer report; `clv_heap_used == 0` after every
-call that returns).
-
-What moved them (by bucket, cases newly passing): SIMD `Vec` + hw prelude (22), std library
-(packages, builtins, float members, ~22), concurrency (12), function types / lambdas (8),
-modules and functors (9), recursion measures (4), externs (3), chunk/view generalizations
-(10), and many single fixes.
-
-The 14 FAIL, honestly (6 of them fixed since: `adt_rec_nil`, `heap_flow`,
-`mem_limit_heap_elem`, `mem_limit_small`, `stack_overflow`, `adt_boundary`; see "Memory
-limits and stack checks" in §6):
-- run-time aliasing checks (`chk_axioms`, `view_alias`): the trap `overlapping borrows` for
-  two overlapping `&mut` views of one buffer is not implemented;
-- `derive_show` (user `Show` impls in templates), `macro_fields.gen` (no calls);
-- `conc_actors` / `conc_heapmsg`: the sequential schedule runs a spawned task at once, so a task
-  that receives before its sender ran sees an empty channel (`trap: unreachable` instead of
-  the reference's `deadlock` / value);
-- `par_chunks`, `par_capture`: chunk loops whose sources overlap/alias in ways the copy-in/out
-  view representation does not reproduce.
-
-The 29 CFAIL: `@derive(Codec)` and `@derive(Hash)` / Json (5), `const fun` evaluation at
-compile time for array sizes (`bn254_*`, 2), effects/storage capability classes (`eff_*`, 4),
-`unsafe` / `RawPtr` / `resizeUninit` (6), GPU-only forms (`gpu_flt`, `gpu_reduce` use
-`par reduce`; `gpu_tile`), `FastF32`, operator overloading and trait constants
-(`poly_operator`, `poly_eq_more`, `poly_by`, `poly_trait_*`), `macro_fields`, `view_records`
-(`Rec.SIZE`), `diverging` (a diverging intrinsic argument).
-
-## 4. Goal 3: static checking
-
-```sh
-scripts/run_errs.sh        # receipts/errs.txt: REJECT name: message | ACCEPT name
-```
-
-**318 of the 644 `err_*` cases are rejected** (v1: 310). The numbers are not like for like:
-most of v1's rejections were of programs using features v1 could not compile at all
-(vectors, lambdas, modules, concurrency, packages…). With those features implemented, the
-same checker rejected only 191; the new checks below brought that to 318, and every one of
-them is a real rule:
+The rules v2 introduced (the v3 additions are in §1, "Static checking"):
 
 - **secrecy** (`src/secrecy.clvr`, the reference's `Core/Secrecy` rules): labels from
   `Secret<..>` declarations (parameters, results, fields, annotations, elements of arrays and
@@ -203,171 +243,6 @@ them is a real rule:
   `decreases` measures are `U8 .. U64`, heap elements are not moved out of local buffers,
   `Secret<Secret<T>>`, visibility of imports, unknown packages.
 
-None of these rejects any of the 210 passing programs, cleverc's own sources, clever-sat or
-clever-json (checked after every change; cleverc checks its own 17k lines with them on every
-self-build). What is still accepted (326 cases): par-body allocation rules, task escapes,
-effects and capability rules, smart-cast restrictions, trait coherence, `@derive` constraints,
-layout attributes, GPU kernel rules, and other single checks; `--verify-with-lean` remains the
-way to get the reference's complete checking.
-
-## 5. Goal 4: bootstrap, proofs, WebAssembly, benchmarks
-
-### Bootstrap fixpoint
-
-```sh
-scripts/bootstrap.sh       # receipts/bootstrap.sha256
-```
-
-Stage 0 (the Lean `clever`) builds `out/stage1/cleverc-core`; stage1 compiles `src/` into
-`out/stage2/c` (35 files: one unit per source file, the prelude unit, `clv_shared.h`,
-`clv_prelude.h`, `clv_rt.c`, `clv_main.c`) → `out/stage2/cleverc-core`; stage2 does the same →
-`out/stage3`.
-
-```
-C: out/stage2/c == out/stage3/c (byte-identical)
-C hashes identical
-f31a9395f65c3915d0333b6c57b52a74950f437dfbd3802983bcd40a48d375d5  out/stage1/cleverc-core   (Lean-built)
-f54672958d8530c9b4a5baaf7b592451f46bef1189bf78f31e5d2bc56e06d3e2  out/stage2/cleverc-core
-f54672958d8530c9b4a5baaf7b592451f46bef1189bf78f31e5d2bc56e06d3e2  out/stage3/cleverc-core
-b8e67c64716514940fe61eb0d5e5a780cfddafc4adab73208d38a471cbd89a5d  (all stage2 C)
-b8e67c64716514940fe61eb0d5e5a780cfddafc4adab73208d38a471cbd89a5d  (all stage3 C)
-```
-
-The sources also pass the Lean compiler's full `clever check` (types, ownership, moves,
-borrows, secrecy, effects) — that is how stage 0 builds them; `scripts/leancheck.sh` runs it.
-
-### Proofs (Lean 4 trust root)
-
-```sh
-scripts/prove.sh           # clever check + clever prove src/laws.clvr + --require-noabort
-```
-
-16 / 16 laws `proven (clever kernel)` (bit-blasting with LRAT certificates checked by Clever's
-kernel; manifest `receipts/cleverc.proofs.json`): the 12 of v1 and
-
-| law | about |
-|---|---|
-| `space_not_ident` | the manifest reader's blanks are never identifier characters |
-| `veclane_unsigned` | vector lanes are unsigned integers of at most 64 bits |
-| `anysec_public` | a label is secret exactly when it is not public |
-| `sec_labels_disjoint` | the two secrecy labels are distinct bits |
-
-16 `@noabort(strict)` functions (the 13 of v1 and `isSpace`, `vecLaneOk`, `anySec`) pass
-`clever c --require-noabort`: no trap site survives optimization in any of them.
-
-### WebAssembly (stretch goal: achieved)
-
-```sh
-scripts/wasm_selfhost.sh   # receipts/wasm.txt
-node wasm/run.mjs c src/*.clvr -o /tmp/x/cleverc.c          # cleverc in node
-```
-
-`wasm/build.sh` compiles the C that cleverc emits for itself (one unit + `clv_rt.c`) with
-`clang --target=wasm32 -ffreestanding -nostdlib -mbulk-memory` against `wasm/include`: a
-dozen libc functions, a heap of size classes over `memory.grow` standing in for
-`runtime/clever_heap.h`, an in-memory file system standing in for `runtime/clever_io.c`
-(the JavaScript host puts the sources in and takes the outputs out), and the 128-bit
-compiler-rt helpers (there is no compiler-rt for wasm32 here). No WASI libc is needed; the
-module imports two functions (`env.host_write`, `env.host_exit`).
-
-```
-node v24.14.1, 507479 bytes of wasm
-wasm run: 74.3 ms
-self: wasm C == native C (1682512 bytes, sha256 205cbba548effeebd9232f9558df163bb366f9db58311242fc54290471654e40)
-test programs: 8 / 8 identical C (wasm vs native)
-```
-
-That is: cleverc running as WebAssembly in node compiles cleverc's own 17k lines to C in
-~74 ms and the C is byte-identical to the native compiler's (so a wasm-built cleverc yields
-the same stage2); 8 test programs (vectors, std strings with `import std.*`, lambdas,
-functors, `par`, recursive enums, maps, secrecy) give identical C too.
-
-### Benchmarks
-
-```sh
-scripts/bench.sh 3        # best of 3, wall clock; receipts/bench.txt
-```
-
-Load average at start: 15.3 / 19.4 / 21.2 (Apple M5 Max, 18 cores; v1 ran at 58 / 62 / 84, so
-the Lean timings below are lower than v1's on the same work). cleverc is the stage2 core.
-
-| workload | v1 cleverc | v2 cleverc | v2 Lean `clever` | v2 speedup |
-|---|---|---|---|---|
-| cleverc itself, `.clvr → C` (one unit; 11.7k → 17.1k lines) | 0.063 s | **0.069 s** | 8.81 s | **127×** |
-| cleverc itself, `.clvr → C` (split units) | 0.104 s | 0.064 s | — | — |
-| cleverc itself, native executable, cold | 1.87 s | **0.85 s** | 19.28 s | **22.6×** |
-| cleverc itself, native executable, no-op rebuild | 0.50 s | 0.28 s | (no cache) | — |
-| cleverc itself, native executable, 1-line edit | 0.79 s | **0.41 s** | 22.15 s | **54×** |
-| the passing test programs, `.clvr → C` (110 in v1, 210 now) | 3.18 s | **4.36 s** | 104.11 s | **24×** |
-| clever-sat (4,084 lines), `.clvr → C` | — | **0.031 s** | 1.59 s | **51×** |
-| clever-sat, native executable, cold | — | **0.79 s** | 3.59 s | **4.6×** |
-| clever-sat, native executable, 1-line edit | — | **0.36 s** | 3.31 s | **9.1×** |
-| clever-json (4,299 lines in json/, SIMD), `.clvr → C` | — | **0.069 s** | 0.88 s | **13×** |
-| clever-json, `.clvr → .o` (clang -O2) | — | 0.89 s | 1.24 s | 1.4× |
-| cleverc as WebAssembly in node, cleverc itself `.clvr → C` | — | 0.107 s (node start included; 74 ms in the module) | — | — |
-
-Notes: "Lean clever" for executables is `clever c F --exe` (it has no object cache); cleverc's
-numbers include the driver script, clang at `-O2`, and linking. The 1-line edits change a
-string literal (cleverc's lexer; clever-sat's `--version` text in a copy under `out/bench`):
-one unit and the link are redone. The clever-json object build is dominated by clang on one
-large unit for both compilers (cleverc's C is larger: its export wrappers and lane loops).
-The v1 → v2 differences in cleverc's own times come from the quieter machine (no
-performance work was done; the core itself is 47% larger).
-
-## 6. Limitations and deviations (honest list)
-
-- **Checking is partial** (§4): cleverc implements the major rules but not the reference's
-  complete ownership/effect/secrecy model; programs are meant to also pass the Lean
-  `clever check` (`bin/cleverc verify` / `--verify-with-lean`). The secrecy labels of
-  lambda parameters and of tuple components outside destructuring are not tracked (false
-  negatives only).
-- **Concurrency runs one task at a time**: each `spawn`ed task is a thread (its body a clang
-  block), but exactly one task runs at any moment (a baton handed over at `send` / `receive`
-  / `await` / scope ends that must wait); a spawned task runs first until it blocks or ends,
-  then its parent. Channels have their capacity, and a program whose tasks are all blocked
-  traps `deadlock` as the reference does. `par` / `par for` remain sequential. A task's
-  `var` captures are pointers into its parent's frame (a `var` declared inside a loop of the
-  scope and borrowed by a task that outlives the iteration would dangle; the reference's
-  task-escape rules are not all checked).
-- **Views** of buffers passed as `&mut` (and record views `X.records<R>(o, n)`, decoded from
-  and encoded back to their packed bytes) are copied in and out around the call; two range
-  views of one buffer borrowed by one call (one `&mut`) get the reference's run-time
-  `overlapping borrows` check, on their byte ranges. This is also why the cleverc build of
-  clever-json is slower than the Lean one in its pointer-heavy query loop: every export call
-  copies its buffers (1,551 s for the 20,000-input difftest, which is dominated by 802k JSON
-  Pointer lookups that each copy the tape).
-- **Lambdas use clang blocks** (`-fblocks`): stored closures are heap blocks outside
-  `clv_heap_used` accounting; capturing a heap value in a stored closure does not take a
-  reference count. cleverc's own sources use no lambdas, so the bootstrap and the wasm build do
-  not need blocks.
-- **Memory limits and stack checks** (implemented after v2): `@limits(heap = ..)` (default
-  64 MiB) sets the limit of runtime/clever_heap.h's accounting (cost(s) = alignUp(s, 16) + 16
-  per block; `out of memory` at the allocation that crosses it; the harness lifts the limit
-  to print results, as `clever run` prints outside the program's heap). Buffers follow
-  Flow/Heap.lean's rules (`alloc` / `reserve`: growth to max(need, 2 cap, ceil(32 / esz)), a
-  copy for uniqueness keeps the capacity, `withCapacity`, `toBuf` copies), literals are
-  immortal static blocks, records / tuples / enums / `Result` have the reference's layout (so
-  element sizes agree), and an owned heap local passed by value, bound by `val` or assigned
-  is moved (cleared), not shared, so a callee sees a unique block. Recursive enums keep one
-  cell per value (the reference keeps values inline and boxes only recursive fields): their
-  cells are outside the accounting, and each boxed field holding a variant with a payload is
-  charged the reference's cell (32 + the enum's reference size) from the construction of its
-  holder to the holder's free. Recursive functions (cycles of the call graph) check the stack
-  at entry (the reference's `stackPrelude`: the frame address against the thread's stack
-  bounds plus a reserve), else `stack overflow`. Remaining differences: a value moved into a
-  record constructor, `push` or a method argument is still shared until its local's scope
-  ends; a boxed field of an `Option<E>` / record type mentioning the enum is not charged;
-  `Map` / `Set` are sorted buffers (the reference's are hash tables).
-- **Not implemented**: `@derive(Codec / Hash / Json / Show)`, compile-time evaluation of
-  `const fun` for array sizes, `unsafe` / `RawPtr`, effect/storage capability classes,
-  operator overloading, trait constants, `par reduce`, `FastF32`, GPU tiles.
-- **Packages**: no content hashes, `[override]`, isolation of conflicting versions, lock
-  files, or the store (`clever fetch`); dependencies are `path` entries.
-- **ABI**: programs use natural C structs (not the reference's byte layout); `cleverc lib`
-  wraps exports in the reference's (pointer, length) ABI by copying buffers in and out.
-- cleverc remains one package (`cleverc`) instead of `cleverc.lex` / `cleverc.parse` / …:
-  package resolution works now, but splitting the compiler's own sources was not done.
-
-Receipts in `receipts/`: `bootstrap.sha256`, `cleverc.proofs.json`, `bench.txt`,
-`cases_dev.txt`, `cases_stage2.txt`, `cases_asan_stage2.txt`, `errs.txt`, `app_sat.txt`,
-`app_json.txt`, `wasm.txt`.
+None of these rejects any of the 255 passing programs, cleverc's own sources or the six
+applications (cleverc checks its own 22.7k lines with them on every self-build); the
+reference's complete checking remains `--verify-with-lean`.

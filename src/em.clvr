@@ -78,10 +78,13 @@ const X_HASLAMBDA: U64 = 12u64 // the function being emitted contains a lambda (
 const X_TYDEPTH: U64 = 13u64  // nesting of ensureType (pending buffer element types)
 const X_RETSEC: U64 = 14u64   // the declared label of the current function's result (255: not checked)
 const X_PARBASE: U64 = 15u64  // inside a `par for` body: the number of locals declared outside it (0: none)
-const X_HASOPS: U64 = 16u64    // the program declares an `operator fun`
-const X_MARKER: U64 = 17u64    // the marker of the trait family in effect (`Codec<Scale>`: Scale), NONE
-const X_MOVE: U64 = 18u64     // the node an owned use moves out of its local instead of sharing
-const X_COUNT: U64 = 19u64
+const X_TASKRT: U64 = 16u64   // the task runtime (emit_conc.clvr) is in the helpers
+const X_SCOPE: U64 = 17u64    // inside `scope { .. }`: 1 + the tmp number of its live counter (0: none)
+const X_TRAPTXT: U64 = 18u64  // clv_trap_text (a trap whose reason is not in the runtime's table) is in the helpers
+const X_HASOPS: U64 = 19u64    // the program declares an `operator fun`
+const X_MARKER: U64 = 20u64    // the marker of the trait family in effect (`Codec<Scale>`: Scale), NONE
+const X_MOVE: U64 = 21u64     // the node an owned use moves out of its local instead of sharing
+const X_COUNT: U64 = 22u64
 
 // local modes
 const LM_VAL: U8 = 0u8       // an immutable local (C variable)

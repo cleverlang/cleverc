@@ -69,6 +69,8 @@ partial fun xMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mu
   val m = c.a1(n)
   val args = c.a2(n)
   val na = c.listLen(args)
+  // `X.records<R>(off, n)` read (emit_records.clvr)
+  if (isRecordsView(c, n)) { return xRecordsValue(c, e, d - 1u64, n, out) }
   // `Type.m(..)` forms
   if (c.kindOf(recv) == E_IDENT && e.findLocal(c.a0(recv)) == NONE.toU64()) {
     val tn = c.a0(recv)

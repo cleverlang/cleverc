@@ -81,6 +81,7 @@ partial fun emitInstance(c: &mut Ctx, e: &mut Em, d: U64, fi: U32) {
   e.regs[X_CURFI] = fi.toU64()
   e.regs[X_HASLAMBDA] = if (e.declHasLambda(c, decl)) 1u64 else 0u64
   e.regs[X_PARBASE] = 0u64
+  e.regs[X_SCOPE] = 0u64
   e.regs[X_RETSEC] = if (c.a3(decl) == NONE || typeHasParamNode(c, c.a5(decl), c.a3(decl), 16u64) || (c.flags(decl) & FL_HW) != 0u32) 255u64 else secOfType(c, e, c.a3(decl), 16u64).toU64()
   val isExtern = (c.flags(decl) & FL_EXTERN) != 0u32 && c.a4(decl) == NONE
   if (!isExtern && c.a4(decl) == NONE) {

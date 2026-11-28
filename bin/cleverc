@@ -287,6 +287,10 @@ case "$cmd" in
       # ThinLTO across the units (CLEVERC_LTO=0: off): cross-file inlining, as the reference's
       # single C file gets
       [ "${CLEVERC_LTO:-1}" != 0 ] && CFLAGS="$CFLAGS -flto=thin"
+      # the reference inlines small functions before clang sees them (its Flow inliner); a
+      # higher inlining threshold gets clang there across the units (CLEVERC_INLINE=0: clang's
+      # default)
+      [ "${CLEVERC_INLINE:-500}" != 0 ] && "$CC" --version 2>/dev/null | grep -q clang && CFLAGS="$CFLAGS -mllvm -inline-threshold=${CLEVERC_INLINE:-500}"
       (cd / && "$CORE" split $stdopt $files -o "$trel/") || exit $?
       cache=${CLEVERC_CACHE:-$HOME/.cache/cleverc}
       mkdir -p "$cache"

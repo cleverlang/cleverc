@@ -1,0 +1,958 @@
+package cleverc
+
+// `cleverc nat F -o F.natir`: the program as NatIR text (clever-nat's typed SSA IR, see
+// clever-nat docs/NATIR.md), compiled by `clever-nat compile-ir` to a native executable with
+// no clang and no LLVM. The input is WIR (wir.clvr), the same lowering the Wasm / JS backends
+// print (wir_lower.clvr):
+//   - WIR's linear memory is a 4 GiB region reserved at start-up; a WIR address (i32) is an
+//     offset into it: the native address is `membase + zext(addr)`. The data segment is a
+//     read-only global copied to address DATA_BASE by `__cb_init`.
+//   - a WIR local is a pre-SSA variable (`var #k`, `vget` / `vset`; clever-nat's mem2reg builds
+//     SSA); locals start at zero as in WebAssembly.
+//   - structured control flow becomes basic blocks: a `block` label branches to the block
+//     after it, a `loop` label to its head.
+//   - the global (the heap pointer), memory.size / memory.grow, memory.copy / memory.fill and
+//     traps are calls of the bridge runtime (rt/cbnat_rt.clvr, in clever-nat's runtime
+//     dialect), which also holds the `clever run` harness: argument parsing and result
+//     printing driven by a descriptor table (the Node runner's DESC / SIGS, natHarness below).
+
+// per-function emission state
+data Nx(
+  val body: Buf<U8>,       // the blocks of the function being emitted
+  val labBlk: Buf<U64>,    // WIR label -> NatIR block (branch target)
+  val regs: Buf<U64>
+)
+
+const NX_VAL: U64 = 0u64     // next value number
+const NX_BLK: U64 = 1u64     // next block number
+const NX_DEAD: U64 = 2u64    // 1: the current block is terminated
+const NX_MBVAR: U64 = 3u64   // the variable holding membase
+const NX_UNSUP: U64 = 4u64   // unsupported opcodes seen
+const NX_RETVT: U64 = 5u64   // the function's result type
+
+partial fun newNx(): Nx {
+  var r = Buf<U64>()
+  for (i in 0u64 until 8u64) { r.push(0u64) }
+  Nx(Buf<U8>(), Buf<U64>(), r)
+}
+
+partial fun natTy(out: &mut Buf<U8>, t: U8) {
+  if (t == VT_I32) { out.append(b"i32") }
+  else if (t == VT_I64) { out.append(b"i64") }
+  else if (t == VT_F32) { out.append(b"f32") }
+  else if (t == VT_F64) { out.append(b"f64") }
+  else if (t == 0x81u8) { out.append(b"i8") }
+  else if (t == 0x82u8) { out.append(b"i16") }
+  else { out.append(b"void") }
+}
+
+// a symbol-safe function name: @wN_name
+partial fun natFnName(out: &mut Buf<U8>, w: &Wir, f: U64) {
+  out.append(b"w")
+  appendU64(out, f)
+  out.append(b"_")
+  val nm = w.fnName.at(f)
+  for (i in 0u64 until nm.len) {
+    val ch = nm[i]
+    if (isIdentChar(ch)) { out.push(ch) } else { out.push(95u8) }
+  }
+}
+
+partial fun Nx.newVal(&mut this): U64 {
+  this.regs[NX_VAL] = this.regs[NX_VAL] + 1u64
+  this.regs[NX_VAL]
+}
+
+partial fun Nx.newBlk(&mut this): U64 {
+  this.regs[NX_BLK] = this.regs[NX_BLK] + 1u64
+  this.regs[NX_BLK]
+}
+
+// start block b (the previous one must be terminated)
+partial fun Nx.label(&mut this, b: U64) {
+  this.body.append(b"  b")
+  appendU64(this.body, b)
+  this.body.append(b":\n")
+  this.regs[NX_DEAD] = 0u64
+}
+
+// `    %N = ` for a new value N
+partial fun Nx.def(&mut this): U64 {
+  val v = this.newVal()
+  this.body.append(b"    %")
+  appendU64(this.body, v)
+  this.body.append(b" = ")
+  v
+}
+
+partial fun Nx.ref(&mut this, v: U64) {
+  this.body.append(b"%")
+  appendU64(this.body, v)
+}
+
+partial fun Nx.konst(&mut this, t: U8, bits: U64): U64 {
+  val v = this.def()
+  this.body.append(b"const ")
+  natTy(this.body, t)
+  this.body.append(b" #")
+  appendU64(this.body, bits)
+  this.body.push(10u8)
+  v
+}
+
+// %N = OP T %a[, %b]
+partial fun Nx.op2(&mut this, op: &Bytes, t: U8, a: U64, b: U64): U64 {
+  val v = this.def()
+  this.body.append(op)
+  this.body.push(32u8)
+  natTy(this.body, t)
+  this.body.push(32u8)
+  this.ref(a)
+  if (b != 0u64) {
+    this.body.append(b", ")
+    this.ref(b)
+  }
+  this.body.push(10u8)
+  v
+}
+
+partial fun Nx.op1(&mut this, op: &Bytes, t: U8, a: U64): U64 = this.op2(op, t, a, 0u64)
+
+// %N = icmp i1 CC %a, %b
+partial fun Nx.icmp(&mut this, cc: &Bytes, a: U64, b: U64): U64 {
+  val v = this.def()
+  this.body.append(b"icmp i1 ")
+  this.body.append(cc)
+  this.body.push(32u8)
+  this.ref(a)
+  this.body.append(b", ")
+  this.ref(b)
+  this.body.push(10u8)
+  v
+}
+
+partial fun Nx.fcmp(&mut this, cc: &Bytes, a: U64, b: U64): U64 {
+  val v = this.def()
+  this.body.append(b"fcmp i1 ")
+  this.body.append(cc)
+  this.body.push(32u8)
+  this.ref(a)
+  this.body.append(b", ")
+  this.ref(b)
+  this.body.push(10u8)
+  v
+}
+
+// an i32 0/1 from an i1
+partial fun Nx.b32(&mut this, c: U64): U64 = this.op1(b"zext", VT_I32, c)
+
+// an i1 from an i32 / i64 truth value
+partial fun Nx.truth(&mut this, x: U64, t: U8): U64 {
+  val z = this.konst(t, 0u64)
+  this.icmp(b"ne", x, z)
+}
+
+partial fun Nx.vget(&mut this, t: U8, k: U64): U64 {
+  val v = this.def()
+  this.body.append(b"vget ")
+  natTy(this.body, t)
+  this.body.append(b" #")
+  appendU64(this.body, k)
+  this.body.push(10u8)
+  v
+}
+
+partial fun Nx.vset(&mut this, k: U64, x: U64) {
+  this.body.append(b"    vset #")
+  appendU64(this.body, k)
+  this.body.push(32u8)
+  this.ref(x)
+  this.body.push(10u8)
+}
+
+// a call of a named function: the result value (0 for void)
+partial fun Nx.callNamed(&mut this, name: &Bytes, rt: U8, args: &Buf<U64>): U64 {
+  var v = 0u64
+  if (rt != VT_NONE) {
+    v = this.def()
+    this.body.append(b"call ")
+    natTy(this.body, rt)
+    this.body.append(b" @")
+  } else {
+    this.body.append(b"    call @")
+  }
+  this.body.append(name)
+  for (i in 0u64 until args.len) {
+    this.body.append(if (i == 0u64) b" " else b", ")
+    this.ref(args[i])
+  }
+  this.body.push(10u8)
+  v
+}
+
+partial fun Nx.br(&mut this, b: U64) {
+  this.body.append(b"    br b")
+  appendU64(this.body, b)
+  this.body.push(10u8)
+  this.regs[NX_DEAD] = 1u64
+}
+
+partial fun Nx.cbr(&mut this, c: U64, t: U64, f: U64) {
+  this.body.append(b"    cbr ")
+  this.ref(c)
+  this.body.append(b", b")
+  appendU64(this.body, t)
+  this.body.append(b", b")
+  appendU64(this.body, f)
+  this.body.push(10u8)
+  this.regs[NX_DEAD] = 1u64
+}
+
+// the native address of WIR address expression value a (i32) plus nothing: membase + zext(a)
+partial fun Nx.addr(&mut this, a: U64): U64 {
+  val z = this.op1(b"zext", VT_I64, a)
+  val mb = this.vget(VT_I64, this.regs[NX_MBVAR])
+  this.op2(b"add", VT_I64, mb, z)
+}
+
+partial fun Nx.load(&mut this, t: U8, p: U64, off: U64): U64 {
+  val v = this.def()
+  this.body.append(b"load ")
+  natTyRaw(this.body, t)
+  this.body.append(b" #")
+  appendU64(this.body, off)
+  this.body.push(32u8)
+  this.ref(p)
+  this.body.push(10u8)
+  v
+}
+
+partial fun Nx.store(&mut this, x: U64, p: U64, off: U64) {
+  this.body.append(b"    store #")
+  appendU64(this.body, off)
+  this.body.push(32u8)
+  this.ref(x)
+  this.body.append(b", ")
+  this.ref(p)
+  this.body.push(10u8)
+}
+
+// raw NatIR type codes for memory accesses: 1 i8, 2 i16, 3 i32, 4 i64, 5 f32, 6 f64
+partial fun natTyRaw(out: &mut Buf<U8>, t: U8) {
+  pickWordC(out, b"void i8 i16 i32 i64 f32 f64", t.toU64())
+}
+
+partial fun pickWordC(out: &mut Buf<U8>, words: &Bytes, k: U64) {
+  var i = 0u64
+  var n = 0u64
+  while (i < words.len) {
+    var j = i
+    while (j < words.len && words[j] != 32u8) { j = j + 1u64 }
+    if (n == k) {
+      for (q in i until j) { out.push(words[q]) }
+      return
+    }
+    n = n + 1u64
+    i = j + 1u64
+  }
+}
+
+const NR_I8: U8 = 1u8
+const NR_I16: U8 = 2u8
+const NR_I32: U8 = 3u8
+const NR_I64: U8 = 4u8
+const NR_F32: U8 = 5u8
+const NR_F64: U8 = 6u8
+
+
+// ---- expressions ------------------------------------------------------------------------------
+
+partial fun natExpr(w: &Wir, x: &mut Nx, n: U32): U64 {
+  if (n == NONE) { return x.konst(VT_I32, 0u64) }
+  val ni = n.toU64()
+  val k = w.nk[ni]
+  val t = w.nt[ni]
+  val v = w.nv[ni]
+  if (k == WK_CONST) { return x.konst(t, v) }
+  if (k == WK_LGET) { return x.vget(t, w.na[ni].toU64()) }
+  if (k == WK_GGET) {
+    var as = Buf<U64>()
+    as.push(x.konst(VT_I64, w.na[ni].toU64()))
+    val g = x.callNamed(b"__cb_gget", VT_I64, as)
+    return x.op1(b"trunc", VT_I32, g)
+  }
+  if (k == WK_LOAD) {
+    val a = natExpr(w, x, w.na[ni])
+    val p = x.addr(a)
+    val off = w.nc[ni].toU64()
+    if (v == OP_I32_LOAD) { return x.load(NR_I32, p, off) }
+    if (v == OP_I64_LOAD) { return x.load(NR_I64, p, off) }
+    if (v == OP_F32_LOAD) { return x.load(NR_F32, p, off) }
+    if (v == OP_F64_LOAD) { return x.load(NR_F64, p, off) }
+    if (v == OP_I32_LOAD8_U) { return x.op1(b"zext", VT_I32, x.load(NR_I8, p, off)) }
+    if (v == OP_I32_LOAD8_S) { return x.op1(b"sext", VT_I32, x.load(NR_I8, p, off)) }
+    if (v == OP_I32_LOAD16_U) { return x.op1(b"zext", VT_I32, x.load(NR_I16, p, off)) }
+    if (v == OP_I32_LOAD16_S) { return x.op1(b"sext", VT_I32, x.load(NR_I16, p, off)) }
+    x.regs[NX_UNSUP] = x.regs[NX_UNSUP] + 1u64
+    return x.konst(t, 0u64)
+  }
+  if (k == WK_BIN) {
+    val a = natExpr(w, x, w.na[ni])
+    val b = natExpr(w, x, w.nb[ni])
+    return natBin(x, v, t, a, b)
+  }
+  if (k == WK_UN) {
+    val a = natExpr(w, x, w.na[ni])
+    return natUn(x, v, t, a)
+  }
+  if (k == WK_CALL) {
+    var as = Buf<U64>()
+    val l = w.nb[ni]
+    for (i in 0u64 until w.listLen(l)) { as.push(natExpr(w, x, w.listAt(l, i))) }
+    var nm = Bytes()
+    natFnName(nm, w, w.na[ni].toU64())
+    val r = x.callNamed(nm, t, as)
+    if (t == VT_NONE) { return 0u64 }
+    return r
+  }
+  if (k == WK_SELECT) {
+    val a = natExpr(w, x, w.na[ni])
+    val b = natExpr(w, x, w.nb[ni])
+    val cv = natExpr(w, x, w.nc[ni])
+    val c = x.truth(cv, w.vt(w.nc[ni]))
+    val r = x.def()
+    x.body.append(b"select ")
+    natTy(x.body, t)
+    x.body.push(32u8)
+    x.ref(c)
+    x.body.append(b", ")
+    x.ref(a)
+    x.body.append(b", ")
+    x.ref(b)
+    x.body.push(10u8)
+    return r
+  }
+  if (k == WK_MEMSIZE) {
+    var as = Buf<U64>()
+    return x.op1(b"trunc", VT_I32, x.callNamed(b"__cb_memsize", VT_I64, as))
+  }
+  if (k == WK_MEMGROW) {
+    val a = natExpr(w, x, w.na[ni])
+    var as = Buf<U64>()
+    as.push(x.op1(b"zext", VT_I64, a))
+    return x.op1(b"trunc", VT_I32, x.callNamed(b"__cb_memgrow", VT_I64, as))
+  }
+  x.regs[NX_UNSUP] = x.regs[NX_UNSUP] + 1u64
+  if (t == VT_NONE) { return 0u64 }
+  x.konst(t, 0u64)
+}
+
+// shift amounts are taken modulo the width (WebAssembly)
+partial fun Nx.shamt(&mut this, t: U8, b: U64): U64 {
+  val m = this.konst(t, if (t == VT_I32) 31u64 else 63u64)
+  this.op2(b"and", t, b, m)
+}
+
+partial fun natBin(x: &mut Nx, op: U64, t: U8, a: U64, b: U64): U64 {
+  // integer arithmetic (i32 and i64 share the NatIR names)
+  if (op == OP_I32_ADD || op == OP_I64_ADD) { return x.op2(b"add", t, a, b) }
+  if (op == OP_I32_SUB || op == OP_I64_SUB) { return x.op2(b"sub", t, a, b) }
+  if (op == OP_I32_MUL || op == OP_I64_MUL) { return x.op2(b"mul", t, a, b) }
+  if (op == OP_I32_DIV_U || op == OP_I64_DIV_U) { return x.op2(b"udiv", t, a, b) }
+  if (op == OP_I64_DIV_S || op == 0x6Du64) { return x.op2(b"sdiv", t, a, b) }
+  if (op == OP_I32_REM_U || op == OP_I64_REM_U) { return x.op2(b"urem", t, a, b) }
+  if (op == OP_I64_REM_S || op == 0x6Fu64) { return x.op2(b"srem", t, a, b) }
+  if (op == OP_I32_AND || op == OP_I64_AND) { return x.op2(b"and", t, a, b) }
+  if (op == OP_I32_OR || op == OP_I64_OR) { return x.op2(b"or", t, a, b) }
+  if (op == OP_I32_XOR || op == OP_I64_XOR) { return x.op2(b"xor", t, a, b) }
+  if (op == OP_I32_SHL || op == OP_I64_SHL) { return x.op2(b"shl", t, a, x.shamt(t, b)) }
+  if (op == OP_I32_SHR_U || op == OP_I64_SHR_U) { return x.op2(b"lshr", t, a, x.shamt(t, b)) }
+  if (op == OP_I32_SHR_S || op == OP_I64_SHR_S) { return x.op2(b"ashr", t, a, x.shamt(t, b)) }
+  if (op == OP_I32_ROTL || op == OP_I64_ROTL) { return x.op2(b"rotl", t, a, x.shamt(t, b)) }
+  if (op == OP_I32_ROTR || op == OP_I64_ROTR) { return x.op2(b"rotr", t, a, x.shamt(t, b)) }
+  // comparisons: an i32 0 / 1
+  if (op == OP_I32_EQ || op == OP_I64_EQ) { return x.b32(x.icmp(b"eq", a, b)) }
+  if (op == OP_I32_NE || op == OP_I64_NE) { return x.b32(x.icmp(b"ne", a, b)) }
+  if (op == OP_I32_LT_S || op == OP_I64_LT_S) { return x.b32(x.icmp(b"slt", a, b)) }
+  if (op == OP_I32_LT_U || op == OP_I64_LT_U) { return x.b32(x.icmp(b"ult", a, b)) }
+  if (op == OP_I32_GT_S || op == OP_I64_GT_S) { return x.b32(x.icmp(b"sgt", a, b)) }
+  if (op == OP_I32_GT_U || op == OP_I64_GT_U) { return x.b32(x.icmp(b"ugt", a, b)) }
+  if (op == OP_I32_LE_S || op == OP_I64_LE_S) { return x.b32(x.icmp(b"sle", a, b)) }
+  if (op == OP_I32_LE_U || op == OP_I64_LE_U) { return x.b32(x.icmp(b"ule", a, b)) }
+  if (op == OP_I32_GE_S || op == OP_I64_GE_S) { return x.b32(x.icmp(b"sge", a, b)) }
+  if (op == OP_I32_GE_U || op == OP_I64_GE_U) { return x.b32(x.icmp(b"uge", a, b)) }
+  // floats (f64; the f32 opcodes are 0x5B.. / 0x92..)
+  if (op == OP_F64_ADD || op == 0x92u64) { return x.op2(b"fadd", t, a, b) }
+  if (op == OP_F64_SUB || op == 0x93u64) { return x.op2(b"fsub", t, a, b) }
+  if (op == OP_F64_MUL || op == 0x94u64) { return x.op2(b"fmul", t, a, b) }
+  if (op == OP_F64_DIV || op == 0x95u64) { return x.op2(b"fdiv", t, a, b) }
+  if (op == 0xA4u64 || op == 0x96u64) { return x.op2(b"fmin", t, a, b) }
+  if (op == 0xA5u64 || op == 0x97u64) { return x.op2(b"fmax", t, a, b) }
+  if (op == OP_F64_EQ || op == 0x5Bu64) { return x.b32(x.fcmp(b"eq", a, b)) }
+  if (op == OP_F64_NE || op == 0x5Cu64) { return x.b32(x.fcmp(b"ne", a, b)) }
+  if (op == OP_F64_LT || op == 0x5Du64) { return x.b32(x.fcmp(b"ult", a, b)) }
+  if (op == OP_F64_GT || op == 0x5Eu64) { return x.b32(x.fcmp(b"ugt", a, b)) }
+  if (op == OP_F64_LE || op == 0x5Fu64) { return x.b32(x.fcmp(b"ule", a, b)) }
+  if (op == OP_F64_GE || op == 0x60u64) { return x.b32(x.fcmp(b"uge", a, b)) }
+  x.regs[NX_UNSUP] = x.regs[NX_UNSUP] + 1u64
+  x.konst(t, 0u64)
+}
+
+partial fun natUn(x: &mut Nx, op: U64, t: U8, a: U64): U64 {
+  if (op == OP_I32_EQZ) { return x.b32(x.icmp(b"eq", a, x.konst(VT_I32, 0u64))) }
+  if (op == OP_I64_EQZ) { return x.b32(x.icmp(b"eq", a, x.konst(VT_I64, 0u64))) }
+  if (op == OP_I32_CLZ || op == OP_I64_CLZ) { return x.op1(b"clz", t, a) }
+  if (op == OP_I32_CTZ || op == OP_I64_CTZ) { return x.op1(b"ctz", t, a) }
+  if (op == OP_I32_POPCNT || op == OP_I64_POPCNT) { return x.op1(b"popcnt", t, a) }
+  if (op == OP_I32_WRAP_I64) { return x.op1(b"trunc", VT_I32, a) }
+  if (op == OP_I64_EXTEND_I32_S) { return x.op1(b"sext", VT_I64, a) }
+  if (op == OP_I64_EXTEND_I32_U) { return x.op1(b"zext", VT_I64, a) }
+  if (op == OP_I32_EXTEND8_S) { return x.op1(b"sext", VT_I32, x.op1(b"trunc", 0x81u8, a)) }
+  if (op == OP_I32_EXTEND16_S) { return x.op1(b"sext", VT_I32, x.op1(b"trunc", 0x82u8, a)) }
+  if (op == OP_I64_EXTEND32_S) { return x.op1(b"sext", VT_I64, x.op1(b"trunc", VT_I32, a)) }
+  if (op == OP_F64_NEG || op == 0x8Cu64) { return x.op1(b"fneg", t, a) }
+  if (op == OP_F64_SQRT || op == 0x91u64) { return x.op1(b"fsqrt", t, a) }
+  if (op == 0x99u64 || op == 0x8Bu64) { return x.op1(b"fabs", t, a) }
+  if (op == OP_F64_CONVERT_I64_S) { return x.op1(b"sitofp", t, a) }
+  if (op == OP_F64_CONVERT_I64_U) { return x.op1(b"uitofp", t, a) }
+  if (op == 0xB7u64) { return x.op1(b"sitofp", t, a) }       // f64.convert_i32_s
+  if (op == 0xB8u64) { return x.op1(b"uitofp", t, a) }       // f64.convert_i32_u
+  if (op == 0xB0u64 || op == 0xAEu64) { return x.op1(b"fptosi", t, a) }  // i64.trunc_f64_s / f32
+  if (op == 0xB1u64 || op == 0xAFu64) { return x.op1(b"fptoui", t, a) }
+  if (op == 0xAAu64 || op == 0xA8u64) { return x.op1(b"fptosi", t, a) }  // i32.trunc_f64_s / f32
+  if (op == 0xABu64 || op == 0xA9u64) { return x.op1(b"fptoui", t, a) }
+  if (op == 0xBBu64) { return x.op1(b"fpext", t, a) }        // f64.promote_f32
+  if (op == 0xB6u64) { return x.op1(b"fptrunc", t, a) }      // f32.demote_f64
+  if (op == OP_I64_REINTERPRET_F64 || op == OP_F64_REINTERPRET_I64 || op == 0xBCu64 || op == 0xBEu64) {
+    return x.op1(b"bitcast", t, a)
+  }
+  x.regs[NX_UNSUP] = x.regs[NX_UNSUP] + 1u64
+  x.konst(t, 0u64)
+}
+
+// ---- statements -------------------------------------------------------------------------------
+
+partial fun natList(w: &Wir, x: &mut Nx, l: U32) {
+  for (i in 0u64 until w.listLen(l)) {
+    // code after a branch / return / trap in the same list is unreachable
+    if (x.regs[NX_DEAD] != 0u64) { return }
+    natStmt(w, x, w.listAt(l, i))
+  }
+}
+
+partial fun Nx.setLab(&mut this, l: U32, b: U64) {
+  val li = l.toU64()
+  while (this.labBlk.len <= li) { this.labBlk.push(0u64) }
+  this.labBlk[li] = b
+}
+
+partial fun natTrap(x: &mut Nx, code: U64) {
+  var as = Buf<U64>()
+  as.push(x.konst(VT_I64, code))
+  val r = x.callNamed(b"__cb_trap", VT_NONE, as)
+  x.body.append(b"    trap #5\n")
+  x.regs[NX_DEAD] = 1u64
+}
+
+partial fun natStmt(w: &Wir, x: &mut Nx, n: U32) {
+  if (n == NONE) { return }
+  val ni = n.toU64()
+  val k = w.nk[ni]
+  val a = w.na[ni]
+  val b = w.nb[ni]
+  val cc = w.nc[ni]
+  if (k == WK_LSET) {
+    val v = natExpr(w, x, b)
+    x.vset(a.toU64(), v)
+  } else if (k == WK_GSET) {
+    val v = natExpr(w, x, b)
+    var as = Buf<U64>()
+    as.push(x.konst(VT_I64, a.toU64()))
+    as.push(if (w.vt(b) == VT_I32) x.op1(b"zext", VT_I64, v) else v)
+    val r = x.callNamed(b"__cb_gset", VT_NONE, as)
+  } else if (k == WK_STORE) {
+    val av = natExpr(w, x, a)
+    val v = natExpr(w, x, b)
+    val p = x.addr(av)
+    val op = w.nv[ni]
+    val off = cc.toU64()
+    if (op == OP_I32_STORE8) { x.store(x.op1(b"trunc", 0x81u8, v), p, off) }
+    else if (op == OP_I32_STORE16) { x.store(x.op1(b"trunc", 0x82u8, v), p, off) }
+    else { x.store(v, p, off) }
+  } else if (k == WK_BLOCK) {
+    val after = x.newBlk()
+    x.setLab(b, after)
+    natList(w, x, a)
+    if (x.regs[NX_DEAD] == 0u64) { x.br(after) }
+    x.label(after)
+  } else if (k == WK_LOOP) {
+    val head = x.newBlk()
+    x.setLab(b, head)
+    x.br(head)
+    x.label(head)
+    natList(w, x, a)
+    // falling off the end of a loop body leaves the loop
+    if (x.regs[NX_DEAD] == 0u64) {
+      val after = x.newBlk()
+      x.br(after)
+      x.label(after)
+    }
+  } else if (k == WK_IF) {
+    val cv = natExpr(w, x, a)
+    val c = x.truth(cv, w.vt(a))
+    val bt = x.newBlk()
+    val be = x.newBlk()
+    val after = x.newBlk()
+    val hasElse = cc != NONE && w.listLen(cc) > 0u64
+    x.cbr(c, bt, if (hasElse) be else after)
+    x.label(bt)
+    natList(w, x, b)
+    if (x.regs[NX_DEAD] == 0u64) { x.br(after) }
+    if (hasElse) {
+      x.label(be)
+      natList(w, x, cc)
+      if (x.regs[NX_DEAD] == 0u64) { x.br(after) }
+    }
+    x.label(after)
+  } else if (k == WK_BR) {
+    x.br(x.labBlk[a.toU64()])
+  } else if (k == WK_BRIF) {
+    val cv = natExpr(w, x, b)
+    val c = x.truth(cv, w.vt(b))
+    val cont = x.newBlk()
+    x.cbr(c, x.labBlk[a.toU64()], cont)
+    x.label(cont)
+  } else if (k == WK_RET) {
+    if (a != NONE) {
+      val v = natExpr(w, x, a)
+      x.body.append(b"    ret ")
+      x.ref(v)
+      x.body.push(10u8)
+    } else if (x.regs[NX_RETVT] != 0u64) {
+      // a value-returning function returning nothing: a zero of its type (unreachable in typed code)
+      val z = x.konst(x.regs[NX_RETVT].truncU8(), 0u64)
+      x.body.append(b"    ret ")
+      x.ref(z)
+      x.body.push(10u8)
+    } else {
+      x.body.append(b"    ret\n")
+    }
+    x.regs[NX_DEAD] = 1u64
+  } else if (k == WK_TRAP) {
+    natTrap(x, w.nv[ni])
+  } else if (k == WK_DROP) {
+    val v = natExpr(w, x, a)
+  } else if (k == WK_MEMCOPY || k == WK_MEMFILL) {
+    val d = natExpr(w, x, a)
+    val s = natExpr(w, x, b)
+    val ln = natExpr(w, x, cc)
+    var as = Buf<U64>()
+    as.push(x.op1(b"zext", VT_I64, d))
+    as.push(x.op1(b"zext", VT_I64, s))
+    as.push(x.op1(b"zext", VT_I64, ln))
+    val r = x.callNamed(if (k == WK_MEMCOPY) b"__cb_memmove" else b"__cb_memfill", VT_NONE, as)
+  } else {
+    // an expression as a statement (a call)
+    val v = natExpr(w, x, n)
+  }
+}
+
+// ---- functions and the module -----------------------------------------------------------------
+
+partial fun natFunction(w: &Wir, f: U64, out: &mut Buf<U8>): U64 {
+  var x = newNx()
+  val ps = w.fnParams[f]
+  val ls = w.fnLocals[f]
+  val rt = w.fnRet[f]
+  x.regs[NX_RETVT] = rt.toU64()
+  out.append(b"fun @")
+  natFnName(out, w, f)
+  out.push(40u8)
+  for (i in 0u64 until w.listLen(ps)) {
+    if (i > 0u64) { out.append(b", ") }
+    natTy(out, w.listAt(ps, i).truncU8())
+  }
+  out.append(b"): ")
+  natTy(out, rt)
+  out.append(b" {\n")
+  // variables: the WIR locals, then membase
+  val nl = w.listLen(ls)
+  for (i in 0u64 until nl) {
+    out.append(b"  var #")
+    appendU64(out, i)
+    out.push(32u8)
+    natTy(out, w.listAt(ls, i).truncU8())
+    out.push(10u8)
+  }
+  x.regs[NX_MBVAR] = nl
+  out.append(b"  var #")
+  appendU64(out, nl)
+  out.append(b" i64\n")
+  // the entry block: parameters, zeroed locals, membase
+  x.label(0u64)
+  val np = w.listLen(ps)
+  for (i in 0u64 until np) {
+    val v = x.def()
+    x.body.append(b"param ")
+    natTy(x.body, w.listAt(ps, i).truncU8())
+    x.body.append(b" #")
+    appendU64(x.body, i)
+    x.body.push(10u8)
+    x.vset(i, v)
+  }
+  for (i in np until nl) { x.vset(i, x.konst(w.listAt(ls, i).truncU8(), 0u64)) }
+  var noArgs = Buf<U64>()
+  x.vset(nl, x.callNamed(b"__cb_membase", VT_I64, noArgs))
+  natList(w, x, w.fnBody[f])
+  if (x.regs[NX_DEAD] == 0u64) {
+    if (rt == VT_NONE) { x.body.append(b"    ret\n") }
+    else {
+      // falling off the end of a value-returning function: unreachable in WIR from typed code
+      natTrap(x, TR_UNREACH)
+    }
+  }
+  out.append(x.body)
+  out.append(b"}\n")
+  x.regs[NX_UNSUP]
+}
+
+partial fun appendHexBytes(out: &mut Buf<U8>, b: &Bytes) {
+  for (i in 0u64 until b.len) { appendHex2(out, b[i]) }
+}
+
+// a read-only global: `global #id align 16 hex "..."`
+partial fun natGlobal(out: &mut Buf<U8>, id: U64, bytes: &Bytes) {
+  out.append(b"global #")
+  appendU64(out, id)
+  out.append(b" align 16 hex ")
+  out.push(34u8)
+  appendHexBytes(out, bytes)
+  if (bytes.len == 0u64) { out.append(b"00") }
+  out.push(34u8)
+  out.push(10u8)
+}
+
+const NG_DATA: U64 = 0u64      // the data segment
+const NG_DESC: U64 = 1u64      // the harness descriptor table
+const NG_NAMES: U64 = 2u64     // the harness name pool
+
+// the whole module: globals, the WIR functions, the entry
+partial fun natModule(c: &mut Ctx, e: &mut Em, lw: &Lw, harness: Bool, out: &mut Buf<U8>): U64 {
+  out.append(b"; NatIR generated by cleverc (cleverc nat): WIR -> NatIR, linear memory at membase\n")
+  natGlobal(out, NG_DATA, lw.w.dataSeg)
+  var unsup = 0u64
+  var fns = Buf<U8>()
+  for (f in 0u64 until lw.w.fnRet.len) {
+    if (lw.w.fnBody[f] != NONE) { unsup = unsup + natFunction(lw.w, f, fns) }
+  }
+  var hd = Bytes()
+  var hn = Bytes()
+  var entry = Bytes()
+  if (harness) { natHarness(c, e, lw, hd, hn, entry) } else { natExeEntry(c, e, lw, entry) }
+  natGlobal(out, NG_DESC, hd)
+  natGlobal(out, NG_NAMES, hn)
+  out.append(fns)
+  out.append(entry)
+  unsup
+}
+
+// `__nat_start` prologue: the linear memory and the data segment
+partial fun natInitText(w: &Wir, x: &mut Nx) {
+  val heapBase = ((DATA_BASE + w.dataSeg.len + 15u64) / 16u64) * 16u64
+  var as = Buf<U64>()
+  val gd = x.def()
+  x.body.append(b"gaddr i64 #0\n")
+  as.push(gd)
+  as.push(x.konst(VT_I64, w.dataSeg.len))
+  as.push(x.konst(VT_I64, heapBase))
+  as.push(x.konst(VT_I64, heapBase / 65536u64 + 2u64))
+  val r = x.callNamed(b"__cb_init", VT_NONE, as)
+}
+
+// an executable: main(io) (or main()) called after the runtime is set up
+partial fun natExeEntry(c: &mut Ctx, e: &mut Em, lw: &Lw, out: &mut Buf<U8>) {
+  var x = newNx()
+  out.append(b"fun @__nat_start(i64, i64): i64 {\n")
+  x.label(0u64)
+  val argc = x.def()
+  x.body.append(b"param i64 #0\n")
+  val argv = x.def()
+  x.body.append(b"param i64 #1\n")
+  natInitText(lw.w, x)
+  var as0 = Buf<U64>()
+  as0.push(argc)
+  as0.push(argv)
+  val r0 = x.callNamed(b"__cb_set_args", VT_NONE, as0)
+  // the root function named `main`
+  var mf = NONE
+  for (fi in 0u64 until e.fiNode.len) {
+    if (fi < lw.fiFn.len && lw.fiFn[fi] != NONE && c.symIs(c.a0(e.fiNode[fi]), b"main")) { mf = lw.fiFn[fi] }
+  }
+  if (mf == NONE) {
+    natTrap(x, TR_UNREACH)
+  } else {
+    var as = Buf<U64>()
+    val ps = lw.w.fnParams[mf.toU64()]
+    for (i in 0u64 until lw.w.listLen(ps)) { as.push(x.konst(lw.w.listAt(ps, i).truncU8(), 0u64)) }
+    var nm = Bytes()
+    natFnName(nm, lw.w, mf.toU64())
+    val rt = lw.w.fnRet[mf.toU64()]
+    val r = x.callNamed(nm, rt, as)
+    var code = 0u64
+    if (rt == VT_I32) { code = x.op1(b"zext", VT_I64, r) }
+    else if (rt == VT_I64) { code = r }
+    else { code = x.konst(VT_I64, 0u64) }
+    var fa = Buf<U64>()
+    val fl = x.callNamed(b"__cb_flush", VT_NONE, fa)
+    x.body.append(b"    ret ")
+    x.ref(code)
+    x.body.push(10u8)
+  }
+  out.append(x.body)
+  out.append(b"}\n")
+}
+
+// ---- the `clever run` harness: descriptors and the dispatching entry ---------------------------
+// Descriptor table (global NG_DESC, little-endian U32 words): [D][off_0 .. off_D-1][words...];
+// desc d's words start at word 1 + D + off_d:
+//   0 ?   1 Bool   2 Unit   3 U<w> (w)   4 I<w> (w)   5 Bytes   6 String   7 Buf (e)
+//   8 Array (e)   9 T? (e)   10 Result (o, r)   11 tuple (n, f..)   12 record (nameOff, nameLen,
+//   n, f..)   13 enum (nameOff, nameLen, boxed, nv, then per variant: nameOff, nameLen, nf, f..)
+// Names live in global NG_NAMES.
+
+data Nd(val keys: Buf<U32>, val off: Buf<U64>, val words: Buf<U32>, val names: Bytes)
+
+partial fun newNd(): Nd = Nd(Buf<U32>(), Buf<U64>(), Buf<U32>(), Bytes())
+
+partial fun Nd.name(&mut this, s: &Bytes, ws: &mut Buf<U32>) {
+  ws.push(this.names.len.truncU32())
+  ws.push(s.len.truncU32())
+  this.names.append(s)
+}
+
+partial fun natDesc(c: &mut Ctx, e: &mut Em, t: U32, nd: &mut Nd, depth: U64): U64 {
+  for (i in 0u64 until nd.keys.len) {
+    if (nd.keys[i] == t) { return i }
+  }
+  val id = nd.keys.len
+  nd.keys.push(t)
+  nd.off.push(0u64)
+  var ws = Buf<U32>()
+  val k = e.tk(t)
+  if (depth == 0u64) { ws.push(0u32) }
+  else if (t == TY_BOOL) { ws.push(1u32) }
+  else if (t == TY_UNIT || t == TY_NEVER) { ws.push(2u32) }
+  else if (isUnsignedTy(t)) {
+    ws.push(3u32)
+    ws.push(intBits(t).truncU32())
+  } else if (isSignedTy(t)) {
+    ws.push(4u32)
+    ws.push(intBits(t).truncU32())
+  } else if (t == TY_BYTES) { ws.push(5u32) }
+  else if (t == TY_STRING) { ws.push(6u32) }
+  else if (k == K_BUF || k == K_ARRAY) {
+    val ed = natDesc(c, e, e.ta(t), nd, depth - 1u64)
+    ws.push(if (k == K_BUF) 7u32 else 8u32)
+    ws.push(ed.truncU32())
+  } else if (k == K_OPT) {
+    val ed = natDesc(c, e, e.ta(t), nd, depth - 1u64)
+    ws.push(9u32)
+    ws.push(ed.truncU32())
+  } else if (k == K_RESULT) {
+    val o = natDesc(c, e, e.ta(t), nd, depth - 1u64)
+    val r = natDesc(c, e, e.tb(t), nd, depth - 1u64)
+    ws.push(10u32)
+    ws.push(o.truncU32())
+    ws.push(r.truncU32())
+  } else if (k == K_TUPLE || k == K_DATA) {
+    var cts = Buf<U32>()
+    compTypes(c, e, t, 0u64, cts)
+    var ids = Buf<U32>()
+    for (i in 0u64 until cts.len) { ids.push(natDesc(c, e, cts[i], nd, depth - 1u64).truncU32()) }
+    if (k == K_TUPLE) { ws.push(11u32) } else {
+      ws.push(12u32)
+      var nm = Bytes()
+      c.appendDeclName(nm, e.ta(t))
+      nd.name(nm, ws)
+    }
+    ws.push(ids.len.truncU32())
+    for (i in 0u64 until ids.len) { ws.push(ids[i]) }
+  } else if (k == K_ENUM) {
+    val ed = e.ta(t)
+    var vws = Buf<U32>()
+    val vs = c.a1(ed)
+    for (vi in 0u64 until c.listLen(vs)) {
+      var vn = Bytes()
+      c.appendSym(vn, c.a0(c.listAt(vs, vi)))
+      nd.name(vn, vws)
+      var cts = Buf<U32>()
+      compTypes(c, e, t, vi, cts)
+      vws.push(cts.len.truncU32())
+      for (i in 0u64 until cts.len) { vws.push(natDesc(c, e, cts[i], nd, depth - 1u64).truncU32()) }
+    }
+    ws.push(13u32)
+    var nm = Bytes()
+    c.appendDeclName(nm, ed)
+    nd.name(nm, ws)
+    ws.push(if (isBoxedE(c, e, t)) 1u32 else 0u32)
+    ws.push(c.listLen(vs).truncU32())
+    for (i in 0u64 until vws.len) { ws.push(vws[i]) }
+  } else { ws.push(0u32) }
+  nd.off[id] = nd.words.len
+  for (i in 0u64 until ws.len) { nd.words.push(ws[i]) }
+  id
+}
+
+partial fun pushU32LE(out: &mut Buf<U8>, v: U64) {
+  out.push((v & 255u64).truncU8())
+  out.push(((v >> 8u64) & 255u64).truncU8())
+  out.push(((v >> 16u64) & 255u64).truncU8())
+  out.push(((v >> 24u64) & 255u64).truncU8())
+}
+
+// the descriptor kind of desc d (as natDesc pushed it first)
+partial fun Nd.kindOf(&this, d: U64): U32 = this.words[this.off[d]]
+
+// `ret 0` from __nat_start (after flushing the output)
+partial fun natRet0(x: &mut Nx) {
+  var fa = Buf<U64>()
+  val fl = x.callNamed(b"__cb_flush", VT_NONE, fa)
+  val z = x.konst(VT_I64, 0u64)
+  x.body.append(b"    ret ")
+  x.ref(z)
+  x.body.push(10u8)
+  x.regs[NX_DEAD] = 1u64
+}
+
+// the harness entry: `PROG fn args...` parses the arguments of exported function fn by their
+// descriptors, calls it, and prints the result (and the &mut parameters) as `clever run` does
+partial fun natHarness(c: &mut Ctx, e: &mut Em, lw: &Lw, descOut: &mut Buf<U8>, namesOut: &mut Buf<U8>, out: &mut Buf<U8>) {
+  var nd = newNd()
+  var x = newNx()
+  out.append(b"fun @__nat_start(i64, i64): i64 {\n")
+  x.label(0u64)
+  val argc = x.def()
+  x.body.append(b"param i64 #0\n")
+  val argv = x.def()
+  x.body.append(b"param i64 #1\n")
+  natInitText(lw.w, x)
+  var as0 = Buf<U64>()
+  as0.push(argc)
+  as0.push(argv)
+  val r0 = x.callNamed(b"__cb_set_args", VT_NONE, as0)
+  var gs = Buf<U64>()
+  val gdv = x.def()
+  x.body.append(b"gaddr i64 #1\n")
+  gs.push(gdv)
+  val gnm = x.def()
+  x.body.append(b"gaddr i64 #2\n")
+  gs.push(gnm)
+  val r1 = x.callNamed(b"__cb_set_tables", VT_NONE, gs)
+  for (fi in 0u64 until e.fiNode.len) {
+    val decl = e.fiNode[fi]
+    if (fi < lw.fiFn.len && lw.fiFn[fi] != NONE && lw.w.fnExport[lw.fiFn[fi].toU64()] == 1u8) {
+      val wf = lw.fiFn[fi].toU64()
+      // if (argv[1] == name) { ... } else next
+      var nm = Bytes()
+      c.appendSym(nm, c.a0(decl))
+      var na = Buf<U64>()
+      na.push(x.konst(VT_I64, nd.names.len))
+      na.push(x.konst(VT_I64, nm.len))
+      nd.names.append(nm)
+      val isIt = x.callNamed(b"__cb_fn_is", VT_I64, na)
+      val bcall = x.newBlk()
+      val bnext = x.newBlk()
+      x.cbr(x.truth(isIt, VT_I64), bcall, bnext)
+      x.label(bcall)
+      val ps = c.a2(decl)
+      val np = c.listLen(ps)
+      var ca = Buf<U64>()
+      ca.push(x.konst(VT_I64, np))
+      val okc = x.callNamed(b"__cb_argc_is", VT_I64, ca)
+      val bargs = x.newBlk()
+      val bbad = x.newBlk()
+      x.cbr(x.truth(okc, VT_I64), bargs, bbad)
+      x.label(bbad)
+      natRet0(x)
+      x.label(bargs)
+      // the arguments (Unit parameters take no WIR argument)
+      var args = Buf<U64>()
+      var cellV = Buf<U64>()
+      var cellD = Buf<U64>()
+      var cellObj = Buf<U64>()
+      var cellNm = Buf<U64>()
+      var cellNl = Buf<U64>()
+      val wps = lw.w.fnParams[wf]
+      var wi = 0u64
+      for (i in 0u64 until np) {
+        val p = c.listAt(ps, i)
+        val pt = paramTy(c, e, LD, decl, NONE, i)
+        val d = natDesc(c, e, pt, nd, 24u64)
+        if (nd.kindOf(d) != 2u32) {
+          var aa = Buf<U64>()
+          aa.push(x.konst(VT_I64, d))
+          aa.push(x.konst(VT_I64, i + 2u64))
+          var v = x.callNamed(b"__cb_arg", VT_I64, aa)
+          val mode = c.a1(p)
+          // 0 own, 1 &, 2 &mut in place (object pointer), 3 &mut through a cell
+          val md = if (mode == 2u32 && !inPlace(c, e, pt)) 3u64 else mode.toU64()
+          if (md == 3u64) {
+            var cl = Buf<U64>()
+            cl.push(x.konst(VT_I64, d))
+            cl.push(v)
+            v = x.callNamed(b"__cb_cell", VT_I64, cl)
+          }
+          if (md == 2u64 || md == 3u64) {
+            cellV.push(v)
+            cellD.push(d)
+            cellObj.push(if (md == 2u64) 1u64 else 0u64)
+            var pn = Bytes()
+            c.appendSym(pn, c.a0(p))
+            cellNm.push(nd.names.len)
+            cellNl.push(pn.len)
+            nd.names.append(pn)
+          }
+          val pvt = if (wi < lw.w.listLen(wps)) lw.w.listAt(wps, wi).truncU8() else VT_I64
+          args.push(if (pvt == VT_I32) x.op1(b"trunc", VT_I32, v) else v)
+          wi = wi + 1u64
+        }
+      }
+      var fnm = Bytes()
+      natFnName(fnm, lw.w, wf)
+      val rvt = lw.w.fnRet[wf]
+      val r = x.callNamed(fnm, rvt, args)
+      val rtt = retTy(c, e, LD, fi.truncU32())
+      val rd = natDesc(c, e, rtt, nd, 24u64)
+      var sa = Buf<U64>()
+      sa.push(x.konst(VT_I64, rd))
+      if (rvt == VT_I32) { sa.push(x.op1(b"zext", VT_I64, r)) }
+      else if (rvt == VT_I64) { sa.push(r) }
+      else { sa.push(x.konst(VT_I64, 0u64)) }
+      val rs = x.callNamed(b"__cb_show_top", VT_NONE, sa)
+      for (q in 0u64 until cellV.len) {
+        var sc = Buf<U64>()
+        sc.push(x.konst(VT_I64, cellD[q]))
+        sc.push(x.konst(VT_I64, cellNm[q]))
+        sc.push(x.konst(VT_I64, cellNl[q]))
+        sc.push(cellV[q])
+        sc.push(x.konst(VT_I64, cellObj[q]))
+        val rc = x.callNamed(b"__cb_show_cell", VT_NONE, sc)
+      }
+      var nl0 = Buf<U64>()
+      val rn = x.callNamed(b"__cb_newline", VT_NONE, nl0)
+      natRet0(x)
+      x.label(bnext)
+    }
+  }
+  var nf = Buf<U64>()
+  val r2 = x.callNamed(b"__cb_no_fn", VT_NONE, nf)
+  natRet0(x)
+  out.append(x.body)
+  out.append(b"}\n")
+  // the tables
+  val nD = nd.keys.len
+  pushU32LE(descOut, nD)
+  for (i in 0u64 until nD) { pushU32LE(descOut, nd.off[i]) }
+  for (i in 0u64 until nd.words.len) { pushU32LE(descOut, nd.words[i].toU64()) }
+  namesOut.append(nd.names)
+}

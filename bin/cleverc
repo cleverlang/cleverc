@@ -231,6 +231,31 @@ case "$cmd" in
   wasm) case " $flags " in *" --direct "*) cmd=wasm-direct; stdopt=$(printf '%s' "$stdopt" | sed 's/ --direct//');; *) echo "cleverc wasm: only --direct (no clang) is built in; the LLVM route is scripts/wasm_selfhost.sh" >&2; exit 2;; esac;;
   harness-js) cmd=js;;
 esac
+# the native backend through clever-nat, with no clang and no LLVM anywhere:
+#   cleverc build|exe --backend=nat FILE... -o PROG     (executable of main)
+#   cleverc harness --backend=nat FILE -o PROG          (`clever run`-style test driver)
+# the core writes PROG.natir (src/emit_nat.clvr); clever-nat compiles it to a signed Mach-O
+# (arm64) / static ELF64 (x86-64; --target x64). NAT_COMPILE_IR names the NatIR compiler
+# (default: out/natir-core, clever-nat's optimizer and backends with the bridge's NatIR loader,
+# scripts/build_natir_core.sh); NAT_RT the runtime source (default out/nat-rt.clvr).
+case " $flags " in *" --backend=nat "*)
+  case "$cmd" in exe|build|harness) ;; *) echo "cleverc: --backend=nat applies to build, exe and harness" >&2; exit 2;; esac
+  [ -n "$out" ] || { echo "cleverc: missing -o PROG" >&2; exit 2; }
+  natsub=nat; [ "$cmd" = harness ] && natsub=nat-harness
+  ntgt=""; case " $flags " in *" --target=x64 "*) ntgt="--target x64";; esac
+  nopt="-O2"; case " $flags " in *" -O0 "*|*" --nat-O0 "*) nopt="-O0";; *" --nat-O1 "*) nopt="-O1";; esac
+  stdopt=$(printf '%s' "$stdopt" | sed 's/ --backend=nat//; s/ --target=x64//; s/ --nat-O[012]//')
+  NATC=${NAT_COMPILE_IR:-$here/out/natir-core}
+  NRT=${NAT_RT:-$here/out/nat-rt.clvr}
+  relv "$out.natir"; nir=$R
+  (cd / && "$CORE" $natsub $stdopt $files -o "$nir") || exit $?
+  relv "$out"; nout=$R
+  relv "$NRT"; nrt=$R
+  (cd / && "$NATC" compile-ir "$nir" -o "$nout" --rt "$nrt" $ntgt $nopt) || exit $?
+  chmod +x "$out"
+  [ -n "$CLEVERC_KEEP_NATIR" ] || rm -f "$out.natir"
+  exit 0;;
+esac
 # `c F --require-noabort`: a library (no `main`) is checked and emitted as `lib` C
 if [ "$cmd" = c ]; then
   case " $flags " in *" --require-noabort "*)

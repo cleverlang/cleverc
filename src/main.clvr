@@ -146,7 +146,7 @@ partial fun main(io: Io): U8 {
   if (ctx.fName.len > 0u64) {
     ctx.addSource(b"<prelude>", preludeSource())
     // the direct backends' 128-bit runtime (wir_rt128.clvr)
-    if (bytesEq(cmd, b"js") || bytesEq(cmd, b"wasm-direct")) { ctx.addSource(b"<wir-rt128>", wirRt128Source()) }
+    if (bytesEq(cmd, b"js") || bytesEq(cmd, b"wasm-direct") || bytesEq(cmd, b"nat") || bytesEq(cmd, b"nat-harness")) { ctx.addSource(b"<wir-rt128>", wirRt128Source()) }
     // the reference's intrinsic prelude (Clever/Prelude): reference implementations of the
     // hardware intrinsics, as source
     if (preludeDir.len > 0u64) {
@@ -189,7 +189,8 @@ partial fun main(io: Io): U8 {
   }
   if (bytesEq(cmd, b"secrets")) { mode = MODE_LIB }
   if (bytesEq(cmd, b"checks")) { mode = MODE_CHECK }
-  if (bytesEq(cmd, b"harness") || bytesEq(cmd, b"wasm-direct") || bytesEq(cmd, b"js")) { mode = MODE_HARNESS }
+  if (bytesEq(cmd, b"harness") || bytesEq(cmd, b"wasm-direct") || bytesEq(cmd, b"js") || bytesEq(cmd, b"nat-harness")) { mode = MODE_HARNESS }
+  if (bytesEq(cmd, b"nat")) { mode = MODE_EXE }
   if (bytesEq(cmd, b"lib")) { mode = MODE_LIB }
   if (!bytesEq(cmd, b"check") && !bytesEq(cmd, b"checks") && mode == MODE_CHECK) {
     io.err.println(b"cleverc: unknown command")
@@ -225,6 +226,37 @@ partial fun main(io: Io): U8 {
     appendU64(m, em.fiNode.len)
     m.append(b" functions")
     io.out.println(m)
+    return 0u8
+  }
+  // the native backend through clever-nat (emit_nat.clvr): NatIR text, no clang
+  if (bytesEq(cmd, b"nat") || bytesEq(cmd, b"nat-harness")) {
+    if (out.len == 0u64) {
+      io.err.println(b"cleverc: missing -o OUT")
+      return 2u8
+    }
+    var lw = newLw()
+    lowerProgram(ctx, em, lw)
+    if (lw.unsup.len > 0u64) {
+      var m = Bytes()
+      m.append(b"cleverc: warning: ")
+      appendU64(m, lw.regs[LR_ERRS])
+      m.append(b" construct(s) not lowered by the native backend (the functions trap if called); first: ")
+      m.append(lw.unsup)
+      io.err.println(m)
+    }
+    var txt = Bytes()
+    val nu = natModule(ctx, em, lw, bytesEq(cmd, b"nat-harness"), txt)
+    if (nu > 0u64) {
+      var m = Bytes()
+      m.append(b"cleverc: warning: ")
+      appendU64(m, nu)
+      m.append(b" WIR operation(s) without a NatIR form")
+      io.err.println(m)
+    }
+    if (!writeFile(io.fs, out, txt)) {
+      io.err.println(b"cleverc: cannot write the output")
+      return 2u8
+    }
     return 0u8
   }
   // the direct backends (wir_lower.clvr, emit_wasm_direct.clvr, emit_js.clvr)

@@ -1,0 +1,853 @@
+// cleverc's native bridge runtime: appended to clever-nat's rt/natrt.clvr and compiled by
+// clever-nat itself (its runtime dialect: functions named `__*` may use `__peek*`, `__poke*`,
+// `__syscall`, `__global`). It serves the NatIR that `cleverc nat` / `cleverc nat-harness`
+// emit (src/emit_nat.clvr):
+//   - the linear memory of the WIR program: a 4 GiB region; a WIR address is an offset into it
+//   - the WIR globals, memory.size / memory.grow, memory.copy / memory.fill, traps
+//   - the `clever run` harness (a port of the Node runner of `cleverc wasm --direct`): argument
+//     parsing and result printing driven by the descriptor table of emit_nat.clvr
+// Runtime globals (8 bytes each): 16 membase, 17 pages, 18.. WIR globals, 30 argc, 31 argv,
+// 32 descriptor table, 33 name pool.
+
+fun __cb_g(k: U64): U64 = __peek64(__global(k))
+
+fun __cb_init(data: U64, n: U64, heapBase: U64, pages: U64) {
+  val mb = __rt_alloc(4295032832u64)
+  __poke64(__global(16), mb)
+  __rt_copy(mb + 1024, data, n)
+  __poke64(__global(17), pages)
+  __poke64(__global(18), heapBase)
+}
+
+fun __cb_membase(): U64 = __peek64(__global(16))
+fun __cb_gget(i: U64): U64 = __peek64(__global(18 + i))
+fun __cb_gset(i: U64, v: U64) { __poke64(__global(18 + i), v) }
+fun __cb_memsize(): U64 = __peek64(__global(17))
+
+fun __cb_memgrow(n: U64): U64 {
+  val old = __peek64(__global(17))
+  if (old + n > 65536) { return 0xFFFFFFFFu64 }
+  __poke64(__global(17), old + n)
+  old
+}
+
+fun __cb_memmove(d0: U64, s0: U64, n: U64) {
+  val mb = __peek64(__global(16))
+  val d = mb + d0
+  val s = mb + s0
+  if (d <= s || d >= s + n) {
+    var i = 0u64
+    while (i + 8 <= n) {
+      __poke64(d + i, __peek64(s + i))
+      i = i + 8
+    }
+    while (i < n) {
+      __poke8(d + i, __peek8(s + i))
+      i = i + 1
+    }
+  } else {
+    var j = n
+    while (j > 0) {
+      j = j - 1
+      __poke8(d + j, __peek8(s + j))
+    }
+  }
+}
+
+fun __cb_memfill(d0: U64, v: U64, n: U64) {
+  val d = __peek64(__global(16)) + d0
+  val b = (v & 255).truncU8()
+  var i = 0u64
+  if (b == 0u8) {
+    while (i + 8 <= n) {
+      __poke64(d + i, 0)
+      i = i + 8
+    }
+  }
+  while (i < n) {
+    __poke8(d + i, b)
+    i = i + 1
+  }
+}
+
+// ---- output ----
+fun __cb_puts(lit: U64) { __rt_write_buf(1, lit, 0) }
+fun __cb_putc(c: U64) {
+  var b = [0u8; 1]
+  b[0] = (c & 255).truncU8()
+  __rt_write(1, b, 1)
+}
+fun __cb_newline() { __cb_putc(10) }
+fun __cb_flush() { }
+
+fun __cb_trap(code: U64) {
+  __cb_puts(b"trap: ")
+  if (code == 0) { __cb_puts(b"overflow") }
+  else if (code == 1) { __cb_puts(b"division by zero") }
+  else if (code == 2) { __cb_puts(b"index out of bounds") }
+  else if (code == 3) { __cb_puts(b"shift amount out of range") }
+  else if (code == 4) { __cb_puts(b"unwrapped an empty value") }
+  else if (code == 5) { __cb_puts(b"unreachable") }
+  else if (code == 6) { __cb_puts(b"precondition failed") }
+  else if (code == 7) { __cb_puts(b"out of memory") }
+  else if (code == 8) { __cb_puts(b"loop measure did not decrease") }
+  else if (code == 9) { __cb_puts(b"recursion measure did not decrease") }
+  else if (code == 10) { __cb_puts(b"invalid value at a boundary") }
+  else { __cb_puts(b"unreachable") }
+  __cb_newline()
+  __rt_exit(3)
+}
+
+// ---- linear memory access (WIR addresses) ----
+fun __cb_ld8(a: U64): U64 = __peek8(__peek64(__global(16)) + a).toU64()
+fun __cb_ld16(a: U64): U64 = __cb_ld8(a) | (__cb_ld8(a + 1) << 8)
+fun __cb_ld32(a: U64): U64 = __cb_ld16(a) | (__cb_ld16(a + 2) << 16)
+fun __cb_ld64(a: U64): U64 = __peek64(__peek64(__global(16)) + a)
+fun __cb_st8(a: U64, v: U64) { __poke8(__peek64(__global(16)) + a, (v & 255).truncU8()) }
+fun __cb_st16(a: U64, v: U64) {
+  __cb_st8(a, v)
+  __cb_st8(a + 1, v >> 8)
+}
+fun __cb_st32(a: U64, v: U64) {
+  __cb_st16(a, v)
+  __cb_st16(a + 2, v >> 16)
+}
+fun __cb_st64(a: U64, v: U64) { __poke64(__peek64(__global(16)) + a, v) }
+
+// allocate n zeroed bytes in the linear memory (as rt_alloc: the heap pointer is WIR global 0)
+fun __cb_alloc(n: U64): U64 {
+  val p = __peek64(__global(18))
+  val e = (p + n + 7) / 8 * 8
+  __poke64(__global(18), e)
+  val pages = __peek64(__global(17))
+  if (e > pages * 65536) { __poke64(__global(17), (e + 65535) / 65536 + 16) }
+  __cb_memfill(p, 0, e - p)
+  p
+}
+
+// ---- the harness: arguments and tables ----
+fun __cb_set_args(argc: U64, argv: U64) {
+  __poke64(__global(30), argc)
+  __poke64(__global(31), argv)
+}
+fun __cb_set_tables(desc: U64, names: U64) {
+  __poke64(__global(32), desc)
+  __poke64(__global(33), names)
+}
+fun __cb_argv(k: U64): U64 = __peek64(__peek64(__global(31)) + 8 * k)
+fun __cb_strlen(s: U64): U64 {
+  var n = 0u64
+  while (__peek8(s + n) != 0u8) { n = n + 1 }
+  n
+}
+
+// does argv[1] name the function names[off .. off + len]?
+fun __cb_fn_is(off: U64, len: U64): U64 {
+  if (__peek64(__global(30)) < 2) { return 0 }
+  val s = __cb_argv(1)
+  val nm = __peek64(__global(33)) + off
+  var i = 0u64
+  while (i < len) {
+    if (__peek8(s + i) != __peek8(nm + i)) { return 0 }
+    i = i + 1
+  }
+  if (__peek8(s + len) != 0u8) { return 0 }
+  1
+}
+
+fun __cb_argc_is(np: U64): U64 {
+  if (__peek64(__global(30)) == np + 2) { return 1 }
+  __cb_puts(b"wrong argument count")
+  __cb_newline()
+  0
+}
+
+fun __cb_no_fn() {
+  if (__peek64(__global(30)) < 2) {
+    __cb_puts(b"usage: PROG fn args...")
+    __cb_newline()
+    return
+  }
+  __cb_puts(b"no function named ")
+  val s = __cb_argv(1)
+  __rt_write(1, s, __cb_strlen(s))
+  __cb_newline()
+}
+
+// descriptor words
+fun __cb_dw(d: U64, k: U64): U64 {
+  val t = __peek64(__global(32))
+  val nd = __peek64(t) & 0xFFFFFFFFu64
+  val off = __peek64(t + 4 + 4 * d) & 0xFFFFFFFFu64
+  __peek64(t + 4 * (1 + nd + off + k)) & 0xFFFFFFFFu64
+}
+fun __cb_kind(d: U64): U64 = __cb_dw(d, 0)
+
+// the element size of desc d in a buffer
+fun __cb_esz(d: U64): U64 {
+  val k = __cb_kind(d)
+  if (k == 1) { return 1 }
+  if (k == 3 || k == 4) {
+    val w = __cb_dw(d, 1)
+    if (w == 8) { return 1 }
+    if (w == 16) { return 2 }
+    if (w == 64) { return 8 }
+  }
+  4
+}
+
+fun __cb_is64(d: U64): Bool {
+  val k = __cb_kind(d)
+  (k == 3 || k == 4) && __cb_dw(d, 1) == 64
+}
+
+// the value of desc d at address a (slot: an 8-byte record slot; else an element)
+fun __cb_ld(a: U64, d: U64, slot: Bool): U64 {
+  if (__cb_is64(d)) { return __cb_ld64(a) }
+  if (slot) { return __cb_ld32(a) }
+  val n = __cb_esz(d)
+  if (n == 1) { return __cb_ld8(a) }
+  if (n == 2) { return __cb_ld16(a) }
+  __cb_ld32(a)
+}
+
+fun __cb_name(off: U64, len: U64) { __rt_write(1, __peek64(__global(33)) + off, len) }
+
+fun __cb_sext(v: U64, w: U64): U64 {
+  if (w >= 64) { return v }
+  val m = (1u64 << w) - 1
+  val x = v & m
+  if ((x >> (w - 1)) == 1) { return x | (0xFFFFFFFFFFFFFFFFu64 << w) }
+  x
+}
+
+fun __cb_hex2(b: U64) {
+  val hi = (b >> 4) & 15
+  val lo = b & 15
+  __cb_putc(if (hi < 10) hi + 48 else hi + 87)
+  __cb_putc(if (lo < 10) lo + 48 else lo + 87)
+}
+
+// print value v of desc d as `clever run` does
+fun __cb_show(d: U64, v: U64) {
+  val k = __cb_kind(d)
+  if (k == 1) {
+    if (v != 0) { __cb_puts(b"true") } else { __cb_puts(b"false") }
+    return
+  }
+  if (k == 2) {
+    __cb_puts(b"()")
+    return
+  }
+  if (k == 3) {
+    val w = __cb_dw(d, 1)
+    if (w == 128) {
+      __rt_print_u128(1, __cb_ld64(v), __cb_ld64(v + 8))
+    } else if (w == 64) {
+      __rt_print_u64_raw(1, v)
+    } else {
+      __rt_print_u64_raw(1, v & ((1u64 << w) - 1))
+    }
+    return
+  }
+  if (k == 4) {
+    val w = __cb_dw(d, 1)
+    if (w == 128) {
+      __rt_print_i128(1, __cb_ld64(v), __cb_ld64(v + 8))
+    } else {
+      __rt_print_i64(1, __cb_sext(v, w).truncI64())
+    }
+    return
+  }
+  if (k == 5) {
+    val n = __cb_ld32(v)
+    val dp = __cb_ld32(v + 8)
+    __cb_puts(b"x")
+    __cb_putc(34)
+    var i = 0u64
+    while (i < n) {
+      __cb_hex2(__cb_ld8(dp + i))
+      i = i + 1
+    }
+    __cb_putc(34)
+    return
+  }
+  if (k == 6) {
+    val n = __cb_ld32(v)
+    val dp = __cb_ld32(v + 8)
+    __cb_putc(34)
+    var i = 0u64
+    while (i < n) {
+      val c = __cb_ld8(dp + i)
+      if (c == 34) {
+        __cb_putc(92)
+        __cb_putc(34)
+      }
+      else if (c == 92) {
+        __cb_putc(92)
+        __cb_putc(92)
+      }
+      else if (c == 10) {
+        __cb_putc(92)
+        __cb_putc(110)
+      }
+      else if (c == 13) {
+        __cb_putc(92)
+        __cb_putc(114)
+      }
+      else if (c == 9) {
+        __cb_putc(92)
+        __cb_putc(116)
+      }
+      else if (c == 8) {
+        __cb_putc(92)
+        __cb_putc(98)
+      }
+      else if (c == 12) {
+        __cb_putc(92)
+        __cb_putc(102)
+      }
+      else if (c < 32) {
+        __cb_putc(92)
+        __cb_putc(117)
+        __cb_putc(48)
+        __cb_putc(48)
+        __cb_hex2(c)
+      } else { __cb_putc(c) }
+      i = i + 1
+    }
+    __cb_putc(34)
+    return
+  }
+  if (k == 7 || k == 8) {
+    val e = __cb_dw(d, 1)
+    val n = __cb_ld32(v)
+    val dp = __cb_ld32(v + 8)
+    val w = __cb_esz(e)
+    if (k == 7) { __cb_puts(b"Buf[") } else { __cb_puts(b"[") }
+    var i = 0u64
+    while (i < n) {
+      if (i > 0) { __cb_puts(b", ") }
+      __cb_show(e, __cb_ld(dp + i * w, e, false))
+      i = i + 1
+    }
+    __cb_puts(b"]")
+    return
+  }
+  if (k == 9) {
+    if (v == 0) {
+      __cb_puts(b"None")
+      return
+    }
+    val e = __cb_dw(d, 1)
+    __cb_puts(b"Some(")
+    __cb_show(e, __cb_ld(v, e, true))
+    __cb_puts(b")")
+    return
+  }
+  if (k == 10) {
+    val tag = __cb_ld32(v)
+    if (tag == 0) {
+      val o = __cb_dw(d, 1)
+      __cb_puts(b"Ok(")
+      __cb_show(o, __cb_ld(v + 8, o, true))
+    } else {
+      val r = __cb_dw(d, 2)
+      __cb_puts(b"Err(")
+      __cb_show(r, __cb_ld(v + 8, r, true))
+    }
+    __cb_puts(b")")
+    return
+  }
+  if (k == 11 || k == 12) {
+    var base = 1u64
+    if (k == 12) {
+      __cb_name(__cb_dw(d, 1), __cb_dw(d, 2))
+      base = 3
+    }
+    val n = __cb_dw(d, base)
+    __cb_puts(b"(")
+    var i = 0u64
+    while (i < n) {
+      if (i > 0) { __cb_puts(b", ") }
+      val f = __cb_dw(d, base + 1 + i)
+      __cb_show(f, __cb_ld(v + 8 * i, f, true))
+      i = i + 1
+    }
+    __cb_puts(b")")
+    return
+  }
+  if (k == 13) {
+    val boxed = __cb_dw(d, 3)
+    val nv = __cb_dw(d, 4)
+    val tag = if (boxed != 0) __cb_ld32(v) else (v & 0xFFFFFFFFu64)
+    __cb_name(__cb_dw(d, 1), __cb_dw(d, 2))
+    if (tag >= nv) {
+      __cb_puts(b".?")
+      return
+    }
+    // walk to variant `tag`
+    var p = 5u64
+    var vi = 0u64
+    while (vi < tag) {
+      p = p + 3 + __cb_dw(d, p + 2)
+      vi = vi + 1
+    }
+    __cb_puts(b".")
+    __cb_name(__cb_dw(d, p), __cb_dw(d, p + 1))
+    val nf = __cb_dw(d, p + 2)
+    if (nf == 0) { return }
+    __cb_puts(b"(")
+    var i = 0u64
+    while (i < nf) {
+      if (i > 0) { __cb_puts(b", ") }
+      val f = __cb_dw(d, p + 3 + i)
+      __cb_show(f, __cb_ld(v + 8 * (i + 1), f, true))
+      i = i + 1
+    }
+    __cb_puts(b")")
+    return
+  }
+  __cb_puts(b"?")
+}
+
+fun __cb_show_top(d: U64, v: U64) {
+  if (__cb_kind(d) == 2) { __cb_show(d, 0) } else { __cb_show(d, v) }
+}
+
+// a `&mut` parameter after the call: `\nNAME = value`
+fun __cb_show_cell(d: U64, off: U64, len: U64, c: U64, obj: U64) {
+  __cb_newline()
+  __cb_name(off, len)
+  __cb_puts(b" = ")
+  val k = __cb_kind(d)
+  if ((k == 7 || k == 5) && obj != 0) {
+    val n = __cb_ld32(c)
+    val dp = __cb_ld32(c + 8)
+    __cb_puts(b"[")
+    var i = 0u64
+    while (i < n) {
+      if (i > 0) { __cb_puts(b", ") }
+      if (k == 5) {
+        __rt_print_u64_raw(1, __cb_ld8(dp + i))
+      } else {
+        val e = __cb_dw(d, 1)
+        __cb_show(e, __cb_ld(dp + i * __cb_esz(e), e, false))
+      }
+      i = i + 1
+    }
+    __cb_puts(b"]")
+    return
+  }
+  if (obj != 0) { __cb_show(d, c) } else { __cb_show(d, __cb_ld(c, d, true)) }
+}
+
+// an 8-byte cell holding v (a `&mut` scalar parameter)
+fun __cb_cell(d: U64, v: U64): U64 {
+  val c = __cb_alloc(8)
+  if (__cb_is64(d)) { __cb_st64(c, v) } else { __cb_st32(c, v) }
+  c
+}
+
+// ---- argument parsing: text s[0 .. n) (host memory) ----
+fun __cb_isws(c: U8): Bool = c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8
+
+// a number (decimal or 0x hex, `_` separators, leading `-`): the 128-bit two's complement
+fun __cb_num(s: U64, n: U64): (U64, U64) {
+  var i = 0u64
+  var neg = false
+  if (n > 0 && __peek8(s) == 45u8) {
+    neg = true
+    i = 1
+  }
+  var lo = 0u64
+  var hi = 0u64
+  var base = 10u64
+  if (i + 1 < n && __peek8(s + i) == 48u8 && (__peek8(s + i + 1) == 120u8 || __peek8(s + i + 1) == 88u8)) {
+    base = 16
+    i = i + 2
+  }
+  var go = true
+  while (go && i < n) {
+    val c = __peek8(s + i)
+    var dv = 99u64
+    if (c >= 48u8 && c <= 57u8) { dv = (c - 48u8).toU64() }
+    else if (base == 16 && c >= 97u8 && c <= 102u8) { dv = (c - 87u8).toU64() }
+    else if (base == 16 && c >= 65u8 && c <= 70u8) { dv = (c - 55u8).toU64() }
+    if (c == 95u8) { dv = 98 }
+    if (dv == 99) { go = false }
+    else if (dv != 98) {
+      val nh = hi *% base +% mulHi(lo, base)
+      val (nl, cy) = addCarry(lo *% base, dv, false)
+      lo = nl
+      hi = nh +% (if (cy) 1u64 else 0u64)
+    }
+    i = i + 1
+  }
+  if (neg) {
+    val (x, y) = __rt_neg128(lo, hi)
+    return (x, y)
+  }
+  (lo, hi)
+}
+
+// a host scratch buffer of bytes (data, len, cap header as natrt buffers)
+fun __cb_scratch(): U64 = __rt_buf_new(0, 1)
+fun __cb_sb_push(h: U64, b: U64) {
+  val p = __rt_buf_push(h, 1)
+  __poke8(p, (b & 255).truncU8())
+}
+
+// a new WIR byte buffer [len, cap, data, esz] holding the host buffer h's bytes (esz w)
+fun __cb_mkbuf(n: U64, w: U64): U64 {
+  val h = __cb_alloc(16)
+  val cap = if (n == 0) 1u64 else n
+  val d = __cb_alloc(cap * w)
+  __cb_st32(h, n)
+  __cb_st32(h + 4, n)
+  __cb_st32(h + 8, d)
+  __cb_st32(h + 12, w)
+  h
+}
+
+fun __cb_hexv(c: U8): U64 =
+  if (c >= 48u8 && c <= 57u8) (c - 48u8).toU64() else if (c >= 97u8 && c <= 102u8) (c - 87u8).toU64()
+  else if (c >= 65u8 && c <= 70u8) (c - 55u8).toU64() else 0u64
+
+// the bytes of a Bytes argument (x"..", b"..", [a, b, ..]) into host buffer h
+fun __cb_rdbytes(s: U64, n: U64, h: U64) {
+  if (n >= 2 && __peek8(s) == 120u8 && __peek8(s + 1) == 34u8) {
+    var i = 2u64
+    while (i + 1 < n && __peek8(s + i) != 34u8) {
+      __cb_sb_push(h, __cb_hexv(__peek8(s + i)) * 16 + __cb_hexv(__peek8(s + i + 1)))
+      i = i + 2
+    }
+    return
+  }
+  if (n >= 2 && __peek8(s) == 98u8 && __peek8(s + 1) == 34u8) {
+    var i = 2u64
+    while (i < n && __peek8(s + i) != 34u8) {
+      __cb_sb_push(h, __peek8(s + i).toU64())
+      i = i + 1
+    }
+    return
+  }
+  if (n >= 1 && __peek8(s) == 91u8) {
+    var i = 1u64
+    while (i < n && __peek8(s + i) != 93u8) {
+      while (i < n && (__cb_isws(__peek8(s + i)) || __peek8(s + i) == 44u8)) { i = i + 1 }
+      if (i < n && __peek8(s + i) != 93u8) {
+        var j = i
+        while (j < n && __peek8(s + j) != 44u8 && __peek8(s + j) != 93u8) { j = j + 1 }
+        var e = j
+        while (e > i && __cb_isws(__peek8(s + e - 1))) { e = e - 1 }
+        val (lo, hi) = __cb_num(s + i, e - i)
+        __cb_sb_push(h, lo & 255)
+        i = j
+      }
+    }
+  }
+}
+
+// UTF-8 of code point cp
+fun __cb_utf8(h: U64, cp: U64) {
+  if (cp < 128) { __cb_sb_push(h, cp) }
+  else if (cp < 2048) {
+    __cb_sb_push(h, 192 | (cp >> 6))
+    __cb_sb_push(h, 128 | (cp & 63))
+  } else {
+    __cb_sb_push(h, 224 | (cp >> 12))
+    __cb_sb_push(h, 128 | ((cp >> 6) & 63))
+    __cb_sb_push(h, 128 | (cp & 63))
+  }
+}
+
+// the bytes of a String argument ("..." with escapes, or the raw text)
+fun __cb_rdstr(s: U64, n: U64, h: U64) {
+  if (n == 0 || __peek8(s) != 34u8) {
+    var i = 0u64
+    while (i < n) {
+      __cb_sb_push(h, __peek8(s + i).toU64())
+      i = i + 1
+    }
+    return
+  }
+  var i = 1u64
+  while (i < n && __peek8(s + i) != 34u8) {
+    val c = __peek8(s + i)
+    if (c == 92u8 && i + 1 < n) {
+      i = i + 1
+      val e = __peek8(s + i)
+      if (e == 110u8) { __cb_sb_push(h, 10) }
+      else if (e == 116u8) { __cb_sb_push(h, 9) }
+      else if (e == 114u8) { __cb_sb_push(h, 13) }
+      else if (e == 48u8) { __cb_sb_push(h, 0) }
+      else if (e == 117u8) {
+        var cp = 0u64
+        var q = 0u64
+        while (q < 4 && i + 1 < n) {
+          i = i + 1
+          cp = cp * 16 + __cb_hexv(__peek8(s + i))
+          q = q + 1
+        }
+        __cb_utf8(h, cp)
+      } else if (e == 120u8) {
+        var cp = 0u64
+        var q = 0u64
+        while (q < 2 && i + 1 < n) {
+          i = i + 1
+          cp = cp * 16 + __cb_hexv(__peek8(s + i))
+          q = q + 1
+        }
+        __cb_sb_push(h, cp)
+      } else { __cb_sb_push(h, e.toU64()) }
+    } else {
+      __cb_sb_push(h, c.toU64())
+    }
+    i = i + 1
+  }
+}
+
+// the end of the top-level item starting at i in s[0 .. n): the index of the separating `,` (or n)
+fun __cb_item_end(s: U64, i0: U64, n: U64): U64 {
+  var i = i0
+  var depth = 0u64
+  var q = false
+  while (i < n) {
+    val c = __peek8(s + i)
+    if (q) {
+      if (c == 92u8) { i = i + 1 } else if (c == 34u8) { q = false }
+    } else if (c == 34u8) { q = true }
+    else if (c == 40u8 || c == 91u8) { depth = depth + 1 }
+    else if (c == 41u8 || c == 93u8) { if (depth > 0) { depth = depth - 1 } }
+    else if (c == 44u8 && depth == 0) { return i }
+    i = i + 1
+  }
+  n
+}
+
+// the inner text of `NAME(...)` / `[...]`: (start, end) between the first `open` and the last close
+fun __cb_inner(s: U64, n: U64, open: U8): (U64, U64) {
+  val close = if (open == 40u8) 41u8 else 93u8
+  var a = 0u64
+  while (a < n && __peek8(s + a) != open) { a = a + 1 }
+  var b = n
+  while (b > a && __peek8(s + b - 1) != close) { b = b - 1 }
+  if (b == a) { return (a + 1, a + 1) }
+  (a + 1, b - 1)
+}
+
+// count the top-level items of s[a .. b)
+fun __cb_count_items(s: U64, a: U64, b: U64): U64 {
+  var i = a
+  var c = 0u64
+  while (i < b) {
+    while (i < b && __cb_isws(__peek8(s + i))) { i = i + 1 }
+    if (i < b) {
+      c = c + 1
+      i = __cb_item_end(s, i, b) + 1
+    }
+  }
+  c
+}
+
+// item number k of s[a .. b): (start, len), trimmed
+fun __cb_item(s: U64, a: U64, b: U64, k: U64): (U64, U64) {
+  var i = a
+  var c = 0u64
+  while (i < b) {
+    while (i < b && __cb_isws(__peek8(s + i))) { i = i + 1 }
+    if (i < b) {
+      val e0 = __cb_item_end(s, i, b)
+      if (c == k) {
+        var e = e0
+        while (e > i && __cb_isws(__peek8(s + e - 1))) { e = e - 1 }
+        return (s + i, e - i)
+      }
+      c = c + 1
+      i = e0 + 1
+    }
+  }
+  (s, 0)
+}
+
+fun __cb_stslot(a: U64, d: U64, v: U64) {
+  if (__cb_is64(d)) { __cb_st64(a, v) } else { __cb_st32(a, v) }
+}
+
+fun __cb_stelem(a: U64, d: U64, v: U64) {
+  val w = __cb_esz(d)
+  if (w == 8) { __cb_st64(a, v) } else if (w == 4) { __cb_st32(a, v) } else if (w == 2) { __cb_st16(a, v) } else { __cb_st8(a, v) }
+}
+
+fun __cb_starts(s: U64, n: U64, lit: U64): Bool {
+  val m = __peek64(lit + 8)
+  if (n < m) { return false }
+  val d = __peek64(lit)
+  var i = 0u64
+  while (i < m) {
+    if (__peek8(s + i) != __peek8(d + i)) { return false }
+    i = i + 1
+  }
+  true
+}
+
+fun __cb_is(s: U64, n: U64, lit: U64): Bool = n == __peek64(lit + 8) && __cb_starts(s, n, lit)
+
+// parse argument text s[0 .. n) of desc d: the WIR value bits
+fun __cb_parse(d: U64, s0: U64, n0: U64): U64 {
+  var s = s0
+  var n = n0
+  while (n > 0 && __cb_isws(__peek8(s))) {
+    s = s + 1
+    n = n - 1
+  }
+  while (n > 0 && __cb_isws(__peek8(s + n - 1))) { n = n - 1 }
+  val k = __cb_kind(d)
+  if (k == 1) { return if (__cb_is(s, n, b"true")) 1u64 else 0u64 }
+  if (k == 2) { return 0 }
+  if (k == 3 || k == 4) {
+    val (lo, hi) = __cb_num(s, n)
+    if (__cb_dw(d, 1) == 128) {
+      val p = __cb_alloc(16)
+      __cb_st64(p, lo)
+      __cb_st64(p + 8, hi)
+      return p
+    }
+    return lo
+  }
+  if (k == 5 || k == 6) {
+    val h = __cb_scratch()
+    if (k == 5) { __cb_rdbytes(s, n, h) } else { __cb_rdstr(s, n, h) }
+    val m = __peek64(h + 8)
+    val b = __cb_mkbuf(m, 1)
+    val dp = __cb_ld32(b + 8)
+    var i = 0u64
+    while (i < m) {
+      __cb_st8(dp + i, __peek8(__peek64(h) + i).toU64())
+      i = i + 1
+    }
+    return b
+  }
+  if (k == 7 || k == 8) {
+    val e = __cb_dw(d, 1)
+    val w = __cb_esz(e)
+    if (n >= 2 && (__peek8(s) == 120u8 || __peek8(s) == 98u8) && __peek8(s + 1) == 34u8) {
+      val h = __cb_scratch()
+      __cb_rdbytes(s, n, h)
+      val m = __peek64(h + 8)
+      val b = __cb_mkbuf(m, w)
+      val dp = __cb_ld32(b + 8)
+      var i = 0u64
+      while (i < m) {
+        __cb_stelem(dp + i * w, e, __peek8(__peek64(h) + i).toU64())
+        i = i + 1
+      }
+      return b
+    }
+    val (a, z) = __cb_inner(s, n, 91u8)
+    val m = __cb_count_items(s, a, z)
+    val b = __cb_mkbuf(m, w)
+    var i = 0u64
+    while (i < m) {
+      val (ip, il) = __cb_item(s, a, z, i)
+      val v = __cb_parse(e, ip, il)
+      __cb_stelem(__cb_ld32(b + 8) + i * w, e, v)
+      i = i + 1
+    }
+    return b
+  }
+  if (k == 11 || k == 12) {
+    val base = if (k == 12) 3u64 else 1u64
+    val nf = __cb_dw(d, base)
+    val (a, z) = __cb_inner(s, n, 40u8)
+    val p = __cb_alloc(8 * (if (nf == 0) 1u64 else nf))
+    var i = 0u64
+    while (i < nf) {
+      val f = __cb_dw(d, base + 1 + i)
+      val (ip, il) = __cb_item(s, a, z, i)
+      __cb_stslot(p + 8 * i, f, __cb_parse(f, ip, il))
+      i = i + 1
+    }
+    return p
+  }
+  if (k == 9) {
+    if (__cb_is(s, n, b"None") || __cb_is(s, n, b"null")) { return 0 }
+    val e = __cb_dw(d, 1)
+    var v = 0u64
+    if (__cb_starts(s, n, b"Some(")) {
+      val (a, z) = __cb_inner(s, n, 40u8)
+      v = __cb_parse(e, s + a, z - a)
+    } else {
+      v = __cb_parse(e, s, n)
+    }
+    val p = __cb_alloc(8)
+    __cb_stslot(p, e, v)
+    return p
+  }
+  if (k == 13) {
+    // the variant name: after the last `.` before any `(`
+    var pe = 0u64
+    while (pe < n && __peek8(s + pe) != 40u8) { pe = pe + 1 }
+    var ps = pe
+    while (ps > 0 && __peek8(s + ps - 1) != 46u8) { ps = ps - 1 }
+    val boxed = __cb_dw(d, 3)
+    val nv = __cb_dw(d, 4)
+    var p = 5u64
+    var vi = 0u64
+    var found = 0xFFFFFFFFu64
+    var fp = 0u64
+    var maxSlots = 1u64
+    while (vi < nv) {
+      val no = __cb_dw(d, p)
+      val nl = __cb_dw(d, p + 1)
+      val nf = __cb_dw(d, p + 2)
+      if (1 + nf > maxSlots) { maxSlots = 1 + nf }
+      if (found == 0xFFFFFFFFu64 && nl == pe - ps) {
+        val nm = __peek64(__global(33)) + no
+        var same = true
+        var q = 0u64
+        while (q < nl) {
+          if (__peek8(nm + q) != __peek8(s + ps + q)) { same = false }
+          q = q + 1
+        }
+        if (same) {
+          found = vi
+          fp = p
+        }
+      }
+      p = p + 3 + nf
+      vi = vi + 1
+    }
+    if (found == 0xFFFFFFFFu64) {
+      __cb_puts(b"error: no variant ")
+      __rt_write(1, s, n)
+      __cb_newline()
+      __rt_exit(1)
+    }
+    if (boxed == 0) { return found }
+    val pr = __cb_alloc(8 * maxSlots)
+    __cb_st32(pr, found)
+    val nf = __cb_dw(d, fp + 2)
+    if (nf > 0) {
+      val (a, z) = __cb_inner(s, n, 40u8)
+      var i = 0u64
+      while (i < nf) {
+        val f = __cb_dw(d, fp + 3 + i)
+        val (ip, il) = __cb_item(s, a, z, i)
+        __cb_stslot(pr + 8 * (i + 1), f, __cb_parse(f, ip, il))
+        i = i + 1
+      }
+    }
+    return pr
+  }
+  __cb_puts(b"error: unsupported argument type")
+  __cb_newline()
+  __rt_exit(1)
+  0
+}
+
+fun __cb_arg(d: U64, k: U64): U64 {
+  val s = __cb_argv(k)
+  __cb_parse(d, s, __cb_strlen(s))
+}

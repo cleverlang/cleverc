@@ -1,0 +1,487 @@
+package nat
+
+// =============================================================================================
+// A NatIR text loader: the textual form (clever-nat docs/NATIR.md, printed by M.printInst plus
+// the module-level lines below) parsed into clever-nat's module arena M, so that cleverc's NatIR
+// output (cleverc nat / nat-harness) goes through clever-nat's optimizer and backends.
+//
+//   global #id align A hex "HEX"          read-only data
+//   fun @name(ty, ...): ty {              a function (its blocks follow)
+//     var #k ty                           pre-SSA variable (vget / vset; mem2reg makes SSA)
+//     slot #s size N align A              stack slot (slotaddr)
+//     bN:                                 a block (the first one is the entry)
+//     %N = op ty ...                      instructions exactly as M.printInst prints them
+//   }
+// The bridge's stop-gap until clever-nat's own `compile-ir` lands; kept to the same grammar.
+// =============================================================================================
+
+data Lp(
+  val t: Bytes,
+  val regs: Buf<U64>,
+  val valMap: Buf<U32>,
+  val varMap: Buf<U32>,
+  val slotMap: Buf<U32>,
+  val blkMap: Buf<U32>,
+  val gMap: Buf<U32>,
+  val errs: Bytes
+)
+
+const LP_POS: U64 = 0u64
+const LP_LINE: U64 = 1u64
+const LP_FN: U64 = 2u64
+const LP_BLK: U64 = 3u64
+const LP_NERR: U64 = 4u64
+
+partial fun newLp(t: &Bytes): Lp {
+  var r = Buf<U64>()
+  for (i in 0u64 until 8u64) { r.push(0u64) }
+  var tt = Bytes()
+  tt.append(t)
+  Lp(tt, r, Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Bytes())
+}
+
+partial fun Lp.fail(&mut this, msg: &Bytes) {
+  if (this.regs[LP_NERR] == 0u64) {
+    this.errs.append(b"natir:")
+    appendU64(this.errs, this.regs[LP_LINE])
+    this.errs.append(b": ")
+    this.errs.append(msg)
+    this.errs.push(10u8)
+  }
+  this.regs[LP_NERR] = this.regs[LP_NERR] + 1u64
+}
+
+partial fun Lp.peek(&this): U8 = if (this.regs[LP_POS] < this.t.len) this.t[this.regs[LP_POS]] else 0u8
+partial fun Lp.adv(&mut this) { this.regs[LP_POS] = this.regs[LP_POS] + 1u64 }
+partial fun Lp.atEnd(&this): Bool = this.regs[LP_POS] >= this.t.len
+
+partial fun Lp.skipSp(&mut this) {
+  while (!this.atEnd() && (this.peek() == 32u8 || this.peek() == 9u8 || this.peek() == 44u8 || this.peek() == 13u8)) { this.adv() }
+}
+
+// skip to the start of the next line
+partial fun Lp.nextLine(&mut this) {
+  while (!this.atEnd() && this.peek() != 10u8) { this.adv() }
+  if (!this.atEnd()) { this.adv() }
+  this.regs[LP_LINE] = this.regs[LP_LINE] + 1u64
+}
+
+partial fun lpIdent(c: U8): Bool = (c >= 97u8 && c <= 122u8) || (c >= 65u8 && c <= 90u8) || (c >= 48u8 && c <= 57u8) || c == 95u8 || c == 46u8 || c == 36u8
+
+// the next word (letters, digits, _ . $)
+partial fun Lp.word(&mut this): Bytes {
+  this.skipSp()
+  val s = this.regs[LP_POS]
+  while (!this.atEnd() && lpIdent(this.peek())) { this.adv() }
+  sliceBytes(this.t, s, this.regs[LP_POS] - s)
+}
+
+partial fun Lp.num(&mut this): U64 {
+  this.skipSp()
+  var v = 0u64
+  var any = false
+  while (!this.atEnd() && this.peek() >= 48u8 && this.peek() <= 57u8) {
+    v = v *% 10u64 +% (this.peek() - 48u8).toU64()
+    this.adv()
+    any = true
+  }
+  if (!any) { this.fail(b"expected a number") }
+  v
+}
+
+// expect character ch (after spaces)
+partial fun Lp.expect(&mut this, ch: U8): Bool {
+  this.skipSp()
+  if (this.peek() != ch) {
+    var m = Bytes()
+    m.append(b"expected ")
+    m.push(ch)
+    this.fail(m)
+    return false
+  }
+  this.adv()
+  true
+}
+
+partial fun Lp.sigil(&mut this, ch: U8): U64 {
+  if (!this.expect(ch)) { return 0u64 }
+  this.num()
+}
+
+// a type name
+partial fun lpTy(w: &Bytes): U8 {
+  if (bytesEq(w, b"void")) { return T_VOID }
+  if (bytesEq(w, b"i1")) { return T_I1 }
+  if (bytesEq(w, b"i8")) { return T_I8 }
+  if (bytesEq(w, b"i16")) { return T_I16 }
+  if (bytesEq(w, b"i32")) { return T_I32 }
+  if (bytesEq(w, b"i64")) { return T_I64 }
+  if (bytesEq(w, b"f32")) { return T_F32 }
+  if (bytesEq(w, b"f64")) { return T_F64 }
+  if (bytesEq(w, b"v16i8")) { return T_V8X16 }
+  if (bytesEq(w, b"v8i16")) { return T_V16X8 }
+  if (bytesEq(w, b"v4i32")) { return T_V32X4 }
+  if (bytesEq(w, b"v2i64")) { return T_V64X2 }
+  if (bytesEq(w, b"v4f32")) { return T_VF32X4 }
+  if (bytesEq(w, b"v2f64")) { return T_VF64X2 }
+  0xFFu8
+}
+
+partial fun lpOp(w: &Bytes): U8 {
+  val names = b"nop const param add sub mul udiv sdiv urem srem and or xor shl lshr ashr rotr rotl umulh smulh icmp fcmp select zext sext trunc fpext fptrunc uitofp sitofp fptoui fptosi bitcast fadd fsub fmul fdiv fneg fsqrt fma fmin fmax fabs load store gaddr slotaddr vget vset call syscall br cbr ret trap trapif phi adc adco sbc sbco clz ctz popcnt bswap splat redadd extract copy umin umax redxor insert res2 vcmpeq"
+  var i = 0u64
+  var k = 0u64
+  while (i < names.len) {
+    var j = i
+    while (j < names.len && names[j] != 32u8) { j = j + 1u64 }
+    if (j - i == w.len && bytesEqAt(names, i, w)) { return k.truncU8() }
+    k = k + 1u64
+    i = j + 1u64
+  }
+  0xFFu8
+}
+
+partial fun lpCc(w: &Bytes): U64 {
+  val names = b"eq ne ult ule ugt uge slt sle sgt sge"
+  var i = 0u64
+  var k = 0u64
+  while (i < names.len) {
+    var j = i
+    while (j < names.len && names[j] != 32u8) { j = j + 1u64 }
+    if (j - i == w.len && bytesEqAt(names, i, w)) { return k }
+    k = k + 1u64
+    i = j + 1u64
+  }
+  0xFFu64
+}
+
+partial fun mapSet(mp: &mut Buf<U32>, k: U64, v: U32) {
+  while (mp.len <= k) { mp.push(NONE) }
+  mp[k] = v
+}
+
+partial fun mapGet(mp: &Buf<U32>, k: U64): U32 = if (k < mp.len) mp[k] else NONE
+
+// a value operand `%N`
+partial fun Lp.value(&mut this): U32 {
+  val n = this.sigil(37u8)
+  val v = mapGet(this.valMap, n)
+  if (v == NONE) {
+    var m = Bytes()
+    m.append(b"undefined value %")
+    appendU64(m, n)
+    this.fail(m)
+    return 0u32
+  }
+  v
+}
+
+// a block operand `bN` (created on first mention)
+partial fun Lp.blk(&mut this, m: &mut M): U32 {
+  this.skipSp()
+  if (this.peek() != 98u8) {
+    this.fail(b"expected a block")
+    return 0u32
+  }
+  this.adv()
+  val n = this.num()
+  var b = mapGet(this.blkMap, n)
+  if (b == NONE) {
+    b = m.newBlock(this.regs[LP_FN].truncU32())
+    mapSet(this.blkMap, n, b)
+  }
+  b
+}
+
+// the rest of the line's value operands
+partial fun Lp.vals(&mut this): Buf<U32> {
+  var r = Buf<U32>()
+  this.skipSp()
+  while (!this.atEnd() && this.peek() == 37u8 && this.regs[LP_NERR] == 0u64) {
+    r.push(this.value())
+    this.skipSp()
+  }
+  r
+}
+
+partial fun hexNib(c: U8): U8 = if (c >= 48u8 && c <= 57u8) c - 48u8 else if (c >= 97u8 && c <= 102u8) c - 87u8 else if (c >= 65u8 && c <= 70u8) c - 55u8 else 0u8
+
+// pass 1: globals and function signatures
+partial fun Lp.scan(&mut this, m: &mut M) {
+  this.regs[LP_POS] = 0u64
+  this.regs[LP_LINE] = 1u64
+  while (!this.atEnd() && this.regs[LP_NERR] == 0u64) {
+    this.skipSp()
+    val save = this.regs[LP_POS]
+    val w = this.word()
+    if (bytesEq(w, b"global")) {
+      val id = this.sigil(35u8)
+      val kw = this.word()
+      if (!bytesEq(kw, b"align")) { this.fail(b"expected align") }
+      val al = this.num()
+      val kind = this.word()
+      if (!bytesEq(kind, b"hex")) { this.fail(b"only read-only `hex` globals are supported") }
+      this.skipSp()
+      if (this.peek() == 34u8) { this.adv() }
+      val g = m.gOff.len
+      while (m.gData.len % 16u64 != 0u64) { m.gData.push(0u8) }
+      m.gOff.push(m.gData.len)
+      var n = 0u64
+      while (!this.atEnd() && this.peek() != 34u8 && this.peek() != 10u8) {
+        val hi = hexNib(this.peek())
+        this.adv()
+        val lo = hexNib(this.peek())
+        this.adv()
+        m.gData.push(hi * 16u8 + lo)
+        n = n + 1u64
+      }
+      m.gLen.push(n)
+      m.gAlign.push(if (al < 16u64) 16u64 else al)
+      mapSet(this.gMap, id, g.truncU32())
+    } else if (bytesEq(w, b"fun")) {
+      if (!this.expect(64u8)) { return }
+      val name = this.word()
+      var pars = Buf<U32>()
+      if (!this.expect(40u8)) { return }
+      this.skipSp()
+      while (!this.atEnd() && this.peek() != 41u8) {
+        val tw = this.word()
+        pars.push(lpTy(tw).toU32())
+        this.skipSp()
+        if (tw.len == 0u64) { this.adv() }
+      }
+      this.adv()
+      if (!this.expect(58u8)) { return }
+      val rt = lpTy(this.word())
+      var f = m.findFn(name)
+      if (f == NONE) { f = m.newFn(name, rt, pars) }
+      else if (m.fDefined[f.toU64()] == 1u8) {
+        var mm = Bytes()
+        mm.append(b"function defined twice: ")
+        mm.append(name)
+        this.fail(mm)
+      }
+    }
+    this.nextLine()
+  }
+}
+
+// pass 2: function bodies
+partial fun Lp.bodies(&mut this, m: &mut M) {
+  this.regs[LP_POS] = 0u64
+  this.regs[LP_LINE] = 1u64
+  var inFn = false
+  while (!this.atEnd() && this.regs[LP_NERR] == 0u64) {
+    this.skipSp()
+    val c0 = this.peek()
+    if (c0 == 10u8 || c0 == 59u8) {
+      this.nextLine()
+    } else if (c0 == 125u8) {
+      inFn = false
+      this.nextLine()
+    } else if (!inFn) {
+      val w = this.word()
+      if (bytesEq(w, b"fun")) {
+        val e0 = this.expect(64u8)
+        val name = this.word()
+        val f = m.findFn(name)
+        this.regs[LP_FN] = f.toU64()
+        m.fDefined[f.toU64()] = 1u8
+        this.valMap.clear()
+        this.varMap.clear()
+        this.slotMap.clear()
+        this.blkMap.clear()
+        this.regs[LP_BLK] = NONE.toU64()
+        inFn = true
+      }
+      this.nextLine()
+    } else {
+      this.line(m)
+      this.nextLine()
+    }
+  }
+}
+
+// one line inside a function
+partial fun Lp.line(&mut this, m: &mut M) {
+  val f = this.regs[LP_FN].truncU32()
+  val c0 = this.peek()
+  if (c0 == 98u8) {
+    // a block label bN:  (the first label of the function is created first: the entry)
+    val save = this.regs[LP_POS]
+    this.adv()
+    if (this.peek() >= 48u8 && this.peek() <= 57u8) {
+      val n = this.num()
+      if (this.peek() == 58u8) {
+        var b = mapGet(this.blkMap, n)
+        if (b == NONE) {
+          b = m.newBlock(f)
+          mapSet(this.blkMap, n, b)
+        }
+        this.regs[LP_BLK] = b.toU64()
+        return
+      }
+    }
+    this.regs[LP_POS] = save
+  }
+  var def = 0xFFFFFFFFFFFFFFFFu64
+  if (c0 == 37u8) {
+    def = this.sigil(37u8)
+    if (!this.expect(61u8)) { return }
+  }
+  val opw = this.word()
+  if (bytesEq(opw, b"var")) {
+    val k = this.sigil(35u8)
+    val t = lpTy(this.word())
+    val v = m.vTy.len.truncU32()
+    m.vTy.push(t)
+    m.vFn.push(f)
+    mapSet(this.varMap, k, v)
+    return
+  }
+  if (bytesEq(opw, b"slot")) {
+    val k = this.sigil(35u8)
+    val kw = this.word()
+    val sz = this.num()
+    val kw2 = this.word()
+    val al = this.num()
+    val s = m.sFn.len
+    m.sFn.push(f)
+    m.sSize.push(if (sz == 0u64) 8u64 else sz)
+    m.sAlign.push(al)
+    mapSet(this.slotMap, k, s.truncU32())
+    return
+  }
+  val op = lpOp(opw)
+  if (op == 0xFFu8) {
+    var mm = Bytes()
+    mm.append(b"unknown operation ")
+    mm.append(opw)
+    this.fail(mm)
+    return
+  }
+  val b = this.regs[LP_BLK].truncU32()
+  if (b == NONE) {
+    this.fail(b"instruction outside a block")
+    return
+  }
+  // the result type (instructions with a result)
+  var ty = T_VOID
+  if (def != 0xFFFFFFFFFFFFFFFFu64) {
+    ty = lpTy(this.word())
+    if (ty == 0xFFu8) {
+      this.fail(b"unknown type")
+      return
+    }
+  }
+  var i = NONE
+  if (op == O_CONST || op == O_PARAM) {
+    val imm = this.sigil(35u8)
+    i = m.mkInst(op, ty, NONE, NONE, NONE, imm, 0u32)
+  } else if (op == O_ICMP || op == O_FCMP) {
+    val cc = lpCc(this.word())
+    val a = this.value()
+    val bb = this.value()
+    i = m.mkInst(op, ty, a, bb, NONE, cc, 0u32)
+  } else if (op == O_LOAD) {
+    val off = this.sigil(35u8)
+    val a = this.value()
+    i = m.mkInst(op, ty, a, NONE, NONE, off, 0u32)
+  } else if (op == O_STORE) {
+    val off = this.sigil(35u8)
+    val v = this.value()
+    val a = this.value()
+    i = m.mkInst(op, T_VOID, v, a, NONE, off, 0u32)
+  } else if (op == O_GADDR) {
+    val g = this.sigil(35u8)
+    val mg = mapGet(this.gMap, g)
+    if (mg == NONE) { this.fail(b"undefined global") }
+    i = m.mkInst(op, ty, NONE, NONE, NONE, mg.toU64(), 0u32)
+  } else if (op == O_SLOTADDR) {
+    val s = this.sigil(35u8)
+    i = m.mkInst(op, ty, NONE, NONE, NONE, mapGet(this.slotMap, s).toU64(), 0u32)
+  } else if (op == O_VGET) {
+    val k = this.sigil(35u8)
+    val v = mapGet(this.varMap, k)
+    if (v == NONE) { this.fail(b"undefined variable") }
+    i = m.mkInst(op, ty, NONE, NONE, NONE, v.toU64(), 0u32)
+  } else if (op == O_VSET) {
+    val k = this.sigil(35u8)
+    val v = mapGet(this.varMap, k)
+    if (v == NONE) { this.fail(b"undefined variable") }
+    val x = this.value()
+    i = m.mkInst(op, T_VOID, x, NONE, NONE, v.toU64(), 0u32)
+  } else if (op == O_CALL) {
+    if (!this.expect(64u8)) { return }
+    val name = this.word()
+    val g = m.findFn(name)
+    if (g == NONE) {
+      var mm = Bytes()
+      mm.append(b"undefined function @")
+      mm.append(name)
+      this.fail(mm)
+      return
+    }
+    val args = this.vals()
+    val l = m.newList(args)
+    i = m.mkInst(op, ty, NONE, NONE, NONE, g.toU64(), l)
+  } else if (op == O_SYSCALL) {
+    val n = this.sigil(35u8)
+    val args = this.vals()
+    val l = m.newList(args)
+    i = m.mkInst(op, ty, NONE, NONE, NONE, n, l)
+  } else if (op == O_BR) {
+    val t = this.blk(m)
+    i = m.mkInst(op, T_VOID, NONE, t, NONE, 0u64, 0u32)
+  } else if (op == O_CBR) {
+    val c = this.value()
+    val t = this.blk(m)
+    val e = this.blk(m)
+    i = m.mkInst(op, T_VOID, c, t, e, 0u64, 0u32)
+  } else if (op == O_RET) {
+    val vs = this.vals()
+    val a = if (vs.len > 0u64) vs[0] else NONE
+    val bb = if (vs.len > 1u64) vs[1] else NONE
+    i = m.mkInst(op, T_VOID, a, bb, NONE, 0u64, 0u32)
+  } else if (op == O_TRAP) {
+    val code = this.sigil(35u8)
+    i = m.mkInst(op, T_VOID, NONE, NONE, NONE, code, 0u32)
+  } else if (op == O_TRAPIF) {
+    val code = this.sigil(35u8)
+    val c = this.value()
+    i = m.mkInst(op, T_VOID, c, NONE, NONE, code, 0u32)
+  } else if (op == O_EXTRACT) {
+    val lane = this.sigil(35u8)
+    val a = this.value()
+    i = m.mkInst(op, ty, a, NONE, NONE, lane, 0u32)
+  } else if (op == O_INSERT) {
+    val lane = this.sigil(35u8)
+    val a = this.value()
+    val bb = this.value()
+    i = m.mkInst(op, ty, a, bb, NONE, lane, 0u32)
+  } else if (op == O_PHI) {
+    this.fail(b"phi is not accepted (use var / vget / vset)")
+    return
+  } else {
+    // plain operations: up to three value operands
+    val vs = this.vals()
+    val a = if (vs.len > 0u64) vs[0] else NONE
+    val bb = if (vs.len > 1u64) vs[1] else NONE
+    val c = if (vs.len > 2u64) vs[2] else NONE
+    i = m.mkInst(op, ty, a, bb, c, 0u64, 0u32)
+  }
+  m.append(b, i)
+  if (def != 0xFFFFFFFFFFFFFFFFu64) { mapSet(this.valMap, def, i) }
+}
+
+// load NatIR text into m (whose runtime functions are already lowered)
+partial fun loadNatir(m: &mut M, t: &Bytes, errs: &mut Buf<U8>): Bool {
+  var lp = newLp(t)
+  lp.scan(m)
+  if (lp.regs[LP_NERR] == 0u64) { lp.bodies(m) }
+  if (lp.regs[LP_NERR] != 0u64) {
+    errs.append(lp.errs)
+    return false
+  }
+  true
+}

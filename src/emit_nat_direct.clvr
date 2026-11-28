@@ -224,21 +224,43 @@ partial fun Dz.checked(&mut this, op: U8, t: U32, a: U64, b: U64): U64 {
 partial fun dx(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, want: U32): U64 {
   var t = quietType(c, e, LD, n, want)
   val c0 = e.callTo.len
-  val v = dx1(c, e, dz, n, want, t, c0)
+  var v = dx1(c, e, dz, n, want, t, c0)
   dz.regs[DZ_TY] = t.toU64()
+  if (dz.x.regs[NX_DEAD] != 0u64) {
+    // the expression diverged (a `return` / `break` / trap inside it): what follows is
+    // unreachable; a placeholder value keeps the text well formed
+    val b = dz.x.newBlk()
+    dz.x.label(b)
+    val nt = dzTy(e, t)
+    v = if (nt == VT_NONE || nt == NT_BAD) 0u64 else dz.x.konst(nt, 0u64)
+  }
   v
 }
 
 partial fun dx1(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, want: U32, t: U32, c0: U64): U64 {
   val k = c.kindOf(n)
   if (t == TY_ERR) {
-    dz.bad(c, n, b"an expression cleverc could not type")
+    // why: the quiet errors of typing it again
+    val e0 = c.errs.len
+    c.regs[R_QDBG] = 1u64
+    val t2 = quietType(c, e, LD, n, want)
+    c.regs[R_QDBG] = 0u64
+    var why = Bytes()
+    why.append(b"an expression cleverc could not type [")
+    why.append(slice(c.errs, e0, if (c.errs.len - e0 > 100u64) e0 + 100u64 else c.errs.len))
+    why.append(b"]")
+    c.errs.truncate(e0)
+    dz.bad(c, n, why)
     return 0u64
   }
   val nt = dzTy(e, t)
   if (k == E_NULL) {
     if (dzAgg(c, e, t) == AG_OPT) { return dzCoerce(c, e, dz, 0u64, TY_NULLT, t) }
     dz.regs[DZ_TY] = TY_NULLT.toU64()
+    return 0u64
+  }
+  if (nt == VT_I64 && dzIsAgg(c, e, t) && dzSize(c, e, t, 16u64) == NONE64) {
+    dz.bad(c, n, b"a value of a recursive type")
     return 0u64
   }
   if (nt == NT_BAD && k != E_BLOCK && k != E_IF) {
@@ -482,11 +504,12 @@ partial fun dxBin(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, t: U32): U64 {
       else {
         // x % -1 is 0 (and never traps)
         val isM1 = dz.x.icmp(b"eq", wb, dz.k64(0xFFFFFFFFFFFFFFFFu64))
+        val one = dz.k64(1u64)
         val sb = dz.x.def()
         dz.x.body.append(b"select i64 ")
         dz.x.ref(isM1)
         dz.x.body.append(b", ")
-        dz.x.ref(dz.k64(1u64))
+        dz.x.ref(one)
         dz.x.body.append(b", ")
         dz.x.ref(wb)
         dz.x.body.push(10u8)
@@ -1164,6 +1187,7 @@ partial fun dzInstance(c: &mut Ctx, e: &mut Em, dz: &mut Dz, fi: U32, out: &mut 
   e.tpPop(mark)
   e.regs[X_SELFTY] = savedSelf
   // the text
+  val hdrAt = out.len
   out.append(b"fun @")
   dzFnName(c, e, fi.toU64(), out)
   out.push(40u8)
@@ -1176,9 +1200,21 @@ partial fun dzInstance(c: &mut Ctx, e: &mut Em, dz: &mut Dz, fi: U32, out: &mut 
   out.append(b" {\n")
   dz.regs[DZ_NFN] = dz.regs[DZ_NFN] + 1u64
   if (dz.regs[DZ_BAD] != 0u64) {
-    // a construct of a later slice: the function traps (unreachable) when called
+    // a construct of a later slice: the function traps (unreachable) when called; its
+    // signature stays the one every caller uses
     dz.regs[DZ_NTRAP] = dz.regs[DZ_NTRAP] + 1u64
-    out.append(b"  b0:\n    trap #5\n}\n")
+    out.truncate(hdrAt)
+    out.append(b"fun @")
+    dzFnName(c, e, fi.toU64(), out)
+    out.push(40u8)
+    val sig = dzSigOf(c, e, fi)
+    for (i in 1u64 until sig.len) {
+      if (i > 1u64) { out.append(b", ") }
+      natTy(out, sig[i])
+    }
+    out.append(b"): ")
+    natTy(out, sig[0])
+    out.append(b" {\n  b0:\n    trap #5\n}\n")
     return
   }
   for (i in 0u64 until dz.vars.len) {
@@ -1374,7 +1410,7 @@ partial fun dzProgram(c: &mut Ctx, e: &mut Em, harness: Bool, out: &mut Buf<U8>,
         if (ok && dzIsBuf(e, pt) && !dzScalar(e.ta(pt))) { ok = false }
       }
       val rt0 = retTy(c, e, LD, fi.truncU32())
-      if (dzTy(e, rt0) == NT_BAD) { ok = false }
+      if (!dzOk(c, e, rt0)) { ok = false }
       if (ok) {
         roots.push(fi.truncU32())
         dzQueue(dz, fi.truncU32())
@@ -1441,7 +1477,7 @@ partial fun dzCall2(dz: &mut Dz, f: &Bytes, rt: U8, a: U64, b: U64): U64 {
 
 // a global holding bytes: its number (globals 1000.. of the function text; emitted with it)
 partial fun dzGlobalBytes(dz: &mut Dz, b: &Bytes): U64 {
-  val g = 1000u64 + dz.regs[DZ_NGLOB]
+  val g = 1000000u64 + dz.regs[DZ_NGLOB]
   dz.regs[DZ_NGLOB] = dz.regs[DZ_NGLOB] + 1u64
   dz.globals.append(b"global #")
   appendU64(dz.globals, g)
@@ -1636,11 +1672,25 @@ partial fun dzIsAgg(c: &Ctx, e: &Em, t: U32): Bool {
   a != AG_NONE && a != AG_TAG
 }
 
-partial fun r8(n: U64): U64 = (n + 7u64) / 8u64 * 8u64
+partial fun r8(n: U64): U64 = if (n >= 0x4000000000000000u64) NONE64 else (n + 7u64) / 8u64 * 8u64
 
 // the bytes of a value of type t in memory (0xFFFF..: not supported in this slice)
 partial fun dzSize(c: &mut Ctx, e: &mut Em, t: U32, depth: U64): U64 {
-  if (depth == 0u64) { return NONE64 }
+  var seen = Buf<U32>()
+  dzSize1(c, e, t, seen)
+}
+
+// (a type that contains itself: NONE64; recursive types are held by reference in a later slice)
+partial fun dzSize1(c: &mut Ctx, e: &mut Em, t: U32, seen: &mut Buf<U32>): U64 {
+  for (i in 0u64 until seen.len) { if (seen[i] == t) { return NONE64 } }
+  if (seen.len > 24u64) { return NONE64 }
+  seen.push(t)
+  val r = dzSize2(c, e, t, seen)
+  seen.pop()
+  r
+}
+
+partial fun dzSize2(c: &mut Ctx, e: &mut Em, t: U32, seen: &mut Buf<U32>): U64 {
   if (t == TY_UNIT || t == TY_NEVER) { return 0u64 }
   if (dzScalar(t)) { return dzEsz(t) }
   val ag = dzAgg(c, e, t)
@@ -1649,34 +1699,34 @@ partial fun dzSize(c: &mut Ctx, e: &mut Em, t: U32, depth: U64): U64 {
     if (dzTy(e, t) == VT_I64) { return 8u64 }
     return NONE64
   }
-  if (ag == AG_REC) { return dzCompsSize(c, e, t, 0u64, depth) }
+  if (ag == AG_REC) { return dzCompsSize(c, e, t, 0u64, seen) }
   if (ag == AG_OPT) {
-    val s = dzSize(c, e, e.ta(t), depth - 1u64)
+    val s = dzSize1(c, e, e.ta(t), seen)
     return if (s == NONE64) NONE64 else 8u64 + r8(s)
   }
   if (ag == AG_RES) {
-    val a = dzSize(c, e, e.ta(t), depth - 1u64)
-    val b = dzSize(c, e, e.tb(t), depth - 1u64)
+    val a = dzSize1(c, e, e.ta(t), seen)
+    val b = dzSize1(c, e, e.tb(t), seen)
     if (a == NONE64 || b == NONE64) { return NONE64 }
     return 8u64 + (if (r8(a) > r8(b)) r8(a) else r8(b))
   }
   var mx = 0u64
   val vs = c.a1(e.ta(t))
   for (v in 0u64 until c.listLen(vs)) {
-    val sz = dzCompsSize(c, e, t, v, depth)
+    val sz = dzCompsSize(c, e, t, v, seen)
     if (sz == NONE64) { return NONE64 }
     if (sz > mx) { mx = sz }
   }
   8u64 + mx
 }
 
-partial fun dzCompsSize(c: &mut Ctx, e: &mut Em, t: U32, v: U64, depth: U64): U64 {
+partial fun dzCompsSize(c: &mut Ctx, e: &mut Em, t: U32, v: U64, seen: &mut Buf<U32>): U64 {
   var cts = Buf<U32>()
   compTypes(c, e, t, v, cts)
   var sz = 0u64
   for (i in 0u64 until cts.len) {
-    val s = dzSize(c, e, cts[i], depth - 1u64)
-    if (s == NONE64) { return NONE64 }
+    val s = dzSize1(c, e, cts[i], seen)
+    if (s == NONE64 || r8(s) == NONE64) { return NONE64 }
     sz = sz + r8(s)
   }
   sz
@@ -1687,7 +1737,12 @@ partial fun dzOff(c: &mut Ctx, e: &mut Em, t: U32, v: U64, i: U64): U64 {
   var cts = Buf<U32>()
   compTypes(c, e, t, v, cts)
   var off = if (dzAgg(c, e, t) == AG_ENUM) 8u64 else 0u64
-  for (j in 0u64 until i) { off = off + r8(dzSize(c, e, cts[j], 16u64)) }
+  for (j in 0u64 until i) {
+    val sz = r8(dzSize(c, e, cts[j], 16u64))
+    // (a recursive type has no layout: the function using it is not emitted)
+    if (sz == NONE64) { return 0u64 }
+    off = off + sz
+  }
   off
 }
 
@@ -1813,6 +1868,7 @@ partial fun dzHasHeap(c: &mut Ctx, e: &mut Em, t: U32, depth: U64): Bool {
   if (dzIsBuf(e, t)) { return true }
   val ag = dzAgg(c, e, t)
   if (ag == AG_NONE || ag == AG_TAG) { return false }
+  if (dzSize(c, e, t, 16u64) == NONE64) { return false }
   if (ag == AG_OPT) { return dzHasHeap(c, e, e.ta(t), depth - 1u64) }
   if (ag == AG_RES) { return dzHasHeap(c, e, e.ta(t), depth - 1u64) || dzHasHeap(c, e, e.tb(t), depth - 1u64) }
   val nv = if (ag == AG_ENUM) c.listLen(c.a1(e.ta(t))) else 1u64
@@ -2372,7 +2428,7 @@ partial fun dzHVar(hv: &mut Buf<U8>, t: U8): U64 {
 // write the literal s to stdout (a global of the entry)
 partial fun dzLit(x: &mut Nx, gl: &mut Buf<U8>, s: &Bytes) {
   if (s.len == 0u64) { return }
-  val g = 2000u64 + x.regs[7u64]
+  val g = 2000000u64 + x.regs[7u64]
   x.regs[7u64] = x.regs[7u64] + 1u64
   gl.append(b"global #")
   appendU64(gl, g)
@@ -2592,7 +2648,7 @@ partial fun dzShowVal(c: &mut Ctx, e: &mut Em, x: &mut Nx, gl: &mut Buf<U8>, hv:
 // fun @nat_show_char(i64): one byte of a String as `clever run` prints it (escapes)
 partial fun dzShowCharFn(out: &mut Buf<U8>, gl: &mut Buf<U8>) {
   var x = newNx()
-  x.regs[7u64] = 500u64
+  x.regs[7u64] = 1000000u64
   out.append(b"fun @nat_show_char(i64): void {\n")
   x.label(0u64)
   val ch = x.def()
@@ -2750,4 +2806,38 @@ partial fun dzBytesConst(dz: &mut Dz, bs: &Bytes): U64 {
     val r = dz.x.callNamed(b"__rt_memcpy", VT_I64, ma)
   }
   h
+}
+
+// the native signature of instance fi: [result, params..] (every parameter, also those of
+// later slices: an i64 stands for them, so callers and stubs agree)
+partial fun dzSigOf(c: &mut Ctx, e: &mut Em, fi: U32): Buf<U8> {
+  val decl = e.fiNode[fi.toU64()]
+  val tl = e.fiTargs[fi.toU64()]
+  var r = Buf<U8>()
+  val rt = retTy(c, e, LD, fi)
+  val rnt = dzTy(e, rt)
+  val aggRet = rnt != NT_BAD && dzIsAgg(c, e, rt)
+  r.push(if (aggRet) VT_NONE else if (rnt == NT_BAD) VT_I64 else rnt)
+  if (aggRet) { r.push(VT_I64) }
+  val params = c.a2(decl)
+  for (i in 0u64 until c.listLen(params)) {
+    val pt = paramTy(c, e, LD, decl, tl, i)
+    val mode = c.a1(c.listAt(params, i))
+    val nt = if (e.isCap(pt)) NT_BAD else dzTy(e, pt)
+    if (nt == NT_BAD) { r.push(VT_I64) }
+    else if (nt != VT_NONE) { r.push(if (mode == 2u32) VT_I64 else nt) }
+  }
+  r
+}
+
+// does this slice lower values of type t (scalars, buffers and aggregates of such, no recursion)?
+partial fun dzOk(c: &mut Ctx, e: &mut Em, t: U32): Bool {
+  val nt = dzTy(e, t)
+  if (nt == NT_BAD) { return false }
+  if (nt == VT_NONE || dzScalar(t)) { return true }
+  if (dzIsBuf(e, t)) {
+    if (t == TY_BYTES || t == TY_STRING) { return true }
+    return dzElSz(c, e, e.ta(t)) != NONE64
+  }
+  dzSize(c, e, t, 16u64) != NONE64
 }

@@ -1087,21 +1087,18 @@ fun __cb_path(d: U64, n: U64): U64 {
   __poke8(s + n, 0u8)
   s
 }
-// the open-descriptor bitmap (descriptors this runtime opened)
+// the open-descriptor table (descriptors this runtime opened): a byte per descriptor
 fun __cb_fdmap(): U64 {
-  if (__peek64(__global(35)) == 0) { __poke64(__global(35), __rt_alloc(8192)) }
+  if (__peek64(__global(35)) == 0) { __poke64(__global(35), __rt_alloc(65536)) }
   __peek64(__global(35))
 }
 fun __cb_fd_is_open(fd: U64): Bool {
   if (fd >= 65536) { return false }
-  ((__peek8(__cb_fdmap() + fd / 8).toU64() >> (fd % 8)) & 1) == 1
+  __peek8(__cb_fdmap() + fd) != 0u8
 }
 fun __cb_fd_mark(fd: U64, on: Bool) {
   if (fd >= 65536) { return }
-  val a = __cb_fdmap() + fd / 8
-  val bit = (1u64 << (fd % 8))
-  val cur = __peek8(a).toU64()
-  __poke8(a, (if (on) (cur | bit) else (cur & (255 - bit))).truncU8())
+  __poke8(__cb_fdmap() + fd, if (on) 1u8 else 0u8)
 }
 // a system call's new descriptor: the descriptor + 1 (a handle), or 0 when it failed
 fun __cb_newfd(r: U64): U64 {
@@ -1131,7 +1128,7 @@ fun __cbh_clever_fs_open(cap: U64, d: U64, n: U64, mode: U64): U64 {
   h
 }
 fun __cbh_clever_fs_read(cap: U64, h: U64, d: U64, n: U64): U64 {
-  if (h == 0 || !__cb_fd_is_open(h - 1)) { return 0xFFFFFFFFFFFFFFFFu64 }
+  if (h == 0 || h > 65536) { return 0xFFFFFFFFFFFFFFFFu64 }
   var got = 0u64
   while (got < n) {
     val r = __syscall(CB_SYS_READ, h - 1, __cb_nat(d) + got, n - got)
@@ -1141,7 +1138,7 @@ fun __cbh_clever_fs_read(cap: U64, h: U64, d: U64, n: U64): U64 {
   got
 }
 fun __cbh_clever_fs_write(cap: U64, h: U64, d: U64, n: U64): U64 {
-  if (h == 0 || !__cb_fd_is_open(h - 1)) { return 0xFFFFFFFFFFFFFFFFu64 }
+  if (h == 0 || h > 65536) { return 0xFFFFFFFFFFFFFFFFu64 }
   var put = 0u64
   while (put < n) {
     val r = __syscall(CB_SYS_WRITE, h - 1, __cb_nat(d) + put, n - put)
@@ -1154,7 +1151,7 @@ fun __cbh_clever_fs_write(cap: U64, h: U64, d: U64, n: U64): U64 {
   put
 }
 fun __cbh_clever_fs_close(cap: U64, h: U64): U64 {
-  if (h == 0 || !__cb_fd_is_open(h - 1)) { return 0xFFFFFFFFFFFFFFFFu64 }
+  if (h == 0 || h > 65536) { return 0xFFFFFFFFFFFFFFFFu64 }
   __cb_fd_mark(h - 1, false)
   if (__syscall(CB_SYS_CLOSE, h - 1) == 0) { return 0 }
   0xFFFFFFFFFFFFFFFFu64
@@ -1214,7 +1211,7 @@ fun __cbh_clever_fs_rename(cap: U64, d: U64, n: U64, d2: U64, n2: U64): U64 {
   0xFFFFFFFFFFFFFFFFu64
 }
 fun __cbh_clever_fs_seek(cap: U64, h: U64, off: U64): U64 {
-  if (h == 0 || !__cb_fd_is_open(h - 1)) { return 0xFFFFFFFFFFFFFFFFu64 }
+  if (h == 0 || h > 65536) { return 0xFFFFFFFFFFFFFFFFu64 }
   val r = __syscall(CB_SYS_LSEEK, h - 1, off, 0)
   if (r == off) { return 0 }
   0xFFFFFFFFFFFFFFFFu64
@@ -1228,12 +1225,12 @@ fun __cbh_clever_fs_write_at(cap: U64, h: U64, off: U64, d: U64, n: U64): U64 {
   __cbh_clever_fs_write(cap, h, d, n)
 }
 fun __cbh_clever_fs_truncate(cap: U64, h: U64, len: U64): U64 {
-  if (h == 0 || !__cb_fd_is_open(h - 1)) { return 0xFFFFFFFFFFFFFFFFu64 }
+  if (h == 0 || h > 65536) { return 0xFFFFFFFFFFFFFFFFu64 }
   if (__syscall(CB_SYS_FTRUNCATE, h - 1, len) == 0) { return 0 }
   0xFFFFFFFFFFFFFFFFu64
 }
 fun __cbh_clever_fs_sync(cap: U64, h: U64): U64 {
-  if (h == 0 || !__cb_fd_is_open(h - 1)) { return 0xFFFFFFFFFFFFFFFFu64 }
+  if (h == 0 || h > 65536) { return 0xFFFFFFFFFFFFFFFFu64 }
   if (__syscall(CB_SYS_FSYNC, h - 1) == 0) { return 0 }
   0xFFFFFFFFFFFFFFFFu64
 }

@@ -37,6 +37,10 @@ data Lw(
   val brk: Buf<U32>,
   val unsup: Bytes,
   val unsupAll: Bytes,
+  val fnvSig: SL,          // function-value signatures (closure dispatch)
+  val fnvDisp: Buf<U32>,   // their dispatch functions
+  val fnvTgt: Buf<U32>,    // (signature, function) pairs: the functions a closure may name
+  val fnRefW: Buf<U32>,    // instance -> its wrapper as a function value (NONE: none yet)
   val regs: Buf<U64>
 )
 
@@ -45,6 +49,8 @@ const LR_RETTY: U64 = 1u64
 const LR_ERRS: U64 = 2u64
 const LR_TY: U64 = 3u64
 const LR_EXE: U64 = 4u64     // 1: an executable (main is lowered too)
+const LR_HASLAM: U64 = 5u64  // 1: the body being lowered contains a lambda (its `var`s live in cells)
+const LR_NLAM: U64 = 6u64    // lambdas lowered so far
 
 const HW_COPY: U64 = 1u64
 const HW_EQ: U64 = 2u64
@@ -52,7 +58,7 @@ const HW_EQ: U64 = 2u64
 partial fun newLw(): Lw {
   var r = Buf<U64>()
   for (i in 0u64 until 8u64) { r.push(0u64) }
-  Lw(newWir(), newFb(Buf<U8>()), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U64>(), Buf<U64>(), Buf<U32>(), Bytes(), Bytes(), r)
+  Lw(newWir(), newFb(Buf<U8>()), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U64>(), Buf<U64>(), Buf<U32>(), Bytes(), Bytes(), newSL(), Buf<U32>(), Buf<U32>(), Buf<U32>(), r)
 }
 
 // record the first construct the direct backends do not lower
@@ -366,7 +372,7 @@ partial fun helperFn(c: &mut Ctx, e: &mut Em, lw: &mut Lw, t: U32, what: U64): U
 
 // a copy of the value v of type t (a new owner): heap values are copied deeply
 partial fun copyOf(c: &mut Ctx, e: &mut Em, lw: &mut Lw, v: U32, t: U32): U32 {
-  if (!isPtr(c, e, t) || e.isCap(t)) { return v }
+  if (!isPtr(c, e, t) || e.isCap(t) || e.tk(t) == K_FN) { return v }
   val f = helperFn(c, e, lw, t, HW_COPY)
   lw.w.call1(f, VT_I32, v)
 }
@@ -780,6 +786,7 @@ partial fun lowerInstance(c: &mut Ctx, e: &mut Em, lw: &mut Lw, fi: U32) {
   e.regs[X_PARBASE] = 0u64
   e.regs[X_RETSEC] = 255u64
   lw.regs[LR_RETTY] = rt.toU64()
+  lw.regs[LR_HASLAM] = if (e.declHasLambda(c, decl)) 1u64 else 0u64
   val errs0 = lw.regs[LR_ERRS]
   e.pushScope()
   // the parameters: wasm locals 0..
@@ -907,7 +914,20 @@ partial fun lowerStmt(c: &mut Ctx, e: &mut Em, lw: &mut Lw, s: U32) {
     val v2 = coerce(c, e, lw, v, t, want)
     if (want != NONE) { t = want }
     val l = declWLocal(c, e, lw, c.a0(s), t, if (k == S_VAR) LM_VAR else LM_VAL)
-    if (l != NONE && v2 != NONE) {
+    if (l != NONE && v2 != NONE && k == S_VAR && lw.regs[LR_HASLAM] != 0u64) {
+      // a `var` a lambda may capture: an 8-byte cell (shared by reference, as `__block`)
+      val cell = lw.alloc(8u64)
+      val h5120 = lw.w.store(storeOp(t, true), cell, v2, 0u64)
+      lw.emit(h5120)
+      val h5121 = lw.w.lset(l, cell)
+      lw.emit(h5121)
+      val li = e.findLocal(c.a0(s))
+      if (li != NONE.toU64()) {
+        val cid = e.lCid[li]
+        lw.f.locals[l.toU64()] = VT_I32
+        lw.setLoc(cid, l, 1u8)
+      }
+    } else if (l != NONE && v2 != NONE) {
       val h129 = lw.w.lset(l, v2)
       lw.emit(h129)
     }
@@ -1318,7 +1338,14 @@ partial fun lx1(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, want: U32, t: U32,
     if (fv != NONE128) { return fv }
   }
   val tk = e.tk(t)
-  if (tk == K_FN || tk == K_VEC || tk == K_MAP || tk == K_SET) {
+  if (tk == K_FN && k == E_LAMBDA) { return lxLambda(c, e, lw, n, t) }
+  if (tk == K_FN && k == E_IDENT && e.findLocal(c.a0(n)) == NONE.toU64()) {
+    val fd = tabGet(e.symFun, c.a0(n))
+    if (fd != NONE && tabGet(e.symConst, c.a0(n)) == NONE) { return lxFnRef(c, e, lw, n, fd, t) }
+  }
+  if (tk == K_FN && (k == E_IDENT || k == E_FIELD || k == E_TUPFIELD || k == E_INDEX || k == E_CALL || k == E_METHOD || k == E_IF || k == E_BLOCK || k == E_WHEN || k == E_WHENS)) {
+    // a function value read from a place / computed: the generic lowering (an i32 closure)
+  } else if (tk == K_FN || tk == K_VEC || tk == K_MAP || tk == K_SET) {
     lw.unsupported(c, n, b"function values, vectors, maps or sets")
     return NONE
   }
@@ -2214,8 +2241,15 @@ partial fun lxCall(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, want: U32, t: U
   val args = c.a1(n)
   val na = c.listLen(args)
   if (e.findLocal(s) != NONE.toU64()) {
-    lw.unsupported(c, n, b"a call of a function value")
-    return NONE
+    val li = e.findLocal(s)
+    val ft = e.lTy[li]
+    if (e.tk(ft) != K_FN) {
+      lw.unsupported(c, n, b"a call of a function value")
+      return NONE
+    }
+    val idn = c.node(E_IDENT, c.tokOf(n), s, NONE, NONE)
+    val clo = lx(c, e, lw, idn, ft)
+    return fnValueCall(c, e, lw, n, lw.hold(clo), ft, args)
   }
   val f = tabGet(e.symFun, s)
   if (f != NONE) {
@@ -2707,6 +2741,7 @@ partial fun lowerProgram(c: &mut Ctx, e: &mut Em, lw: &mut Lw) {
       progress = true
     }
   }
+  buildDispatchers(lw)
 }
 
 // while (cond) decreases (m) { body }: the measure must fall at every iteration after the first
@@ -4009,4 +4044,332 @@ partial fun f64Of(v: U64, neg: Bool): U64 {
   val frac = if (hb >= 52u64) (x >> (hb - 52u64)) & 0xFFFFFFFFFFFFFu64 else (x << (52u64 - hb)) & 0xFFFFFFFFFFFFFu64
   val bits = ((1023u64 + hb) << 52u64) | frac
   if (neg) bits | 0x8000000000000000u64 else bits
+}
+
+// ---- function values: closures -------------------------------------------------------------
+// A function value is an i32 pointer to a closure record: slot 0 the WIR function to run,
+// slots 1.. the addresses of the cells of the captured locals. The function takes the closure
+// first, then the function type's parameters. A call goes through the dispatch function of its
+// signature, which compares slot 0 with every function of that signature (WIR has no indirect
+// calls). A `var` of a body with a lambda lives in a cell, so a lambda shares it (as a clang
+// block's `__block`); any other captured value is copied into a fresh cell when the closure is
+// made.
+
+// the signature key of function type ft: its WIR parameter types, `>`, the result type
+partial fun fnvKey(c: &Ctx, e: &Em, ft: U32): Bytes {
+  var k = Bytes()
+  for (i in 0u64 until e.fnArity(ft)) {
+    val pt = e.fnParam(ft, i)
+    val vt = paramVt(c, e, pt, e.fnMode(ft, i))
+    if (vt != VT_NONE) { k.push(vt + 48u8) }
+  }
+  k.push(62u8)
+  k.push(vtOf(e, e.tb(ft)) + 48u8)
+  k
+}
+
+partial fun fnvParams(c: &Ctx, e: &Em, ft: U32): Buf<U8> {
+  var ps = Buf<U8>()
+  ps.push(VT_I32)
+  for (i in 0u64 until e.fnArity(ft)) {
+    val vt = paramVt(c, e, e.fnParam(ft, i), e.fnMode(ft, i))
+    if (vt != VT_NONE) { ps.push(vt) }
+  }
+  ps
+}
+
+// the signature index of ft (its dispatch function declared on first use)
+partial fun fnvSigOf(c: &Ctx, e: &Em, lw: &mut Lw, ft: U32): U64 {
+  val key = fnvKey(c, e, ft)
+  val i = lw.fnvSig.find(key)
+  if (i != NONE64) { return i }
+  lw.fnvSig.add(key)
+  var nm = Bytes()
+  nm.append(b"fnv_dispatch_")
+  appendU64(nm, lw.fnvDisp.len)
+  val d = lw.w.declFn(nm, fnvParams(c, e, ft), vtOf(e, e.tb(ft)), false)
+  lw.fnvDisp.push(d)
+  lw.fnvSig.size() - 1u64
+}
+
+// the dispatch functions: `if (clo[0] == f) return f(clo, args..)` for every f of the signature
+partial fun buildDispatchers(lw: &mut Lw) {
+  for (si in 0u64 until lw.fnvDisp.len) {
+    val d = lw.fnvDisp[si]
+    val ps0 = lw.w.fnParams[d.toU64()]
+    var ps = Buf<U8>()
+    for (i in 0u64 until lw.w.listLen(ps0)) { ps.push(lw.w.listAt(ps0, i).truncU8()) }
+    val rvt = lw.w.fnRet[d.toU64()]
+    lw.resetF(ps)
+    val h0 = lw.w.lget(0u32, VT_I32)
+    val id = lw.hold(lw.w.load(OP_I32_LOAD, VT_I32, h0, 0u64))
+    var q = 0u64
+    while (q + 1u64 < lw.fnvTgt.len) {
+      if (lw.fnvTgt[q].toU64() == si) {
+        val f = lw.fnvTgt[q + 1u64]
+        val m = lw.f.mark()
+        var args = Buf<U32>()
+        for (i in 0u64 until ps.len) { args.push(lw.w.lget(i.truncU32(), ps[i])) }
+        val call = lw.w.call(f, rvt, args)
+        if (rvt == VT_NONE) {
+          lw.f.emit(call)
+          lw.f.emit(lw.w.ret(NONE))
+        } else { lw.f.emit(lw.w.ret(call)) }
+        val body = lw.close(m)
+        val cnd = lw.w.bin(OP_I32_EQ, VT_I32, id, lw.w.c32(f.toU64()))
+        lw.f.emit(lw.w.node(WK_IF, VT_NONE, cnd, body, NONE, 0u64))
+      }
+      q = q + 2u64
+    }
+    lw.f.emit(lw.w.trap(TR_UNREACH))
+    val b = lw.close(0u64)
+    lw.finish(d, b)
+  }
+}
+
+// the locals the lambda body reads (free names that are locals here, and `this`)
+partial fun lambdaCaptures(c: &mut Ctx, e: &mut Em, body: U32, out: &mut Buf<U64>) {
+  var stack = Buf<U32>()
+  c.pushList(body, stack)
+  var seen = Buf<U32>()
+  var guard = 0u64
+  while (stack.len > 0u64 && guard < 2000000u64) {
+    guard = guard + 1u64
+    val n = stack[stack.len - 1u64]
+    stack.pop()
+    if (n != NONE) {
+      val k = c.kindOf(n)
+      if (k == E_IDENT) {
+        val s = c.a0(n)
+        val li = e.findLocal(s)
+        if (li != NONE.toU64()) {
+          var dup = false
+          for (j in 0u64 until out.len) { if (out[j] == li) { dup = true } }
+          if (!dup) { out.push(li) }
+        }
+      }
+      c.childrenOf(n, stack)
+    }
+  }
+  val ti = e.findLocal(S_this)
+  if (ti != NONE.toU64()) {
+    var dup = false
+    for (j in 0u64 until out.len) { if (out[j] == ti) { dup = true } }
+    if (!dup) { out.push(ti) }
+  }
+}
+
+partial fun lxLambda(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, ft: U32): U32 {
+  val np = e.fnArity(ft)
+  val rt = e.tb(ft)
+  val ps = c.a0(n)
+  if (ps != NONE && c.listLen(ps) != np) {
+    lw.unsupported(c, n, b"a lambda whose parameters differ from its type")
+    return NONE
+  }
+  var caps = Buf<U64>()
+  lambdaCaptures(c, e, c.a1(n), caps)
+  // the captured locals as they are now (their emitter locals, cells, values)
+  var capSym = Buf<U32>()
+  var capTy = Buf<U32>()
+  var capMode = Buf<U8>()
+  var capCell = Buf<U8>()
+  var capVal = Buf<U32>()
+  for (i in 0u64 until caps.len) {
+    val li = caps[i]
+    val cid = e.lCid[li]
+    val l = lw.locOf(cid)
+    capSym.push(e.lSym[li])
+    capTy.push(e.lTy[li])
+    capMode.push(e.lMode[li])
+    if (l != NONE && lw.isCell(cid)) {
+      capCell.push(if (lw.slotCell(cid)) 1u8 else 2u8)
+      capVal.push(lw.w.lget(l, VT_I32))
+    } else if (l != NONE) {
+      // a copy in a fresh cell
+      val vt0 = vtOf(e, e.lTy[li])
+      val cell = lw.alloc(8u64)
+      val h0 = lw.w.lget(l, vt0)
+      lw.emit(lw.w.store(storeOp(e.lTy[li], true), cell, h0, 0u64))
+      capCell.push(1u8)
+      capVal.push(cell)
+    } else {
+      capCell.push(0u8)
+      capVal.push(NONE)
+    }
+  }
+  // the closure record
+  val clo = lw.alloc(8u64 * (1u64 + caps.len))
+  // the lambda's function
+  lw.regs[LR_NLAM] = lw.regs[LR_NLAM] + 1u64
+  var nm = Bytes()
+  nm.append(b"lambda_")
+  appendU64(nm, lw.regs[LR_NLAM])
+  val fps = fnvParams(c, e, ft)
+  val fidx = lw.w.declFn(nm, fps, vtOf(e, rt), false)
+  for (i in 0u64 until caps.len) {
+    if (capVal[i] != NONE) { lw.emit(lw.w.store(OP_I32_STORE, clo, capVal[i], 8u64 * (i + 1u64))) }
+  }
+  lw.emit(lw.w.store(OP_I32_STORE, clo, lw.w.c32(fidx.toU64()), 0u64))
+  // lower its body with the enclosing function's builder state set aside
+  var sLocals = Buf<U8>()
+  for (i in 0u64 until lw.f.locals.len) { sLocals.push(lw.f.locals[i]) }
+  var sStmts = Buf<U32>()
+  for (i in 0u64 until lw.f.stmts.len) { sStmts.push(lw.f.stmts[i]) }
+  val sLabel = lw.f.regs[FB_LABEL]
+  var sBrk = Buf<U32>()
+  for (i in 0u64 until lw.brk.len) { sBrk.push(lw.brk[i]) }
+  val sRetTy = lw.regs[LR_RETTY]
+  val sRetVt = lw.regs[LR_RETVT]
+  val sHasLam = lw.regs[LR_HASLAM]
+  val sXRet = e.regs[X_RET]
+  val sXLoop = e.regs[X_LOOP]
+  lw.resetF(fps)
+  lw.regs[LR_RETTY] = rt.toU64()
+  lw.regs[LR_HASLAM] = 1u64
+  e.regs[X_RET] = rt.toU64()
+  e.regs[X_LOOP] = 0u64
+  e.pushScope()
+  for (i in 0u64 until caps.len) {
+    if (capCell[i] != 0u8) {
+      val cid = e.declLocal(capSym[i], capTy[i], capMode[i])
+      val l = lw.tmp(VT_I32)
+      val h1 = lw.w.lget(0u32, VT_I32)
+      lw.emit(lw.w.lset(l, lw.w.load(OP_I32_LOAD, VT_I32, h1, 8u64 * (i + 1u64))))
+      lw.setLoc(cid, l, capCell[i])
+    }
+  }
+  val itSym = c.internLit(b"it")
+  var wi = 1u32
+  for (i in 0u64 until np) {
+    val pt = e.fnParam(ft, i)
+    val mode = e.fnMode(ft, i)
+    val sy = if (ps != NONE) c.listAt(ps, i) else itSym
+    var lm = LM_VAL
+    if (mode == 1u32) { lm = LM_REF } else if (mode == 2u32 || e.isCap(pt)) { lm = LM_MUT }
+    val cid = e.declLocal(sy, pt, lm)
+    if (paramVt(c, e, pt, mode) != VT_NONE) {
+      lw.setLoc(cid, wi, if (mode == 2u32 && !inPlace(c, e, pt)) 1u8 else 0u8)
+      wi = wi + 1u32
+    } else { lw.setLoc(cid, NONE, 0u8) }
+  }
+  val v = lowerBlockVal(c, e, lw, c.a1(n), rt)
+  if (v != NONE && vtOf(e, rt) != VT_NONE) {
+    val h2 = coerce(c, e, lw, v, lw.regs[LR_TY].truncU32(), rt)
+    lw.emit(lw.w.ret(h2))
+  }
+  if (vtOf(e, rt) == VT_NONE) { lw.emit(lw.w.ret(NONE)) } else { lw.emit(lw.w.trap(TR_UNREACH)) }
+  e.popScope()
+  val body = lw.close(0u64)
+  lw.finish(fidx, body)
+  // restore the enclosing function's state
+  lw.f.locals.clear()
+  for (i in 0u64 until sLocals.len) { lw.f.locals.push(sLocals[i]) }
+  lw.f.stmts.clear()
+  for (i in 0u64 until sStmts.len) { lw.f.stmts.push(sStmts[i]) }
+  lw.f.regs[FB_LABEL] = sLabel
+  lw.brk.clear()
+  for (i in 0u64 until sBrk.len) { lw.brk.push(sBrk[i]) }
+  lw.regs[LR_RETTY] = sRetTy
+  lw.regs[LR_RETVT] = sRetVt
+  lw.regs[LR_HASLAM] = sHasLam
+  e.regs[X_RET] = sXRet
+  e.regs[X_LOOP] = sXLoop
+  val si = fnvSigOf(c, e, lw, ft)
+  lw.fnvTgt.push(si.truncU32())
+  lw.fnvTgt.push(fidx)
+  lw.regs[LR_TY] = ft.toU64()
+  clo
+}
+
+// a named function as a value: a closure of its wrapper (closure, params..) -> f(params..)
+partial fun lxFnRef(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, decl: U32, ft0: U32): U32 {
+  val fi = instFor(c, e, decl, NONE)
+  val ft = fnTypeOfDecl(c, e, LD, decl)
+  while (lw.fnRefW.len <= fi.toU64()) { lw.fnRefW.push(NONE) }
+  var wf = lw.fnRefW[fi.toU64()]
+  if (wf == NONE) {
+    val target = fnOf(c, e, lw, fi)
+    val fps = fnvParams(c, e, ft)
+    var nm = Bytes()
+    nm.append(b"fnref_")
+    appendU64(nm, fi.toU64())
+    wf = lw.w.declFn(nm, fps, vtOf(e, e.tb(ft)), false)
+    lw.fnRefW[fi.toU64()] = wf
+    // its body: forward the parameters (the target takes the same WIR parameters)
+    var args = Buf<U32>()
+    for (i in 1u64 until fps.len) { args.push(lw.w.lget(i.truncU32(), fps[i])) }
+    val call = lw.w.call(target, vtOf(e, e.tb(ft)), args)
+    var stmts = Buf<U32>()
+    if (vtOf(e, e.tb(ft)) == VT_NONE) {
+      stmts.push(call)
+      stmts.push(lw.w.ret(NONE))
+    } else { stmts.push(lw.w.ret(call)) }
+    val body = lw.w.mkList(stmts, 0u64)
+    lw.w.setBody(wf, fps, body)
+    val si = fnvSigOf(c, e, lw, ft)
+    lw.fnvTgt.push(si.truncU32())
+    lw.fnvTgt.push(wf)
+  }
+  val clo = lw.alloc(8u64)
+  lw.emit(lw.w.store(OP_I32_STORE, clo, lw.w.c32(wf.toU64()), 0u64))
+  lw.regs[LR_TY] = ft.toU64()
+  clo
+}
+
+// a call of the closure `clo` of function type ft with the arguments args (as userCall)
+partial fun fnValueCall(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, clo: U32, ft: U32, args: U32): U32 {
+  val np = e.fnArity(ft)
+  if (c.listLen(args) != np) {
+    lw.unsupported(c, n, b"a function value call with another argument count")
+    return NONE
+  }
+  var argv = Buf<U32>()
+  argv.push(clo)
+  var wbCell = Buf<U32>()
+  var wbPlace = Buf<U32>()
+  var wbTy = Buf<U32>()
+  for (i in 0u64 until np) {
+    val a = c.a1(c.listAt(args, i))
+    val pt = e.fnParam(ft, i)
+    val mode = e.fnMode(ft, i)
+    if (vtOf(e, pt) == VT_NONE) {
+      val v = lx(c, e, lw, a, pt)
+      if (v != NONE && lw.w.vt(v) != VT_NONE) { lw.emit(lw.w.drop(v)) }
+    } else if (mode == 0u32) {
+      val v = lxOwned(c, e, lw, a, pt)
+      argv.push(lw.holdArg(coerce(c, e, lw, v, lw.regs[LR_TY].truncU32(), pt)))
+    } else if (mode == 1u32 || inPlace(c, e, pt)) {
+      val v = lx(c, e, lw, a, pt)
+      argv.push(lw.holdArg(coerce(c, e, lw, v, lw.regs[LR_TY].truncU32(), pt)))
+    } else {
+      val cell = lw.alloc(8u64)
+      val v = lx(c, e, lw, a, pt)
+      val h1 = coerce(c, e, lw, v, lw.regs[LR_TY].truncU32(), pt)
+      lw.emit(lw.w.store(storeOp(pt, true), cell, h1, 0u64))
+      argv.push(cell)
+      wbCell.push(cell)
+      wbPlace.push(a)
+      wbTy.push(pt)
+    }
+  }
+  val si = fnvSigOf(c, e, lw, ft)
+  val rt = e.tb(ft)
+  val call = lw.w.call(lw.fnvDisp[si], vtOf(e, rt), argv)
+  lw.regs[LR_TY] = rt.toU64()
+  if (wbCell.len == 0u64) {
+    if (vtOf(e, rt) == VT_NONE) {
+      lw.emit(call)
+      return NONE
+    }
+    return call
+  }
+  var res = NONE
+  if (vtOf(e, rt) == VT_NONE) { lw.emit(call) } else { res = lw.hold(call) }
+  for (q in 0u64 until wbCell.len) {
+    val back = lw.w.load(loadOp(wbTy[q], true), vtOf(e, wbTy[q]), wbCell[q], 0u64)
+    storePlace(c, e, lw, wbPlace[q], wbTy[q], back)
+  }
+  lw.regs[LR_TY] = rt.toU64()
+  res
 }

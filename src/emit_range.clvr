@@ -347,7 +347,10 @@ partial fun Rg.ofAtom(&mut this, a: U32): U32 {
   this.mkForm(0i128, as, cs)
 }
 
-partial fun Rg.fresh(&mut this, lo: I128, hi: I128): U32 = this.ofAtom(this.atom(lo, hi))
+partial fun Rg.fresh(&mut this, lo: I128, hi: I128): U32 {
+  val a = this.atom(lo, hi)
+  this.ofAtom(a)
+}
 
 // ca * fa + cb * fb + k (fb may be NONE when cb is 0)
 partial fun Rg.lin(&mut this, fa: U32, ca: I128, fb: U32, cb: I128, k: I128): U32 {
@@ -465,7 +468,10 @@ partial fun rgLenAtom(c: &Ctx, e: &mut Em, n: U32): U32 {
   val fixed = (m == LM_VAL && e.isBufLike(e.lTy[li])) || cachedBuf(c, e, n) != NONE
   if (!fixed) { return NONE }
   while (e.rg.lenA.len <= cid.toU64()) { e.rg.lenA.push(NONE) }
-  if (e.rg.lenA[cid.toU64()] == NONE) { e.rg.lenA[cid.toU64()] = e.rg.atom(0i128, RG_LENMAX) }
+  if (e.rg.lenA[cid.toU64()] == NONE) {
+    val a = e.rg.atom(0i128, RG_LENMAX)
+    e.rg.lenA[cid.toU64()] = a
+  }
   e.rg.lenA[cid.toU64()]
 }
 
@@ -555,7 +561,9 @@ partial fun rgForm(c: &mut Ctx, e: &mut Em, n: U32, t0: U32, depth: U64): U32 {
     return NONE
   }
   if (k == E_UNARY && c.a0(n) == TK_MINUS.toU32() && t != NONE && isSignedTy(t)) {
-    return e.rg.within(e.rg.lin(rgForm(c, e, c.a1(n), t, depth - 1u64), 0i128 - 1i128, NONE, 0i128, 0i128), t)
+    val fx = rgForm(c, e, c.a1(n), t, depth - 1u64)
+    val fn = e.rg.lin(fx, 0i128 - 1i128, NONE, 0i128, 0i128)
+    return e.rg.within(fn, t)
   }
   if (k == E_BIN) {
     val op = c.a0(n).truncU8()
@@ -579,11 +587,18 @@ partial fun rgForm(c: &mut Ctx, e: &mut Em, n: U32, t0: U32, depth: U64): U32 {
       val fa = rgForm(c, e, l, t, depth - 1u64)
       val fb = rgForm(c, e, r, t, depth - 1u64)
       var f = NONE
-      if (fa != NONE && e.rg.isConst(fb)) { f = e.rg.lin(fa, e.rg.fK[fb.toU64()], NONE, 0i128, 0i128) }
-      else if (fb != NONE && e.rg.isConst(fa)) { f = e.rg.lin(fb, e.rg.fK[fa.toU64()], NONE, 0i128, 0i128) }
+      if (fa != NONE && e.rg.isConst(fb)) {
+        val kb = e.rg.fK[fb.toU64()]
+        f = e.rg.lin(fa, kb, NONE, 0i128, 0i128)
+      } else if (fb != NONE && e.rg.isConst(fa)) {
+        val ka = e.rg.fK[fa.toU64()]
+        f = e.rg.lin(fb, ka, NONE, 0i128, 0i128)
+      }
       else if (fa != NONE && fb != NONE && e.rg.lo(fa) >= 0i128 && e.rg.lo(fb) >= 0i128 && e.rg.hi(fa) < RG_LENMAX && e.rg.hi(fb) < RG_LENMAX) {
         // a product of two non-negative unknowns: an atom with the product's range
-        val p = e.rg.fresh(e.rg.lo(fa) * e.rg.lo(fb), e.rg.hi(fa) * e.rg.hi(fb))
+        val plo = e.rg.lo(fa) * e.rg.lo(fb)
+        val phi = e.rg.hi(fa) * e.rg.hi(fb)
+        val p = e.rg.fresh(plo, phi)
         if (op == TK_STAR) { return p }
         return if (t == NONE) NONE else e.rg.within(p, t)
       }
@@ -600,8 +615,14 @@ partial fun rgForm(c: &mut Ctx, e: &mut Em, n: U32, t0: U32, depth: U64): U32 {
       // operands of an unsigned type are their runtime values, never negative: a form whose
       // ranges allow less is replaced by an atom of its range clipped at 0
       if (t != NONE && isUnsignedTy(t)) {
-        if (e.rg.lo(fa) < 0i128) { fa = e.rg.fresh(0i128, if (e.rg.hi(fa) < 0i128) 0i128 else e.rg.hi(fa)) }
-        if (op != TK_SHL && op != TK_SHR && e.rg.lo(fb) < 0i128) { fb = e.rg.fresh(0i128, if (e.rg.hi(fb) < 0i128) 0i128 else e.rg.hi(fb)) }
+        if (e.rg.lo(fa) < 0i128) {
+          val h = e.rg.hi(fa)
+          fa = e.rg.fresh(0i128, if (h < 0i128) 0i128 else h)
+        }
+        if (op != TK_SHL && op != TK_SHR && e.rg.lo(fb) < 0i128) {
+          val h = e.rg.hi(fb)
+          fb = e.rg.fresh(0i128, if (h < 0i128) 0i128 else h)
+        }
       }
       if (e.rg.lo(fa) < 0i128 || e.rg.lo(fb) < 0i128) { return NONE }
       val ha = e.rg.hi(fa)
@@ -721,7 +742,8 @@ partial fun rgForm(c: &mut Ctx, e: &mut Em, n: U32, t0: U32, depth: U64): U32 {
     if (na == 0u64 && (m == S_truncU8 || m == S_truncU16 || m == S_truncU32 || m == S_truncU64 || m == S_truncI8 || m == S_truncI16 || m == S_truncI32 || m == S_truncI64)) {
       val tt = if (m == S_truncU8) TY_U8 else if (m == S_truncU16) TY_U16 else if (m == S_truncU32) TY_U32 else if (m == S_truncU64) TY_U64
         else if (m == S_truncI8) TY_I8 else if (m == S_truncI16) TY_I16 else if (m == S_truncI32) TY_I32 else TY_I64
-      val f = e.rg.within(rgForm(c, e, recv, NONE, depth - 1u64), tt)
+      val fr = rgForm(c, e, recv, NONE, depth - 1u64)
+      val f = e.rg.within(fr, tt)
       return if (f != NONE) f else e.rg.freshTy(tt)
     }
     var wk = 0u64
@@ -859,7 +881,10 @@ partial fun rgCondAny(c: &mut Ctx, e: &mut Em, n: U32, truth: Bool, depth: U64) 
       if (q + 1u64 < e.rg.bIdx.len) {
         val a = e.rg.bIdx[q]
         val b = e.rg.bIdx[q + 1u64]
-        for (i in a until b) { e.rg.addLe(e.rg.bPool[i]) }
+        for (i in a until b) {
+          val bf = e.rg.bPool[i]
+          e.rg.addLe(bf)
+        }
       }
     }
     return
@@ -889,13 +914,13 @@ partial fun rgCondAny(c: &mut Ctx, e: &mut Em, n: U32, truth: Bool, depth: U64) 
   val fb = rgForm(c, e, c.a2(n), NONE, 24u64)
   if (fa == NONE || fb == NONE) { return }
   // a < b: a - b + 1 <= 0; a <= b: a - b <= 0
-  if ((op == TK_LT && truth) || (op == TK_GE && !truth)) { e.rg.addLe(e.rg.lin(fa, 1i128, fb, 0i128 - 1i128, 1i128)) }
-  else if ((op == TK_LE && truth) || (op == TK_GT && !truth)) { e.rg.addLe(e.rg.lin(fa, 1i128, fb, 0i128 - 1i128, 0i128)) }
-  else if ((op == TK_GT && truth) || (op == TK_LE && !truth)) { e.rg.addLe(e.rg.lin(fb, 1i128, fa, 0i128 - 1i128, 1i128)) }
-  else if ((op == TK_GE && truth) || (op == TK_LT && !truth)) { e.rg.addLe(e.rg.lin(fb, 1i128, fa, 0i128 - 1i128, 0i128)) }
+  if ((op == TK_LT && truth) || (op == TK_GE && !truth)) { { val lg_ = e.rg.lin(fa, 1i128, fb, 0i128 - 1i128, 1i128); e.rg.addLe(lg_) } }
+  else if ((op == TK_LE && truth) || (op == TK_GT && !truth)) { { val lg_ = e.rg.lin(fa, 1i128, fb, 0i128 - 1i128, 0i128); e.rg.addLe(lg_) } }
+  else if ((op == TK_GT && truth) || (op == TK_LE && !truth)) { { val lg_ = e.rg.lin(fb, 1i128, fa, 0i128 - 1i128, 1i128); e.rg.addLe(lg_) } }
+  else if ((op == TK_GE && truth) || (op == TK_LT && !truth)) { { val lg_ = e.rg.lin(fb, 1i128, fa, 0i128 - 1i128, 0i128); e.rg.addLe(lg_) } }
   else if ((op == TK_EQEQ && truth) || (op == TK_NE && !truth)) {
-    e.rg.addLe(e.rg.lin(fa, 1i128, fb, 0i128 - 1i128, 0i128))
-    e.rg.addLe(e.rg.lin(fb, 1i128, fa, 0i128 - 1i128, 0i128))
+    { val lg_ = e.rg.lin(fa, 1i128, fb, 0i128 - 1i128, 0i128); e.rg.addLe(lg_) }
+    { val lg_ = e.rg.lin(fb, 1i128, fa, 0i128 - 1i128, 0i128); e.rg.addLe(lg_) }
   }
 }
 
@@ -1411,8 +1436,13 @@ partial fun rgArithOk(c: &mut Ctx, e: &mut Em, op: U8, l: U32, r: U32, t: U32): 
   if (op == TK_PLUS) { f = e.rg.lin(fa, 1i128, fb, 1i128, 0i128) }
   else if (op == TK_MINUS) { f = e.rg.lin(fa, 1i128, fb, 0i128 - 1i128, 0i128) }
   else if (op == TK_STAR) {
-    if (e.rg.isConst(fb)) { f = e.rg.lin(fa, e.rg.fK[fb.toU64()], NONE, 0i128, 0i128) }
-    else if (e.rg.isConst(fa)) { f = e.rg.lin(fb, e.rg.fK[fa.toU64()], NONE, 0i128, 0i128) }
+    if (e.rg.isConst(fb)) {
+      val kb = e.rg.fK[fb.toU64()]
+      f = e.rg.lin(fa, kb, NONE, 0i128, 0i128)
+    } else if (e.rg.isConst(fa)) {
+      val ka = e.rg.fK[fa.toU64()]
+      f = e.rg.lin(fb, ka, NONE, 0i128, 0i128)
+    }
     else {
       // both unknown: the product of the ranges
       var lo = 0i128

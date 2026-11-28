@@ -616,7 +616,10 @@ partial fun xAssign(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>):
       if (fv != NONE && fx != NONE) {
         if (op == TK_PLUS || op == TK_PLUSW) { rgf = e.rg.lin(fx, 1i128, fv, 1i128, 0i128) }
         else if (op == TK_MINUS || op == TK_MINUSW) { rgf = e.rg.lin(fx, 1i128, fv, 0i128 - 1i128, 0i128) }
-        else if (e.rg.isConst(fv)) { rgf = e.rg.lin(fx, e.rg.fK[fv.toU64()], NONE, 0i128, 0i128) }
+        else if (e.rg.isConst(fv)) {
+          val kv = e.rg.fK[fv.toU64()]
+          rgf = e.rg.lin(fx, kv, NONE, 0i128, 0i128)
+        }
         if (op == TK_PLUSW || op == TK_MINUSW || op == TK_STARW) { rgf = e.rg.within(rgf, rty) }
       }
     }
@@ -787,8 +790,8 @@ partial fun xFor(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U3
   if (rlo != NONE && rhi != NONE && (c.flags(s) & FL_PARLOOP) == 0u32) {
     val ri = e.rg.freshTy(t)
     e.rg.setCur(cid, ri)
-    e.rg.addLe(e.rg.lin(rlo, 1i128, ri, 0i128 - 1i128, 0i128))
-    e.rg.addLe(e.rg.lin(ri, 1i128, rhi, 0i128 - 1i128, 1i128))
+    { val lg_ = e.rg.lin(rlo, 1i128, ri, 0i128 - 1i128, 0i128); e.rg.addLe(lg_) }
+    { val lg_ = e.rg.lin(ri, 1i128, rhi, 0i128 - 1i128, 1i128); e.rg.addLe(lg_) }
   }
   val hk = e.newTmp()
   out.append(b"{ ")

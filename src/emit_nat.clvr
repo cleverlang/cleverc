@@ -459,6 +459,10 @@ partial fun natUn(x: &mut Nx, op: U64, t: U8, a: U64): U64 {
   if (op == 0x99u64 || op == 0x8Bu64) { return x.op1(b"fabs", t, a) }
   if (op == OP_F64_CONVERT_I64_S) { return x.op1(b"sitofp", t, a) }
   if (op == OP_F64_CONVERT_I64_U) { return x.op1(b"uitofp", t, a) }
+  if (op == 0xB4u64) { return x.op1(b"sitofp", t, a) }       // f32.convert_i64_s
+  if (op == 0xB5u64) { return x.op1(b"uitofp", t, a) }       // f32.convert_i64_u
+  if (op == 0xB2u64) { return x.op1(b"sitofp", t, a) }       // f32.convert_i32_s
+  if (op == 0xB3u64) { return x.op1(b"uitofp", t, a) }       // f32.convert_i32_u
   if (op == 0xB7u64) { return x.op1(b"sitofp", t, a) }       // f64.convert_i32_s
   if (op == 0xB8u64) { return x.op1(b"uitofp", t, a) }       // f64.convert_i32_u
   if (op == 0xB0u64 || op == 0xAEu64) { return x.op1(b"fptosi", t, a) }  // i64.trunc_f64_s / f32
@@ -811,6 +815,8 @@ partial fun natDesc(c: &mut Ctx, e: &mut Em, t: U32, nd: &mut Nd, depth: U64): U
   val k = e.tk(t)
   if (depth == 0u64) { ws.push(0u32) }
   else if (t == TY_BOOL) { ws.push(1u32) }
+  else if (t == TY_F32) { ws.push(14u32) }
+  else if (t == TY_F64) { ws.push(15u32) }
   else if (t == TY_UNIT || t == TY_NEVER) { ws.push(2u32) }
   else if (isUnsignedTy(t)) {
     ws.push(3u32)
@@ -983,7 +989,10 @@ partial fun natHarness(c: &mut Ctx, e: &mut Em, lw: &Lw, descOut: &mut Buf<U8>, 
             nd.names.append(pn)
           }
           val pvt = if (wi < lw.w.listLen(wps)) lw.w.listAt(wps, wi).truncU8() else VT_I64
-          args.push(if (pvt == VT_I32) x.op1(b"trunc", VT_I32, v) else v)
+          if (pvt == VT_I32) { args.push(x.op1(b"trunc", VT_I32, v)) }
+          else if (pvt == VT_F64) { args.push(x.op1(b"bitcast", VT_F64, v)) }
+          else if (pvt == VT_F32) { args.push(x.op1(b"bitcast", VT_F32, x.op1(b"trunc", VT_I32, v))) }
+          else { args.push(v) }
           wi = wi + 1u64
         }
       }
@@ -997,6 +1006,8 @@ partial fun natHarness(c: &mut Ctx, e: &mut Em, lw: &Lw, descOut: &mut Buf<U8>, 
       sa.push(x.konst(VT_I64, rd))
       if (rvt == VT_I32) { sa.push(x.op1(b"zext", VT_I64, r)) }
       else if (rvt == VT_I64) { sa.push(r) }
+      else if (rvt == VT_F64) { sa.push(x.op1(b"bitcast", VT_I64, r)) }
+      else if (rvt == VT_F32) { sa.push(x.op1(b"zext", VT_I64, x.op1(b"bitcast", VT_I32, r))) }
       else { sa.push(x.konst(VT_I64, 0u64)) }
       val rs = x.callNamed(b"__cb_show_top", VT_NONE, sa)
       for (q in 0u64 until cellV.len) {

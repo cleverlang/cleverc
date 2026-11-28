@@ -1,0 +1,198 @@
+package cleverc
+
+// Decimal floating-point literals to IEEE-754 bits, correctly rounded (to nearest, ties to
+// even), for the backends that do not hand literals to a C compiler (the native backend through
+// WIR). Exact: the literal is the rational D * 10^e (D the digits); the quotient
+// floor(D * 10^e * 2^s) for the scale s that leaves P + 1 significant bits (P = 53 for F64,
+// 24 for F32) is computed with big integers (32-bit limbs in U64 words), and the dropped bits'
+// remainder decides ties. Subnormals are scaled to the smallest subnormal's unit instead;
+// past the largest finite value the result is infinity.
+
+// ---- big naturals: little-endian 32-bit limbs ----
+
+partial fun bnNorm(a: &mut Buf<U64>) {
+  while (a.len > 0u64 && a[a.len - 1u64] == 0u64) { a.pop() }
+}
+
+partial fun bnMulSmall(a: &mut Buf<U64>, m: U64, add: U64) {
+  var carry = add
+  for (i in 0u64 until a.len) {
+    val p = a[i] * m + carry
+    a[i] = p & 0xFFFFFFFFu64
+    carry = p >> 32u64
+  }
+  while (carry > 0u64) {
+    a.push(carry & 0xFFFFFFFFu64)
+    carry = carry >> 32u64
+  }
+}
+
+partial fun bnBits(a: &Buf<U64>): U64 {
+  if (a.len == 0u64) { return 0u64 }
+  val top = a[a.len - 1u64]
+  var b = 0u64
+  while (b < 32u64 && (top >> b) != 0u64) { b = b + 1u64 }
+  (a.len - 1u64) * 32u64 + b
+}
+
+partial fun bnShl(a: &Buf<U64>, s: U64): Buf<U64> {
+  var r = Buf<U64>()
+  val words = s / 32u64
+  val bits = s % 32u64
+  for (i in 0u64 until words) { r.push(0u64) }
+  var carry = 0u64
+  for (i in 0u64 until a.len) {
+    val v = (a[i] << bits) | carry
+    r.push(v & 0xFFFFFFFFu64)
+    carry = if (bits == 0u64) 0u64 else (a[i] >> (32u64 - bits))
+  }
+  if (carry > 0u64) { r.push(carry) }
+  bnNorm(r)
+  r
+}
+
+// a <=> b: 0 less, 1 equal, 2 greater
+partial fun bnCmp(a: &Buf<U64>, b: &Buf<U64>): U64 {
+  if (a.len != b.len) { return if (a.len < b.len) 0u64 else 2u64 }
+  var i = a.len
+  while (i > 0u64) {
+    i = i - 1u64
+    if (a[i] != b[i]) { return if (a[i] < b[i]) 0u64 else 2u64 }
+  }
+  1u64
+}
+
+// a -= b (a >= b)
+partial fun bnSub(a: &mut Buf<U64>, b: &Buf<U64>) {
+  var borrow = 0u64
+  for (i in 0u64 until a.len) {
+    val bi = if (i < b.len) b[i] else 0u64
+    val x = a[i] + 0x100000000u64 - bi - borrow
+    a[i] = x & 0xFFFFFFFFu64
+    borrow = if (x < 0x100000000u64) 1u64 else 0u64
+  }
+  bnNorm(a)
+}
+
+// floor(num / den) when it is below 2^qbits; num becomes the remainder
+partial fun bnDivSmallQ(num: &mut Buf<U64>, den: &Buf<U64>, qbits: U64): U64 {
+  var q = 0u64
+  var bit = qbits
+  while (bit > 0u64) {
+    bit = bit - 1u64
+    val d = bnShl(den, bit)
+    if (bnCmp(num, d) != 0u64) {
+      bnSub(num, d)
+      q = q | (1u64 << bit)
+    }
+  }
+  q
+}
+
+// ---- the conversion ----
+
+// the bits of the literal text `t` (digits, `_`, one `.`, an exponent `e`/`E` with a sign) as
+// an IEEE binary with P significand bits (53 / 24) and an exponent field of eb bits (11 / 8)
+partial fun decToBits(t: &Bytes, p: U64, eb: U64): U64 {
+  var d = Buf<U64>()
+  var e10 = 0i64
+  var frac = false
+  var i = 0u64
+  var nonzero = false
+  while (i < t.len && t[i] != 101u8 && t[i] != 69u8) {
+    val ch = t[i]
+    if (ch == 46u8) { frac = true }
+    else if (ch >= 48u8 && ch <= 57u8) {
+      bnMulSmall(d, 10u64, (ch - 48u8).toU64())
+      if (ch != 48u8) { nonzero = true }
+      if (frac) { e10 = e10 - 1i64 }
+    }
+    i = i + 1u64
+  }
+  if (i < t.len) {
+    i = i + 1u64
+    var neg = false
+    if (i < t.len && (t[i] == 45u8 || t[i] == 43u8)) {
+      neg = t[i] == 45u8
+      i = i + 1u64
+    }
+    var x = 0i64
+    while (i < t.len) {
+      val ch = t[i]
+      if (ch >= 48u8 && ch <= 57u8 && x < 100000i64) { x = x * 10i64 + (ch - 48u8).toI64() }
+      i = i + 1u64
+    }
+    e10 = if (neg) e10 - x else e10 + x
+  }
+  bnNorm(d)
+  if (!nonzero) { return 0u64 }
+  val bias = (1u64 << (eb - 1u64)) - 1u64
+  val emax = bias.truncI64()
+  val emin = 1i64 - bias.truncI64()
+  val maxExpField = (1u64 << eb) - 1u64
+  val infBits = maxExpField << (p - 1u64)
+  // far out of range: no need for huge powers
+  if (e10 > 400i64) { return infBits }
+  if (e10 < -400i64 - 20i64 - t.len.truncI64()) { return 0u64 }
+  var num = Buf<U64>()
+  for (k in 0u64 until d.len) { num.push(d[k]) }
+  var den = Buf<U64>()
+  den.push(1u64)
+  if (e10 >= 0i64) {
+    for (k in 0u64 until e10.truncU64()) { bnMulSmall(num, 10u64, 0u64) }
+  } else {
+    for (k in 0u64 until (0i64 - e10).truncU64()) { bnMulSmall(den, 10u64, 0u64) }
+  }
+  // the scale s: q = floor(num * 2^s / den) has p + 1 bits
+  var s = (p + 1u64).truncI64() - (bnBits(num).truncI64() - bnBits(den).truncI64())
+  var q = 0u64
+  var sticky = false
+  var tries = 0u64
+  var done = false
+  while (!done && tries < 4u64) {
+    var nn = Buf<U64>()
+    var dd = Buf<U64>()
+    if (s >= 0i64) {
+      nn = bnShl(num, s.truncU64())
+      for (k in 0u64 until den.len) { dd.push(den[k]) }
+    } else {
+      for (k in 0u64 until num.len) { nn.push(num[k]) }
+      dd = bnShl(den, (0i64 - s).truncU64())
+    }
+    q = bnDivSmallQ(nn, dd, p + 3u64)
+    sticky = nn.len > 0u64
+    if (q >= (1u64 << (p + 1u64))) { s = s - 1i64 }
+    else if (q < (1u64 << p)) { s = s + 1i64 }
+    else { done = true }
+    tries = tries + 1u64
+  }
+  // value = q * 2^-s, q in [2^p, 2^(p+1)): significand m = q >> 1 with exponent ex = p - s
+  var ex = p.truncI64() - s
+  if (ex >= emin) {
+    var m = q >> 1u64
+    val rnd = (q & 1u64) == 1u64
+    if (rnd && (sticky || (m & 1u64) == 1u64)) { m = m + 1u64 }
+    if (m == (1u64 << p)) {
+      m = m >> 1u64
+      ex = ex + 1i64
+    }
+    if (ex > emax) { return infBits }
+    return ((ex + bias.truncI64()).truncU64() << (p - 1u64)) | (m - (1u64 << (p - 1u64)))
+  }
+  // a subnormal: units of 2^(emin - (p - 1)), with one more bit to round
+  val su = (p - 1u64).truncI64() - emin + 1i64
+  var nn = Buf<U64>()
+  var dd = Buf<U64>()
+  for (k in 0u64 until den.len) { dd.push(den[k]) }
+  nn = bnShl(num, su.truncU64())
+  val q2 = bnDivSmallQ(nn, dd, p + 2u64)
+  val st2 = nn.len > 0u64
+  var m2 = q2 >> 1u64
+  if ((q2 & 1u64) == 1u64 && (st2 || (m2 & 1u64) == 1u64)) { m2 = m2 + 1u64 }
+  // (m2 == 2^(p-1) is the smallest normal: its bits are the same encoding)
+  m2
+}
+
+// the F64 / F32 bits of a literal
+partial fun decToF64(t: &Bytes): U64 = decToBits(t, 53u64, 11u64)
+partial fun decToF32(t: &Bytes): U64 = decToBits(t, 24u64, 8u64)

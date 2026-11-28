@@ -569,6 +569,7 @@ partial fun eqValues(c: &mut Ctx, e: &mut Em, lw: &mut Lw, a: U32, b: U32, t: U3
   val vt = vtOf(e, t)
   if (vt == VT_I64) { return lw.w.bin(OP_I64_EQ, VT_I32, a, b) }
   if (vt == VT_F64) { return lw.w.bin(OP_F64_EQ, VT_I32, a, b) }
+  if (vt == VT_F32) { return lw.w.bin(0x5Bu64, VT_I32, a, b) }
   if (t == TY_U128 || t == TY_I128) { return rt128(c, e, lw, b"__clv_u128_eq", a, b, VT_I32) }
   if (!isPtr(c, e, t)) { return lw.w.bin(OP_I32_EQ, VT_I32, a, b) }
   if (t == TY_BYTES || t == TY_STRING) { return lw.w.call2(RT_BYTESEQ, VT_I32, a, b) }
@@ -1313,8 +1314,8 @@ partial fun lx1(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, want: U32, t: U32,
     if (v != NONE128) { return v }
   }
   if (t == TY_F32 || t == TY_F64) {
-    lw.unsupported(c, n, b"floating-point values")
-    return NONE
+    val fv = lxFloat(c, e, lw, n, want, t)
+    if (fv != NONE128) { return fv }
   }
   val tk = e.tk(t)
   if (tk == K_FN || tk == K_VEC || tk == K_MAP || tk == K_SET) {
@@ -1670,6 +1671,7 @@ partial fun lxBin(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, t: U32): U32 {
       return lw.w.un(OP_I32_EQZ, VT_I32, eq)
     }
     val vt = vtOf(e, ot)
+    if (vt == VT_F64 || vt == VT_F32) { return lw.w.bin(fcmpOp(op, vt), VT_I32, a, b) }
     if (vt == VT_I64 || (vt == VT_I32 && isScalarTy(ot))) { return lw.w.bin(cmpOp(op, vt, isSignedTy(ot)), VT_I32, a, b) }
     if (vt == VT_I32 && e.tk(ot) == K_ENUM && !isBoxedE(c, e, ot)) { return lw.w.bin(cmpOp(op, VT_I32, false), VT_I32, a, b) }
     lw.unsupported(c, n, b"an ordering of non-integer values")
@@ -2395,6 +2397,11 @@ partial fun lxMethod(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, want: U32, t:
       return lw.newBuf(h310, 1u64)
     }
     if (ed != NONE && m == S_fromDiscriminant && na == 1u64) { return lxFromDiscr(c, e, lw, n, ed, t) }
+    if ((tn == S_F64 || tn == S_F32) && c.symIs(m, b"fromBits") && na == 1u64) {
+      val v = lx(c, e, lw, c.a1(c.listAt(args, 0u64)), if (tn == S_F64) TY_U64 else TY_U32)
+      if (tn == S_F64) { return lw.w.un(OP_F64_REINTERPRET_I64, VT_F64, v) }
+      return lw.w.un(0xBEu64, VT_F32, v)
+    }
     if (tn == S_Bytes && m == S_withCapacity) {
       val h311 = lw.w.c32(0u64)
       return lw.newBuf(h311, 1u64)
@@ -2422,6 +2429,18 @@ partial fun lxMethod(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, want: U32, t:
     }
   }
   if (e.isCap(rt)) { return lxCapCall(c, e, lw, n, rt) }
+  if (rt == TY_F32 || rt == TY_F64) {
+    val fm = lxFloatMethod(c, e, lw, n, rt, t)
+    if (fm != NONE128) { return fm }
+  }
+  if (isIntTy(rt) && na == 0u64 && (c.symIs(m, b"toF64") || c.symIs(m, b"toF32"))) {
+    val v = lx(c, e, lw, recv, NONE)
+    val from = lw.regs[LR_TY].truncU32()
+    val x = lw.toI64(v, from)
+    val f64 = c.symIs(m, b"toF64")
+    if (isSignedTy(from)) { return lw.w.un(if (f64) OP_F64_CONVERT_I64_S else 0xB4u64, if (f64) VT_F64 else VT_F32, x) }
+    return lw.w.un(if (f64) OP_F64_CONVERT_I64_U else 0xB5u64, if (f64) VT_F64 else VT_F32, x)
+  }
   // checked conversions: T? (null when the value does not fit)
   if (isIntTy(rt) && na == 0u64 && c.symLength(m) > 7u64 && c.symByte(m, 0u64) == 99u8 && c.symByte(m, 1u64) == 104u8 && c.symByte(m, 6u64) == 100u8) {
     val to = e.ta(t)
@@ -3860,4 +3879,134 @@ partial fun lxCapCall(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, rt: U32): U3
     return NONE
   }
   r
+}
+
+// ---- floats -----------------------------------------------------------------------------------
+
+partial fun fcmpOp(op: U8, vt: U8): U64 {
+  val b = if (vt == VT_F64) 0x61u64 else 0x5Bu64
+  if (op == TK_EQEQ) { return b }
+  if (op == TK_NE) { return b + 1u64 }
+  if (op == TK_LT) { return b + 2u64 }
+  if (op == TK_GT) { return b + 3u64 }
+  if (op == TK_LE) { return b + 4u64 }
+  b + 5u64
+}
+
+// a float-typed expression of the kinds with their own float form (literals, arithmetic,
+// negation); NONE128: the generic lowering serves
+partial fun lxFloat(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, want: U32, t: U32): U32 {
+  val k = c.kindOf(n)
+  val f64 = t == TY_F64
+  val vt = if (f64) VT_F64 else VT_F32
+  if (k == E_FLOAT) {
+    val lid = c.a0(n)
+    val off = c.litOff[lid.toU64()].toU64()
+    val ln = c.litLen[lid.toU64()].toU64()
+    var txt = Bytes()
+    var i = 0u64
+    while (i < ln) {
+      val b = c.lit[off + i]
+      if (b == 102u8 && i + 3u64 == ln) { i = ln } else {
+        if (b != 95u8) { txt.push(b) }
+        i = i + 1u64
+      }
+    }
+    if (f64) { return lw.w.cf64(decToF64(txt)) }
+    return lw.w.cf32(decToF32(txt))
+  }
+  if (k == E_UNARY && c.a0(n).truncU8() == TK_MINUS) {
+    val v = lx(c, e, lw, c.a1(n), t)
+    return lw.w.un(if (f64) OP_F64_NEG else 0x8Cu64, vt, v)
+  }
+  if (k == E_BIN) {
+    val op = c.a0(n).truncU8()
+    var fo = 0u64
+    if (op == TK_PLUS) { fo = if (f64) OP_F64_ADD else 0x92u64 }
+    else if (op == TK_MINUS) { fo = if (f64) OP_F64_SUB else 0x93u64 }
+    else if (op == TK_STAR) { fo = if (f64) OP_F64_MUL else 0x94u64 }
+    else if (op == TK_SLASH) { fo = if (f64) OP_F64_DIV else 0x95u64 }
+    if (fo != 0u64) {
+      val av = lx(c, e, lw, c.a1(n), t)
+      val a = lw.hold(av)
+      val bv = lx(c, e, lw, c.a2(n), t)
+      return lw.w.bin(fo, vt, a, bv)
+    }
+  }
+  NONE128
+}
+
+// float methods: toBits (NaN canonical), sqrt, abs, toF32 / toF64, the checked truncations
+partial fun lxFloatMethod(c: &mut Ctx, e: &mut Em, lw: &mut Lw, n: U32, rt: U32, t: U32): U32 {
+  val m = c.a1(n)
+  val na = c.listLen(c.a2(n))
+  val f64 = rt == TY_F64
+  val vt = if (f64) VT_F64 else VT_F32
+  if (na != 0u64) { return NONE128 }
+  if (c.symIs(m, b"toBits")) {
+    val v0 = lx(c, e, lw, c.a0(n), NONE)
+    val v = lw.hold(v0)
+    val isNan = lw.w.bin(if (f64) OP_F64_NE else 0x5Cu64, VT_I32, v, v)
+    if (f64) {
+      val raw = lw.w.un(OP_I64_REINTERPRET_F64, VT_I64, v)
+      return lw.w.select(VT_I64, lw.w.c64(0x7FF8000000000000u64), raw, isNan)
+    }
+    val raw = lw.w.un(0xBCu64, VT_I32, v)
+    return lw.w.select(VT_I32, lw.w.c32(0x7FC00000u64), raw, isNan)
+  }
+  if (c.symIs(m, b"sqrt") || c.symIs(m, b"abs") || c.symIs(m, b"exact") || c.symIs(m, b"fast")) {
+    val v = lx(c, e, lw, c.a0(n), NONE)
+    if (c.symIs(m, b"sqrt")) { return lw.w.un(if (f64) OP_F64_SQRT else 0x91u64, vt, v) }
+    if (c.symIs(m, b"abs")) { return lw.w.un(if (f64) 0x99u64 else 0x8Bu64, vt, v) }
+    return v
+  }
+  if (c.symIs(m, b"toF64") || c.symIs(m, b"toF32")) {
+    val v = lx(c, e, lw, c.a0(n), NONE)
+    val to64 = c.symIs(m, b"toF64")
+    if (to64 == f64) { return v }
+    if (to64) { return lw.w.un(0xBBu64, VT_F64, v) }
+    return lw.w.un(0xB6u64, VT_F32, v)
+  }
+  // checked truncation toward zero: NaN and out-of-range values trap `overflow`
+  if (isIntTy(t) && t != TY_U128 && t != TY_I128) {
+    val v0 = lx(c, e, lw, c.a0(n), NONE)
+    var x = v0
+    if (!f64) { x = lw.w.un(0xBBu64, VT_F64, v0) }
+    val xv = lw.hold(x)
+    val bits = tyBits(t)
+    val sg = isSignedTy(t)
+    // in range: lo < x (or lo <= x for -2^63) and x < hi
+    var okLo = NONE
+    var hiBits = 0u64
+    if (sg) {
+      if (bits == 64u64) { okLo = lw.w.bin(OP_F64_GE, VT_I32, xv, lw.w.cf64(0xC3E0000000000000u64)) }
+      else {
+        okLo = lw.w.bin(OP_F64_GT, VT_I32, xv, lw.w.cf64(f64Of(0u64 -% ((1u64 << (bits - 1u64)) + 1u64), true)))
+      }
+      hiBits = f64Of(1u64 << (bits - 1u64), false)
+    } else {
+      okLo = lw.w.bin(OP_F64_GT, VT_I32, xv, lw.w.cf64(0xBFF0000000000000u64))
+      hiBits = if (bits == 64u64) 0x43F0000000000000u64 else f64Of(1u64 << bits, false)
+    }
+    val okHi = lw.w.bin(OP_F64_LT, VT_I32, xv, lw.w.cf64(hiBits))
+    val ok = lw.w.bin(OP_I32_AND, VT_I32, okLo, okHi)
+    val h0 = lw.w.un(OP_I32_EQZ, VT_I32, ok)
+    lw.trapIf(h0, TR_OVERFLOW)
+    val tr = lw.w.un(if (sg || bits < 64u64) 0xB0u64 else 0xB1u64, VT_I64, xv)
+    return lw.fromI64(tr, t)
+  }
+  NONE128
+}
+
+// the F64 bits of the integer v (two's complement when neg: v is -|x| as U64), exact below 2^53
+// or a power of two
+partial fun f64Of(v: U64, neg: Bool): U64 {
+  var x = if (neg) 0u64 -% v else v
+  if (x == 0u64) { return 0u64 }
+  var hb = 63u64
+  while ((x >> hb) == 0u64) { hb = hb - 1u64 }
+  // x = 1.m * 2^hb: 52 fraction bits
+  val frac = if (hb >= 52u64) (x >> (hb - 52u64)) & 0xFFFFFFFFFFFFFu64 else (x << (52u64 - hb)) & 0xFFFFFFFFFFFFFu64
+  val bits = ((1023u64 + hb) << 52u64) | frac
+  if (neg) bits | 0x8000000000000000u64 else bits
 }

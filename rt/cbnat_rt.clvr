@@ -243,6 +243,7 @@ fun __cb_kind(d: U64): U64 = __cb_dw(d, 0)
 fun __cb_esz(d: U64): U64 {
   val k = __cb_kind(d)
   if (k == 1) { return 1 }
+  if (k == 15) { return 8 }
   if (k == 3 || k == 4) {
     val w = __cb_dw(d, 1)
     if (w == 8) { return 1 }
@@ -254,7 +255,7 @@ fun __cb_esz(d: U64): U64 {
 
 fun __cb_is64(d: U64): Bool {
   val k = __cb_kind(d)
-  (k == 3 || k == 4) && __cb_dw(d, 1) == 64
+  ((k == 3 || k == 4) && __cb_dw(d, 1) == 64) || k == 15
 }
 
 // the value of desc d at address a (slot: an 8-byte record slot; else an element)
@@ -468,6 +469,27 @@ fun __cb_show(d: U64, v: U64) {
       i = i + 1
     }
     __cb_puts(b")")
+    return
+  }
+  if (k == 14 || k == 15) {
+    // the bits (NaN canonical, as toBits)
+    var x = v
+    var nd = 16u64
+    if (k == 14) {
+      x = v & 0xFFFFFFFFu64
+      nd = 8
+      if ((x & 0x7F800000u64) == 0x7F800000u64 && (x & 0x7FFFFFu64) != 0) { x = 0x7FC00000u64 }
+      __cb_puts(b"f32:0x")
+    } else {
+      if ((x & 0x7FF0000000000000u64) == 0x7FF0000000000000u64 && (x & 0xFFFFFFFFFFFFFu64) != 0) { x = 0x7FF8000000000000u64 }
+      __cb_puts(b"f64:0x")
+    }
+    var i = 0u64
+    while (i < nd) {
+      val dg = (x >> (4 * (nd - 1 - i))) & 15
+      __cb_putc(if (dg < 10) dg + 48 else dg + 87)
+      i = i + 1
+    }
     return
   }
   __cb_puts(b"?")
@@ -768,6 +790,22 @@ fun __cb_parse(d: U64, s0: U64, n0: U64): U64 {
   val k = __cb_kind(d)
   if (k == 1) { return if (__cb_is(s, n, b"true")) 1u64 else 0u64 }
   if (k == 2) { return 0 }
+  if (k == 14 || k == 15) {
+    // f32:0x.. / f64:0x.. / 0x..: the bits
+    var i = 0u64
+    while (i < n && __peek8(s + i) != 120u8) { i = i + 1 }
+    if (i == n) {
+      val (lo0, hi0) = __cb_num(s, n)
+      return lo0
+    }
+    var v = 0u64
+    i = i + 1
+    while (i < n) {
+      v = v * 16 + __cb_hexv(__peek8(s + i))
+      i = i + 1
+    }
+    return v
+  }
   if (k == 3 || k == 4) {
     val (lo, hi) = __cb_num(s, n)
     if (__cb_dw(d, 1) == 128) {

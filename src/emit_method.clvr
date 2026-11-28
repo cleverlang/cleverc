@@ -21,6 +21,8 @@ partial fun Em.headSym(&this, c: &Ctx, t: U32): U32 {
   if (t == TY_I32) { return S_I32 }
   if (t == TY_I64) { return S_I64 }
   if (t == TY_I128) { return S_I128 }
+  if (t == TY_F32) { return S_F32 }
+  if (t == TY_F64) { return S_F64 }
   NONE
 }
 
@@ -147,6 +149,11 @@ partial fun xMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mu
   if (head != NONE) {
     val f = tabGet(e.symFun, c.memberSym(head, m))
     if (f != NONE) { return xUserCall(c, e, d - 1u64, n, f, recv, args, NONE, want, out) }
+    // `Bytes` is `Buf<U8>`: the extension functions of `Buf<T>` apply
+    if (head == S_Bytes) {
+      val fb = tabGet(e.symFun, c.memberSym(S_Buf, m))
+      if (fb != NONE) { return xUserCall(c, e, d - 1u64, n, fb, recv, args, NONE, want, out) }
+    }
   }
   if (m == S_share) {
     return xVal(c, e, d - 1u64, recv, NONE, out)
@@ -185,6 +192,25 @@ partial fun xMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mu
     }
   }
   if (e.tk(rt0) == K_OPT || e.tk(rt0) == K_RESULT) { return xOptMethod(c, e, d - 1u64, n, rt0, want, out) }
+  // a field holding a function: `o.run(x)`
+  if (e.tk(rt0) == K_DATA) {
+    val fl = e.fieldsOf(c, rt0, 0u64)
+    val fx = c.fieldIndex(fl, m)
+    if (fx != NONE.toU64()) {
+      val ft = fieldTy(c, e, d - 1u64, rt0, 0u64, fx)
+      if (e.tk(ft) == K_FN) {
+        var pre = Bytes()
+        var rv = Bytes()
+        xOperand(c, e, d - 1u64, recv, NONE, rv, pre, true)
+        var fc = Bytes()
+        fc.append(b"(")
+        fc.append(rv)
+        fc.append(b").")
+        cFieldName(c, fc, m)
+        return xFnValueCall(c, e, d - 1u64, n, fc, ft, args, pre, out)
+      }
+    }
+  }
   var msg = Bytes()
   msg.append(b"unknown method `")
   c.appendSym(msg, m)
@@ -478,6 +504,39 @@ partial fun xBufMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, want: U3
   val na = c.listLen(args)
   val el = e.bufElem(t)
   ensureType(c, e, d - 1u64, el)
+  if (c.symIs(m, b"copyRange") && na == 2u64) {
+    // a new buffer of elements off .. off + n, or null when out of range
+    var pre = Bytes()
+    var b = Bytes()
+    xOperand(c, e, d - 1u64, recv, NONE, b, pre, true)
+    var o = Bytes()
+    xVal(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), TY_U64, o)
+    var k = Bytes()
+    xVal(c, e, d - 1u64, c.a1(c.listAt(args, 1u64)), TY_U64, k)
+    val bt = if (t == TY_STRING) TY_BYTES else t
+    ensureHeapHelpers(c, e, d - 1u64, bt)
+    val ot = e.mkOpt(c, bt)
+    ensureType(c, e, d - 1u64, ot)
+    var x = Bytes()
+    x.append(b"({ clv_buf *b_ = ")
+    x.append(b)
+    x.append(b"; uint64_t o_ = ")
+    x.append(o)
+    x.append(b", n_ = ")
+    x.append(k)
+    x.append(b"; ")
+    e.cType(x, ot)
+    x.append(b" r_ = { .some = false }; if (o_ <= clv_len(b_) && n_ <= clv_len(b_) - o_) { r_.some = true; r_.v = clv_buf_sub_copy(b_, o_, n_, ")
+    elemDupFn(c, e, d - 1u64, x, bt)
+    x.append(b"); } r_; })")
+    wrapPre(out, pre, x)
+    e.setPlace(false)
+    return ot
+  }
+  if (c.symIs(m, b"toBuf") && na == 0u64) {
+    // a copy (buffers are copy-on-write: a second reference)
+    return xVal(c, e, d - 1u64, recv, if (t == TY_STRING) TY_BYTES else t, out)
+  }
   if (m == S_len && na == 0u64) {
     var pre = Bytes()
     var b = Bytes()
@@ -752,6 +811,50 @@ partial fun xBufMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, want: U3
     if (wkind == 3u64) { out.append(b"), o_, ") } else { out.append(b"), ") }
     out.append(nb)
     out.append(b", v_); })")
+    e.setPlace(false)
+    return TY_UNIT
+  }
+  if (c.symIs(m, b"swapWith") && na == 3u64) {
+    // `a.swapWith(i, b, j)`: exchange a[i] and b[j] (the elements move: no reference counts)
+    var iv = Bytes()
+    xVal(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), TY_U64, iv)
+    var jv = Bytes()
+    xVal(c, e, d - 1u64, c.a1(c.listAt(args, 2u64)), TY_U64, jv)
+    var pre = Bytes()
+    var ap = Bytes()
+    xMutPlace(c, e, d - 1u64, recv, ap, pre)
+    var bp = Bytes()
+    val bt = xMutPlace(c, e, d - 1u64, c.a1(c.listAt(args, 1u64)), bp, pre)
+    if (bt != t && bt != TY_ERR) { mismatch(c, e, n, t, bt) }
+    out.append(b"({ uint64_t i_ = ")
+    out.append(iv)
+    out.append(b"; uint64_t j_ = ")
+    out.append(jv)
+    out.append(b"; ")
+    out.append(pre)
+    out.append(b"clv_buf **pa_ = &(")
+    out.append(ap)
+    out.append(b"); clv_buf **pb_ = &(")
+    out.append(bp)
+    out.append(b"); clv_chk(*pa_, i_); clv_chk(*pb_, j_); clv_buf_unique(pa_, sizeof(")
+    e.cType(out, el)
+    out.append(b"), ")
+    elemDupFn(c, e, d - 1u64, out, t)
+    out.append(b"); clv_buf_unique(pb_, sizeof(")
+    e.cType(out, el)
+    out.append(b"), ")
+    elemDupFn(c, e, d - 1u64, out, t)
+    out.append(b"); ")
+    e.cType(out, el)
+    out.append(b" t_ = CLV_AT(")
+    e.cType(out, el)
+    out.append(b", *pa_, i_); CLV_AT(")
+    e.cType(out, el)
+    out.append(b", *pa_, i_) = CLV_AT(")
+    e.cType(out, el)
+    out.append(b", *pb_, j_); CLV_AT(")
+    e.cType(out, el)
+    out.append(b", *pb_, j_) = t_; (void)0; })")
     e.setPlace(false)
     return TY_UNIT
   }

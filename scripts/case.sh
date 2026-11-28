@@ -34,7 +34,9 @@ for c in "$work"/call*; do
       bad=$((bad + 1)); [ $bad -eq 1 ] && first="$(cat "$c") => LEAK $(grep clv_heap_used "$work/err$k")"; continue
     fi
   fi
-  if ! cmp -s "$work/got$k" "$work/exp$k"; then
+  if cmp -s "$work/got$k" "$work/exp$k"; then :
+  elif head -c 5 "$work/exp$k" | grep -q '^~ulp' && python3 -I "$here/scripts/ulpcmp.py" "$work/got$k" "$work/exp$k"; then :
+  else
     bad=$((bad + 1))
     [ $bad -eq 1 ] && first="$(cat "$c") => got [$(head -c 80 "$work/got$k" | tr '\n' '|')] want [$(head -c 80 "$work/exp$k" | tr '\n' '|')]"
   fi

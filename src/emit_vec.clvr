@@ -1526,6 +1526,45 @@ partial fun xCopyFrom(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>
 // its length cannot change and nothing else can see it during the call. The argument
 // expression into `argv`; false when `a` is not such an argument.
 partial fun mutViewArg(c: &mut Ctx, e: &mut Em, d: U64, a: U32, pt: U32, pre: &mut Buf<U8>, argv: &mut Buf<U8>, post: &mut Buf<U8>): Bool decreases (d) {
+  if (e.tk(pt) == K_ARRAY && (e.isChunkIdent(c, a) || isSubView(c, a)) && !isHeap(c, e, d - 1u64, e.ta(pt))) {
+    // a chunk / view passed as `&mut Array<T, N>`: copied into an array and back
+    var p = Bytes()
+    var ln = Bytes()
+    val got = elemPlace(c, e, d - 1u64, a, true, pre, p, ln)
+    if (got == TY_ERR) { return true }
+    if (got != e.ta(pt)) {
+      mismatch(c, e, a, pt, got)
+      return true
+    }
+    ensureType(c, e, d - 1u64, pt)
+    val k = e.newTmp()
+    pre.append(b"if (")
+    pre.append(ln)
+    pre.append(b" != ")
+    appendU64(pre, e.tb(pt).toU64())
+    pre.append(b") clv_trap(CLV_T_BOUNDS); ")
+    e.cType(pre, pt)
+    pre.push(32u8)
+    cTmp(pre, k)
+    pre.append(b"a; memcpy(")
+    cTmp(pre, k)
+    pre.append(b"a.a, ")
+    pre.append(p)
+    pre.append(b", sizeof ")
+    cTmp(pre, k)
+    pre.append(b"a.a); ")
+    argv.append(b"&")
+    cTmp(argv, k)
+    argv.append(b"a")
+    post.append(b"memcpy(")
+    post.append(p)
+    post.append(b", ")
+    cTmp(post, k)
+    post.append(b"a.a, sizeof ")
+    cTmp(post, k)
+    post.append(b"a.a); ")
+    return true
+  }
   if (!e.isBufLike(pt)) { return false }
   val isView = isSubView(c, a) || e.isChunkIdent(c, a)
   if (!isView) {

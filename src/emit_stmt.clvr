@@ -448,6 +448,7 @@ partial fun xLet(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U3
     return TY_UNIT
   }
   val cid = e.declLocal(name, t, mode)
+  if (mode == LM_VAR && e.regs[X_HASLAMBDA] != 0u64 && e.assignedInLambda(name)) { out.append(b"__block ") }
   declC(c, e, d - 1u64, out, t, cid, name)
   out.append(b" = ")
   out.append(v)
@@ -581,6 +582,10 @@ partial fun xFor(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U3
 // `for (x in buffer)` / `for (x in array)` / `for ((k, v) in map)` / `for (k in set)`
 partial fun xForIn(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U32 decreases (d) {
   val vars = c.a0(s)
+  val src0 = c.a1(s)
+  if (c.kindOf(src0) == E_METHOD && c.symIs(c.a1(src0), b"codepoints") && c.listLen(c.a2(src0)) == 0u64 && c.listLen(vars) == 1u64) {
+    return xCodepoints(c, e, d - 1u64, s, out)
+  }
   out.append(b"{ ")
   var srcN = c.a1(s)
   // `m.range(lo, hi)`: the entries with lo <= key < hi
@@ -725,11 +730,13 @@ partial fun xValTuple(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>
     }
     return TY_UNIT
   }
-  if (e.tk(t) != K_TUPLE) {
-    c.errorNode(s, b"`val (..) =` needs a tuple")
+  val isRec = e.tk(t) == K_DATA
+  if (e.tk(t) != K_TUPLE && !isRec) {
+    c.errorNode(s, b"`val (..) =` needs a tuple or a record")
     return TY_UNIT
   }
-  val tl = e.ta(t)
+  val tl = if (isRec) NONE else e.ta(t)
+  val nfields = if (isRec) c.listLen(e.fieldsOf(c, t, 0u64)) else e.tlLength(tl)
   val k = e.newTmp()
   ensureType(c, e, d - 1u64, t)
   e.cType(out, t)
@@ -746,16 +753,21 @@ partial fun xValTuple(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>
   out.append(b";\n")
   for (i in 0u64 until c.listLen(pats)) {
     val p = c.listAt(pats, i)
-    if (p != NONE && i < e.tlLength(tl)) {
-      val ft = e.tlAt(tl, i)
+    if (p != NONE && i < nfields) {
+      val ft = if (isRec) fieldTy(c, e, d - 1u64, t, 0u64, i) else e.tlAt(tl, i)
       val cid = e.declLocal(p, ft, LM_VAL)
       if (!e.isVoid(ft)) {
         declC(c, e, d - 1u64, out, ft, cid, p)
         out.append(b" = ")
         var src = Bytes()
         cTmp(src, k)
-        src.append(b".f")
-        appendU64(src, i)
+        if (isRec) {
+          src.push(46u8)
+          cFieldName(c, src, c.a0(c.listAt(e.fieldsOf(c, t, 0u64), i)))
+        } else {
+          src.append(b".f")
+          appendU64(src, i)
+        }
         if (isHeap(c, e, d - 1u64, ft)) {
           helperName(out, b"dup", ft)
           out.append(b"(")
@@ -779,6 +791,7 @@ partial fun xChunks(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>):
   e.pushScope()
   var count = Bytes()
   var decls = Bytes()
+  var post = Bytes()
   var chunkCids = Buf<U32>()
   var chunkN = Buf<U64>()
   for (j in 0u64 until c.listLen(srcs)) {
@@ -801,8 +814,59 @@ partial fun xChunks(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>):
     if (nsz == 0u64) { nsz = 1u64 }
     var pre = Bytes()
     var bp = Bytes()
-    // a written source must be a place made unique: take it mutably when it can be
-    val bt = xPtr(c, e, d - 1u64, c.a0(src), NONE, bp, pre, mutablePlace(c, e, c.a0(src)))
+    var src0 = c.a0(src)
+    // `X.sub(o, n).chunksExact(N)`: a view of X from o (bounds checked against X)
+    val isView = isSubView(c, src0)
+    var vo = Bytes()
+    var vn = Bytes()
+    if (isView) {
+      xVal(c, e, d - 1u64, c.a1(c.listAt(c.a2(src0), 0u64)), TY_U64, vo)
+      xVal(c, e, d - 1u64, c.a1(c.listAt(c.a2(src0), 1u64)), TY_U64, vn)
+      src0 = c.a0(src0)
+    }
+    // an array: copied into a buffer, copied back after the loop
+    val st0 = quietType(c, e, d - 1u64, src0, NONE)
+    var bt = TY_ERR
+    if (e.tk(st0) == K_ARRAY && !isHeap(c, e, d - 1u64, e.ta(st0))) {
+      val wr = mutablePlace(c, e, src0)
+      var ap = Bytes()
+      var al = Bytes()
+      elemPlace(c, e, d - 1u64, src0, wr, pre, ap, al)
+      bt = e.mkBuf(c, e.ta(st0))
+      ensureType(c, e, d - 1u64, bt)
+      ensureHeapHelpers(c, e, d - 1u64, bt)
+      val ak = e.newTmp()
+      pre.append(b"clv_buf *")
+      cTmp(pre, ak)
+      pre.append(b"a __attribute__((cleanup(")
+      helperName(pre, b"cl", bt)
+      pre.append(b"))) = clv_buf_from(")
+      pre.append(ap)
+      pre.append(b", ")
+      pre.append(al)
+      pre.append(b", sizeof(")
+      e.cType(pre, e.ta(st0))
+      pre.append(b"), 0); ")
+      bp.append(b"&")
+      cTmp(bp, ak)
+      bp.append(b"a")
+      if (wr) {
+        post.append(b"if (")
+        post.append(al)
+        post.append(b") memcpy(")
+        post.append(ap)
+        post.append(b", CLV_DATA(")
+        cTmp(post, ak)
+        post.append(b"a), ")
+        post.append(al)
+        post.append(b" * sizeof(")
+        e.cType(post, e.ta(st0))
+        post.append(b"));\n")
+      }
+    } else {
+      // a written source must be a place made unique: take it mutably when it can be
+      bt = xPtr(c, e, d - 1u64, src0, NONE, bp, pre, mutablePlace(c, e, src0))
+    }
     decls.append(pre)
     if (!e.isBufLike(bt)) {
       c.errorNode(src, b"cleverc supports chunk loops over buffers and slices only")
@@ -827,16 +891,39 @@ partial fun xChunks(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>):
     decls.append(b"), ")
     elemDupFn(c, e, d - 1u64, decls, bt)
     decls.append(b");\n")
+    // the view: base offset and length
+    decls.append(b"uint64_t ")
+    cLocal(c, decls, cid, name)
+    decls.append(b"_b = 0, ")
+    cLocal(c, decls, cid, name)
+    decls.append(b"_n = clv_len(*")
+    cLocal(c, decls, cid, name)
+    decls.append(b");\n")
+    if (isView) {
+      decls.append(b"{ uint64_t o_ = ")
+      decls.append(vo)
+      decls.append(b", k_ = ")
+      decls.append(vn)
+      decls.append(b"; if (o_ > ")
+      cLocal(c, decls, cid, name)
+      decls.append(b"_n || k_ > ")
+      cLocal(c, decls, cid, name)
+      decls.append(b"_n - o_) clv_trap(CLV_T_BOUNDS); ")
+      cLocal(c, decls, cid, name)
+      decls.append(b"_b = o_; ")
+      cLocal(c, decls, cid, name)
+      decls.append(b"_n = k_; }\n")
+    }
     if (j == 0u64) {
-      count.append(b"uint64_t n_ = clv_len(*")
+      count.append(b"uint64_t n_ = ")
       cLocal(c, count, cid, name)
-      count.append(b") / ")
+      count.append(b"_n / ")
       appendU64(count, nsz)
       count.append(b";\n")
     } else {
-      count.append(b"if (clv_len(*")
+      count.append(b"if (")
       cLocal(c, count, cid, name)
-      count.append(b") / ")
+      count.append(b"_n / ")
       appendU64(count, nsz)
       count.append(b" != n_) clv_trap(CLV_T_BOUNDS);\n")
     }
@@ -857,6 +944,8 @@ partial fun xChunks(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>):
     out.append(b"uint64_t ")
     cLocal(c, out, cid, name)
     out.append(b"_o = ")
+    cLocal(c, out, cid, name)
+    out.append(b"_b + ")
     cLocal(c, out, icid, idx)
     out.append(b" * ")
     appendU64(out, chunkN[j])
@@ -866,6 +955,7 @@ partial fun xChunks(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>):
   xBlockInto(c, e, d - 1u64, c.a2(s), NONE, SINK_NONE, out)
   e.regs[X_LOOP] = e.regs[X_LOOP] - 1u64
   out.append(b"}\n")
+  out.append(post)
   e.popScope()
   out.append(b"}\n")
   TY_UNIT
@@ -891,4 +981,61 @@ fun ioField(i: U64): Bytes {
   if (i == 0u64) { b"out" } else if (i == 1u64) { b"err" } else if (i == 2u64) { b"inp" }
   else if (i == 3u64) { b"fs" } else if (i == 4u64) { b"clock" } else if (i == 5u64) { b"rng" }
   else if (i == 6u64) { b"net" } else { b"args" }
+}
+
+// `for (c in s.codepoints())`: the code points (U32) of a String, decoded as UTF-8 (the reference's
+// desugaring: width from the lead byte, continuation bytes read with bounds checks)
+partial fun xCodepoints(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  val src = c.a0(c.a1(s))
+  var pre = Bytes()
+  var v = Bytes()
+  xOperand(c, e, d - 1u64, src, NONE, v, pre, true)
+  val k = e.newTmp()
+  out.append(b"{ ")
+  out.append(pre)
+  out.append(b"clv_buf *")
+  cTmp(out, k)
+  out.append(b"v = ")
+  out.append(v)
+  out.append(b"; uint64_t ")
+  cTmp(out, k)
+  out.append(b"i = 0;\nwhile (")
+  cTmp(out, k)
+  out.append(b"i < clv_len(")
+  cTmp(out, k)
+  out.append(b"v)) {\n")
+  e.pushScope()
+  val name = c.listAt(c.a0(s), 0u64)
+  val cid = e.declLocal(name, TY_U32, LM_VAL)
+  var at = Bytes()
+  at.append(b"CLV_AT(uint8_t, ")
+  cTmp(at, k)
+  at.append(b"v, ")
+  cTmp(at, k)
+  at.append(b"i")
+  out.append(b"uint8_t b_ = ")
+  out.append(at)
+  out.append(b"); uint64_t w_ = b_ < 0x80 ? 1 : b_ < 0xe0 ? 2 : b_ < 0xf0 ? 3 : 4; uint32_t ")
+  cLocal(c, out, cid, name)
+  out.append(b" = w_ == 1 ? (uint32_t)b_ : w_ == 2 ? (((uint32_t)(b_ & 0x1f) << 6) | (")
+  out.append(at)
+  out.append(b" + 1) & 0x3f)) : w_ == 3 ? (((uint32_t)(b_ & 0x0f) << 12) | ((uint32_t)(")
+  out.append(at)
+  out.append(b" + 1) & 0x3f) << 6) | (")
+  out.append(at)
+  out.append(b" + 2) & 0x3f)) : (((uint32_t)(b_ & 0x07) << 18) | ((uint32_t)(")
+  out.append(at)
+  out.append(b" + 1) & 0x3f) << 12) | ((uint32_t)(")
+  out.append(at)
+  out.append(b" + 2) & 0x3f) << 6) | (")
+  out.append(at)
+  out.append(b" + 3) & 0x3f));\n")
+  cTmp(out, k)
+  out.append(b"i += w_;\n")
+  e.regs[X_LOOP] = e.regs[X_LOOP] + 1u64
+  xBlockInto(c, e, d - 1u64, c.a2(s), NONE, SINK_NONE, out)
+  e.regs[X_LOOP] = e.regs[X_LOOP] - 1u64
+  e.popScope()
+  out.append(b"} }\n")
+  TY_UNIT
 }

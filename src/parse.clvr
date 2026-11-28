@@ -223,12 +223,19 @@ partial fun pTypeBase(c: &mut Ctx, d: U64): U32 decreases (d) {
     c.bump()
     val old = c.setIgn(1u64)
     var items = Buf<U32>()
+    var modes = Buf<U32>()
     var isFn = false
     while (c.peekK() != TK_RPAREN && c.peekK() != TK_EOF) {
+      var md = 0u32
       if (c.peekK() == TK_AMP) {
         c.bump()
-        if (c.atIdent(S_mut)) { c.bump() }
+        md = 1u32
+        if (c.atIdent(S_mut)) {
+          c.bump()
+          md = 2u32
+        }
       }
+      modes.push(md)
       items.push(pType(c, d - 1u64))
       if (c.peekK() == TK_COMMA) { c.bump() }
     }
@@ -238,7 +245,8 @@ partial fun pTypeBase(c: &mut Ctx, d: U64): U32 decreases (d) {
       c.bump()
       val r = pType(c, d - 1u64)
       val l = c.makeList(items)
-      return c.node(T_FN, j, l, r, NONE)
+      val ml = c.makeList(modes)
+      return c.node(T_FN, j, l, r, ml)
     }
     if (items.len == 0u64) { return c.node(T_NAMED, j, S_Unit, NONE, NONE) }
     if (items.len == 1u64 && !isFn) { return items[0u64] }

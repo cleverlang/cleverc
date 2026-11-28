@@ -123,6 +123,7 @@ partial fun resolveType(c: &mut Ctx, e: &mut Em, d: U64, n: U32): U32 decreases 
     if (c.symIs(s, b"Map") && ts.len == 2u64) { return e.mkMap(c, ts[0u64], ts[1u64]) }
     if (c.symIs(s, b"Set") && ts.len == 1u64) { return e.tyIntern(c, K_SET, ts[0u64], NONE) }
     if (s == S_Result && ts.len == 2u64) { return e.mkResult(c, ts[0u64], ts[1u64]) }
+    if (c.symIs(s, b"Fn") && ts.len == 1u64) { return ts[0u64] }
     if (s == S_Vec && ts.len == 2u64) { return vecType(c, e, d - 1u64, n, ts[0u64], ts[1u64].toU64()) }
     val tl = e.tlIntern(c, ts)
     val dd = tabGet(e.symData, s)
@@ -136,10 +137,7 @@ partial fun resolveType(c: &mut Ctx, e: &mut Em, d: U64, n: U32): U32 decreases 
     c.errorNode(n, m)
     return TY_ERR
   }
-  if (k == T_FN) {
-    c.errorNode(n, b"function types are not supported by cleverc")
-    return TY_ERR
-  }
+  if (k == T_FN) { return fnTypeOf(c, e, d - 1u64, n) }
   c.errorNode(n, b"unsupported type")
   TY_ERR
 }
@@ -301,6 +299,9 @@ partial fun ensureType(c: &mut Ctx, e: &mut Em, d: U64, t: U32) decreases (d) {
     ensureType(c, e, d - 1u64, e.ta(t))
   } else if (k == K_VEC) {
     vecTypedef(e, t, td)
+  } else if (k == K_FN) {
+    fnEnsureParts(c, e, d - 1u64, t)
+    fnTypedef(c, e, d - 1u64, t, td)
   } else if (k == K_ARRAY) {
     val el = e.ta(t)
     ensureType(c, e, d - 1u64, el)

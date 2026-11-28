@@ -314,6 +314,7 @@ partial fun xE(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut Buf
   }
   if (k == E_BUFCONS) { return xBufCons(c, e, d - 1u64, n, out) }
   if (k == E_VECCONS) { return xVecCons(c, e, d - 1u64, n, want, out) }
+  if (k == E_LAMBDA) { return xLambda(c, e, d - 1u64, n, want, true, out) }
   if (k == E_SAFE) { return xSafe(c, e, d - 1u64, n, want, out) }
   if (k == E_FLOAT) { return xFloat(c, e, n, want, out) }
   c.errorNode(n, b"this expression is not supported by cleverc")
@@ -531,6 +532,8 @@ partial fun xIdent(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut
       return xE(c, e, d - 1u64, fn, want, out)
     }
   }
+  val fd = tabGet(e.symFun, s)
+  if (fd != NONE && tabGet(e.symConst, s) == NONE) { return xFnRef(c, e, d - 1u64, n, fd, want, out) }
   val dc = tabGet(e.symConst, s)
   if (dc != NONE) {
     val ct = resolveType(c, e, d - 1u64, c.a1(dc))
@@ -839,7 +842,24 @@ partial fun xBin(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut B
         mismatch(c, e, r, ta, tb)
       }
     }
-    if (op == TK_EQEQ || op == TK_NE) {
+    val ueq = if (op == TK_EQEQ || op == TK_NE) userEqDecl(c, e, tt) else NONE
+    if (ueq != NONE) {
+      // the program's `impl Eq`: `a.eq(&b)`
+      val fi = instFor(c, e, ueq, e.tb(tt))
+      if (op == TK_NE) { x.append(b"(!") }
+      x.append(b"({ ")
+      e.cType(x, tt)
+      x.append(b" x_ = ")
+      x.append(a)
+      x.append(b"; ")
+      e.cType(x, tt)
+      x.append(b" y_ = ")
+      x.append(b)
+      x.append(b"; ")
+      cFunName(c, e, x, fi)
+      x.append(b"(&x_, &y_); })")
+      if (op == TK_NE) { x.append(b")") }
+    } else if (op == TK_EQEQ || op == TK_NE) {
       if (op == TK_NE) { x.append(b"(!") }
       eqExpr(c, e, d - 1u64, x, tt, a, b)
       if (op == TK_NE) { x.append(b")") }
@@ -1077,4 +1097,15 @@ partial fun xFloat(c: &mut Ctx, e: &mut Em, n: U32, want: U32, out: &mut Buf<U8>
   out.append(b")")
   e.setPlace(false)
   t
+}
+
+// the `eq` of an `impl Eq for T` the program declares (records and enums), or NONE
+partial fun userEqDecl(c: &mut Ctx, e: &mut Em, t: U32): U32 {
+  val k = e.tk(t)
+  if (k != K_DATA && k != K_ENUM) { return NONE }
+  val eqs = c.internLit(b"eq")
+  val ms = c.memberSym(c.a0(e.ta(t)), eqs)
+  val f = tabGet(e.symFun, ms)
+  if (f == NONE || c.a4(f) == NONE || c.listLen(c.a2(f)) != 2u64) { return NONE }
+  f
 }

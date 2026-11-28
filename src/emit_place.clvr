@@ -250,7 +250,8 @@ partial fun xField(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut
   val bt = xOperand(c, e, d - 1u64, base, NONE, b, pre, false)
   val place = e.isPlace()
   // a smart-cast optional's `.value`: the local itself
-  if (c.symIs(f, b"value") && c.kindOf(base) == E_IDENT && e.tk(bt) != K_OPT && e.tk(bt) != K_RESULT) {
+  val ownField = e.tk(bt) == K_DATA && c.fieldIndex(e.fieldsOf(c, bt, 0u64), f) != NONE.toU64()
+  if (c.symIs(f, b"value") && c.kindOf(base) == E_IDENT && e.tk(bt) != K_OPT && e.tk(bt) != K_RESULT && !ownField) {
     wrapPre(out, pre, b)
     e.setPlace(place && pre.len == 0u64)
     return bt

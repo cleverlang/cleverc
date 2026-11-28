@@ -65,6 +65,7 @@ partial fun emitInstance(c: &mut Ctx, e: &mut Em, d: U64, fi: U32) {
   val rt = retTy(c, e, d - 1u64, fi)
   e.regs[X_RET] = rt.toU64()
   e.regs[X_CURFI] = fi.toU64()
+  e.regs[X_HASLAMBDA] = if (e.declHasLambda(c, decl)) 1u64 else 0u64
   if ((c.flags(decl) & FL_EXTERN) != 0u32 || c.a4(decl) == NONE) {
     var m = Bytes()
     m.append(b"`")
@@ -143,6 +144,7 @@ partial fun compileProgram(c: &mut Ctx, e: &mut Em, mode: U64): Bool {
   resolveNames(c, prog)
   if (c.regs[R_NERR] != 0u64) { return false }
   e.initTypes(c)
+  e.markLambdas(c)
   e.collect(c, prog)
   e.regs[X_HARNESS] = mode
   if (mode == MODE_EXE) {
@@ -448,9 +450,12 @@ partial fun harnessEntry(c: &mut Ctx, e: &mut Em, d: U64, out: &mut Buf<U8>) {
           var an = Bytes()
           an.append(b"a")
           appendU64(an, i)
-          body.append(b"    ")
-          dropStmt(c, e, d - 1u64, body, pt, an)
-          body.append(b"\n")
+          // an owned argument was moved into the call (the callee dropped it)
+          if (c.a1(c.listAt(ps, i)) != 0u32) {
+            body.append(b"    ")
+            dropStmt(c, e, d - 1u64, body, pt, an)
+            body.append(b"\n")
+          }
         }
         body.append(b"    clv_buf_release(o_, 0);\n    fflush(stdout);\n    if (getenv(\"CLEVERC_HEAP_REPORT\")) fprintf(stderr, \"clv_heap_used=%llu\\n\", (unsigned long long)clv_heap_live());\n    return 0;\n  }\n")
       }

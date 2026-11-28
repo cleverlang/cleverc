@@ -160,6 +160,16 @@ partial fun unifyTE(c: &mut Ctx, e: &mut Em, d: U64, te: U32, t: U32, tps: U32, 
     if (e.tk(t) == K_ARRAY) { unifyTE(c, e, d - 1u64, c.a0(te), e.ta(t), tps, binds) }
     return
   }
+  if (k == T_FN) {
+    if (e.tk(t) == K_FN) {
+      val l = c.a0(te)
+      for (i in 0u64 until c.listLen(l)) {
+        if (i < e.fnArity(t)) { unifyTE(c, e, d - 1u64, c.listAt(l, i), e.fnParam(t, i), tps, binds) }
+      }
+      unifyTE(c, e, d - 1u64, c.a1(te), e.tb(t), tps, binds)
+    }
+    return
+  }
   if (k == T_TUPLE) {
     if (e.tk(t) == K_TUPLE) {
       val l = c.a0(te)
@@ -386,7 +396,7 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
         argv.append(pv)
       } else {
         var v = Bytes()
-        xVal(c, e, d - 1u64, a, pt, v)
+        if (c.kindOf(a) == E_LAMBDA) { xLambda(c, e, d - 1u64, a, pt, false, v) } else { xVal(c, e, d - 1u64, a, pt, v) }
         if (hoist && !c.isTrivial(a)) {
           val k = e.newTmp()
           ensureType(c, e, d - 1u64, pt)
@@ -742,6 +752,15 @@ partial fun xCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut 
   val s = c.a0(n)
   val args = c.a1(n)
   val targs = c.a2(n)
+  val li = e.findLocal(s)
+  if (li != NONE.toU64() && e.tk(e.lTy[li]) == K_FN) {
+    var fc = Bytes()
+    val m = e.lMode[li]
+    if (m == LM_REF || m == LM_MUT) { fc.append(b"(*") }
+    cLocal(c, fc, e.lCid[li], s)
+    if (m == LM_REF || m == LM_MUT) { fc.append(b")") }
+    return xFnValueCall(c, e, d - 1u64, n, fc, e.lTy[li], args, b"", out)
+  }
   val f = tabGet(e.symFun, s)
   if (f != NONE) { return xUserCall(c, e, d - 1u64, n, f, NONE, args, targs, want, out) }
   val dd = tabGet(e.symData, s)
@@ -749,6 +768,31 @@ partial fun xCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut 
   if (s == S_Some || s == S_Ok || s == S_Err) { return xWrapCtor(c, e, d - 1u64, n, s, args, want, out) }
   if ((c.symIs(s, b"Map") || c.symIs(s, b"Set")) && c.listLen(args) == 0u64) {
     return xMapCons(c, e, d - 1u64, n, c.symIs(s, b"Set"), want, out)
+  }
+  if (s == S_String && c.listLen(args) == 1u64) {
+    // `String(b)`: the bytes, which must be UTF-8 (`precondition failed` otherwise)
+    var v = Bytes()
+    xVal(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), TY_BYTES, v)
+    out.append(b"({ clv_buf *b_ = ")
+    out.append(v)
+    out.append(b"; if (!clv_utf8_valid(b_)) clv_trap(CLV_T_CONTRACT); b_; })")
+    e.setPlace(false)
+    return TY_STRING
+  }
+  if (c.symIs(s, b"isWord") && c.listLen(args) == 0u64 && targs != NONE && c.listLen(targs) == 1u64) {
+    // `isWord<T>()`: a Bool, an integer of at most 64 bits or a float
+    val wt = resolveType(c, e, d - 1u64, c.listAt(targs, 0u64))
+    val w = wt == TY_BOOL || (isIntTy(wt) && wt != TY_U128 && wt != TY_I128) || isFloatTy(wt)
+    out.append(if (w) b"true" else b"false")
+    e.setPlace(false)
+    return TY_BOOL
+  }
+  if (c.symIs(s, b"isPlain") && c.listLen(args) == 0u64 && targs != NONE && c.listLen(targs) == 1u64) {
+    // `isPlain<T>()`: T holds no heap value
+    val pt = resolveType(c, e, d - 1u64, c.listAt(targs, 0u64))
+    out.append(if (isHeap(c, e, d - 1u64, pt)) b"false" else b"true")
+    e.setPlace(false)
+    return TY_BOOL
   }
   if (s == S_Bytes || s == S_String) {
     if (c.listLen(args) == 0u64) {

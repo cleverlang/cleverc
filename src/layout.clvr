@@ -33,6 +33,10 @@ partial fun constInt(c: &mut Ctx, e: &mut Em, d: U64, n: U32): U64 decreases (d)
     val dq = tabGet(e.symConst, qs)
     if (dq != NONE) { return constInt(c, e, d - 1u64, c.a2(dq)) }
   }
+  // a constant expression calling `const fun`s: evaluated
+  var ok = false
+  val r = cevalTop(c, e, d - 1u64, n, ok)
+  if (ok) { return r.truncU64() }
   c.errorNode(n, b"expected a constant integer")
   0u64
 }
@@ -70,6 +74,8 @@ partial fun resolveType(c: &mut Ctx, e: &mut Em, d: U64, n: U32): U32 decreases 
     if (s == S_Net) { return TY_NET }
     if (s == S_Args) { return TY_ARGS }
     if (c.symIs(s, b"RawPtr")) { return TY_RAWPTR }
+    // FastF32 (SPEC-v3 §5.7): on the CPU targets IEEE binary32, as F32
+    if (c.symIs(s, b"FastF32") && tabGet(e.symData, s) == NONE) { return TY_F32 }
     if (c.symIs(s, b"Perm") && tabGet(e.symData, s) == NONE) { return TY_PERM }
     if (s == S_This) {
       val st = e.regs[X_SELFTY]

@@ -93,7 +93,9 @@ partial fun xMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mu
     val ms = c.memberSym(stn, m)
     val qd = tabGet(e.symData, ms)
     if (qd != NONE && tpv == NONE) { return xRecord(c, e, d - 1u64, n, qd, args, want, out) }
-    val f = tabGet(e.symFun, ms)
+    var f = e.memberFun(c, stn, m)
+    // `Bytes` is `Buf<U8>`: the static members of `Buf<T>`'s impls apply
+    if (f == NONE && stn == S_Bytes) { f = e.memberFun(c, S_Buf, m) }
     if (f != NONE && tabGet(e.symConst, tn) == NONE) {
       val savedSt = e.regs[X_STATICSELF]
       e.regs[X_STATICSELF] = stt.toU64()
@@ -150,11 +152,11 @@ partial fun xMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mu
   // a user member function
   val head = e.headSym(c, rt0)
   if (head != NONE) {
-    val f = tabGet(e.symFun, c.memberSym(head, m))
+    val f = e.memberFun(c, head, m)
     if (f != NONE) { return xUserCall(c, e, d - 1u64, n, f, recv, args, NONE, want, out) }
     // `Bytes` is `Buf<U8>`: the extension functions of `Buf<T>` apply
     if (head == S_Bytes) {
-      val fb = tabGet(e.symFun, c.memberSym(S_Buf, m))
+      val fb = e.memberFun(c, S_Buf, m)
       if (fb != NONE) { return xUserCall(c, e, d - 1u64, n, fb, recv, args, NONE, want, out) }
     }
   }
@@ -220,6 +222,24 @@ partial fun xMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mu
         return xFnValueCall(c, e, d - 1u64, n, fc, ft, args, pre, out)
       }
     }
+  }
+  if (c.symIs(m, b"show") && na == 1u64 && rt0 != TY_ERR) {
+    // `x.show(out)` without an impl: the rendering of the prelude's `Show` impls and of
+    // `@derive(Show)` (what a template shows), appended to `out`
+    var pre = Bytes()
+    var v = Bytes()
+    val t = xOperand(c, e, d - 1u64, recv, NONE, v, pre, false)
+    var bp = Bytes()
+    xMutPlace(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), bp, pre)
+    out.append(b"({ ")
+    out.append(pre)
+    out.append(b"clv_buf **o = &(")
+    out.append(bp)
+    out.append(b"); ")
+    showStmt(c, e, d - 1u64, out, t, v)
+    out.append(b"})")
+    e.setPlace(false)
+    return TY_UNIT
   }
   var msg = Bytes()
   msg.append(b"unknown method `")
@@ -382,7 +402,8 @@ partial fun xCapCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, out: &mut 
   val args = c.a2(n)
   var pre = Bytes()
   var rp = Bytes()
-  xPtr(c, e, d - 1u64, recv, NONE, rp, pre, true)
+  // `Args` is read-only: a `&Args` parameter serves
+  xPtr(c, e, d - 1u64, recv, NONE, rp, pre, t != TY_ARGS)
   var x = Bytes()
   var rt = TY_U64
   if (t == TY_OUT && (m == S_println || m == S_write)) {
@@ -1276,6 +1297,11 @@ partial fun xFloatMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, out: &
     x.append(b")")
   } else if ((c.symIs(m, b"exact") || c.symIs(m, b"fast")) && na == 0u64) {
     x.append(v)
+  } else if (c.symIs(m, b"rsqrt") && na == 0u64) {
+    // FastF32.rsqrt(): 1 / sqrt(x) (the approximate type's contract states a tolerance)
+    if (t == TY_F32) { x.append(b"(1.0f / sqrtf(") } else { x.append(b"(1.0 / sqrt(") }
+    x.append(v)
+    x.append(b"))")
   } else if ((c.symIs(m, b"sqrt") || c.symIs(m, b"abs")) && na == 0u64) {
     if (c.symIs(m, b"sqrt")) { x.append(b"sqrt") } else { x.append(b"fabs") }
     x.append(f)

@@ -50,7 +50,9 @@ data Ctx(
   val pkName: Buf<U32>,
   val pkDir: Buf<U32>,
   val decNode: Buf<U32>,
-  val decExpr: Buf<U32>
+  val decExpr: Buf<U32>,
+  val synth: Buf<U32>,
+  val links: Buf<U32>
 )
 
 const NONE: U32 = 0xFFFFFFFFu32
@@ -66,7 +68,8 @@ const R_NOTRAIL: U64 = 6u64
 const R_PROG: U64 = 7u64
 const R_QUIET: U64 = 8u64
 const R_QERR: U64 = 9u64
-const R_HEAPLIM: U64 = 10u64   // `@limits(heap = ..)` in bytes, 0 = the default 64 MiB
+const R_MCONSTS: U64 = 10u64  // the member constants of the last `pMembers` (a list)
+const R_HEAPLIM: U64 = 11u64   // `@limits(heap = ..)` in bytes, 0 = the default 64 MiB
 const R_COUNT: U64 = 16u64
 
 partial fun newCtx(): Ctx {
@@ -78,7 +81,7 @@ partial fun newCtx(): Ctx {
     Buf<U32>(), tab, Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U64>(), Buf<U64>(),
     Buf<U8>(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(),
     Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(),
-    Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>())
+    Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>())
 }
 
 // the `decreases (..)` measure of function `f`, or NONE

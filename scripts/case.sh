@@ -14,13 +14,17 @@ if ! "$here/bin/cleverc" harness "$src" -o "$work/prog" > "$work/compile.log" 2>
   echo "CFAIL $name: $(grep -v '^$' "$work/compile.log" | head -1 | sed 's|.*/tests/cases/||')"
   exit 0
 fi
-# split the expect file into calls and expected outputs
+# split the expect file (and NAME.native.expect: calls only compiled targets run, as the
+# reference's tools/difftest.py does) into calls and expected outputs
+nexp="${src%.clvr}.native.expect"
+[ -f "$nexp" ] || nexp=""
 awk -v dir="$work" '
   /^>>> / { n++; sub(/^>>> /, ""); print > (dir "/call" n); close(dir "/call" n); printf "" > (dir "/exp" n); next }
   { print >> (dir "/exp" n) }
-' "$exp"
+' "$exp" $nexp
 total=0; bad=0
 for c in "$work"/call*; do
+  [ -f "$c" ] || continue
   k=${c##*/call}
   total=$((total + 1))
   set -- $(cat "$c")

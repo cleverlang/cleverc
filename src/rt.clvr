@@ -275,7 +275,7 @@ partial fun appendRuntime(out: &mut Buf<U8>, heapLimit: U64) {
   out.append(b"uint8_t *clv_alloc(uint64_t size) { return clv_hrealloc((uint8_t *)0, size); }\n")
   out.append(b"uint8_t *clv_realloc(uint8_t *p, uint64_t size) { return clv_hrealloc(p, size); }\n")
   out.append(b"void clv_free(uint8_t *p) { clv_hfree(p); }\n")
-  out.append(b"uint8_t *clv_alloc_zero(uint64_t size) { return clv_halloc(size, 16u); }\n")
+  out.append(b"uint8_t *clv_alloc_zero(uint64_t size) { uint8_t *p = clv_hrealloc((uint8_t *)0, size); if (size) memset(p, 0, (size_t)size); return p; }\n")
   out.append(b"static uint64_t clv_cell_bytes;\n")
   out.append(b"uint8_t *clv_cell_alloc(uint64_t size) {\n")
   out.append(b"#if defined(__wasm32__)\n  uint8_t *p = clv_raw_alloc(size);\n#else\n  uint8_t *p = (uint8_t *)malloc((size_t)size);\n#endif\n")

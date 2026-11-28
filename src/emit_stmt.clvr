@@ -550,6 +550,8 @@ partial fun xAssign(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>):
 }
 
 partial fun xAssign1(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  val os = xIndexSet(c, e, d - 1u64, s, out)
+  if (os != NONE) { return os }
   val target = c.a0(s)
   val op = c.a1(s).truncU8()
   val value = c.a2(s)
@@ -622,7 +624,21 @@ partial fun xAssign1(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>)
   out.append(pre)
   var v = Bytes()
   val vt = xVal(c, e, d - 1u64, value, if ((op == TK_SHL || op == TK_SHR) && !c.isUntypedLit(value)) NONE else tt, v)
-  if (!isIntTy(tt) && tt != TY_BOOL) { c.errorNode(s, b"compound assignment needs an integer") }
+  val fl = isFloatTy(tt) && (op == TK_PLUS || op == TK_MINUS || op == TK_STAR || op == TK_SLASH)
+  if (!isIntTy(tt) && tt != TY_BOOL && !fl) { c.errorNode(s, b"compound assignment needs an integer") }
+  if (fl) {
+    // floats: IEEE arithmetic (`x += y` is `x = x + y`)
+    out.append(b"(")
+    out.append(place)
+    out.append(b") = (")
+    out.append(place)
+    out.append(b") ")
+    if (op == TK_PLUS) { out.append(b"+") } else if (op == TK_MINUS) { out.append(b"-") } else if (op == TK_STAR) { out.append(b"*") } else { out.append(b"/") }
+    out.append(b" (")
+    out.append(v)
+    out.append(b"); }\n")
+    return TY_UNIT
+  }
   val k = e.newTmp()
   out.append(b"__typeof__(")
   out.append(place)
@@ -657,8 +673,14 @@ partial fun xFor(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U3
   }
   // both bounds untyped literals: U64
   if (t == NONE && c.isUntypedLit(lo) && c.isUntypedLit(hi)) { t = TY_U64 }
-  if (t == NONE && c.isUntypedLit(lo)) {
-    val th = xVal(c, e, d - 1u64, hi, NONE, hv)
+  if (t == NONE && (c.isUntypedLit(lo) || divergesExpr(c, lo, 4u64))) {
+    // the type from the upper bound (a diverging lower bound has none)
+    var th = xVal(c, e, d - 1u64, hi, NONE, hv)
+    if (th == TY_NEVER) {
+      th = TY_U64
+      hv = Bytes()
+      xVal(c, e, d - 1u64, hi, th, hv)
+    }
     t = th
     xVal(c, e, d - 1u64, lo, t, lv)
   } else {

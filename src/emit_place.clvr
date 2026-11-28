@@ -876,9 +876,11 @@ partial fun xBufCons(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>)
     c.errorNode(n, msg)
     return TY_ERR
   }
-  out.append(b"((void)(")
+  out.append(b"clv_buf_allocu(")
   out.append(v)
-  out.append(b"), (clv_buf *)0)")
+  out.append(b", sizeof(")
+  e.cType(out, el)
+  out.append(b"))")
   e.setPlace(false)
   bt
 }

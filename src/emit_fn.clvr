@@ -105,7 +105,10 @@ partial fun emitInstance(c: &mut Ctx, e: &mut Em, d: U64, fi: U32) {
   if (isExtern) { body.append(b"__attribute__((weak)) ") }
   body.append(sig)
   body.append(b" {\n")
-
+  // a recursive instance checks the stack at its entry (`stackGroups`)
+  body.append(b"#ifdef CLV_REC_")
+  appendU64(body, fi.toU64())
+  body.append(b"\nCLV_STACK_CHECK();\n#endif\n")
   body.append(prologue)
   val rq = c.reqs(decl)
   for (i in 0u64 until c.listLen(rq)) {
@@ -212,6 +215,7 @@ partial fun compileProgram(c: &mut Ctx, e: &mut Em, mode: U64, fs: &mut Fs, prel
   }
   drainWorklist(c, e)
   measureGroups(e)
+  stackGroups(e)
   c.regs[R_NERR] == 0u64
 }
 
@@ -225,6 +229,198 @@ partial fun exeEntry(c: &mut Ctx, e: &mut Em, out: &mut Buf<U8>) {
   cFunName(c, e, out, fi)
   exeMainArgs(c, e, mf, out)
   out.append(b"  fflush(stdout);\n  if (getenv(\"CLEVERC_HEAP_REPORT\")) fprintf(stderr, \"clv_heap_used=%llu\\n\", (unsigned long long)clv_heap_live());\n  return st;\n}\n")
+}
+
+// can a harness argument of type `t` come as raw bytes (`rawDecode`)? An aggregate (record, enum,
+// optional, result) of scalars, held inline
+partial fun rawArgOk(c: &mut Ctx, e: &mut Em, d: U64, t: U32, depth: U64): Bool decreases (d) {
+  if (depth > 8u64 || isHeap(c, e, d - 1u64, t)) { return false }
+  val k = e.tk(t)
+  if (depth > 0u64 && (t == TY_BOOL || intBits(t) > 0u64 || t == TY_F32 || t == TY_F64 || e.isVoid(t))) { return true }
+  if (k == K_OPT) { return rawArgOk(c, e, d - 1u64, e.ta(t), depth + 1u64) }
+  if (k == K_ARRAY) { return depth > 0u64 && rawArgOk(c, e, d - 1u64, e.ta(t), depth + 1u64) }
+  if (k == K_RESULT) { return rawArgOk(c, e, d - 1u64, e.ta(t), depth + 1u64) && rawArgOk(c, e, d - 1u64, e.tb(t), depth + 1u64) }
+  if (k == K_DATA || k == K_ENUM) {
+    if (k == K_ENUM && isBoxedEnum(c, e, d - 1u64, t)) { return false }
+    val nv = if (k == K_ENUM) c.variantCount(e.ta(t)) else 1u64
+    for (v in 0u64 until nv) {
+      val fl = e.fieldsOf(c, t, v)
+      for (i in 0u64 until c.listLen(fl)) {
+        val ft = fieldTy(c, e, d - 1u64, t, v, i)
+        if (!rawArgOk(c, e, d - 1u64, ft, depth + 1u64)) { return false }
+      }
+    }
+    return true
+  }
+  false
+}
+
+// decode a value of type `t` from the bytes `r_` at offset `off` (a C expression) in the
+// reference's layout into C place `dst`: a tag that is no discriminant (no variant) or a `Bool`
+// byte above 1 traps `invalid value at a boundary`; other variants' payloads and padding are
+// not read
+partial fun rawDecode(c: &mut Ctx, e: &mut Em, d: U64, out: &mut Buf<U8>, t: U32, dst: &Bytes, off: &Bytes, depth: U64) decreases (d) {
+  if (depth > 8u64 || e.isVoid(t)) { return }
+  val k = e.tk(t)
+  if (t == TY_BOOL) {
+    out.append(b"if (r_[")
+    out.append(off)
+    out.append(b"] > 1) clv_trap(CLV_T_BOUNDARY); ")
+    out.append(dst)
+    out.append(b" = r_[")
+    out.append(off)
+    out.append(b"] != 0; ")
+    return
+  }
+  if (intBits(t) > 0u64 || t == TY_F32 || t == TY_F64) {
+    out.append(b"memcpy(&")
+    out.append(dst)
+    out.append(b", r_ + (")
+    out.append(off)
+    out.append(b"), ")
+    appendU64(out, refLayout(c, e, d - 1u64, t, 0u64) >> 16)
+    out.append(b"); ")
+    return
+  }
+  if (k == K_ARRAY) {
+    val es = refLayout(c, e, d - 1u64, e.ta(t), 0u64) >> 16
+    var iv = Bytes()
+    iv.append(b"i")
+    appendU64(iv, depth)
+    iv.append(b"_")
+    out.append(b"for (uint64_t ")
+    out.append(iv)
+    out.append(b" = 0; ")
+    out.append(iv)
+    out.append(b" < ")
+    appendU64(out, e.tb(t).toU64())
+    out.append(b"; ")
+    out.append(iv)
+    out.append(b"++) { ")
+    var el = Bytes()
+    el.append(dst)
+    el.append(b".a[")
+    el.append(iv)
+    el.append(b"]")
+    var eo = Bytes()
+    eo.append(b"(")
+    eo.append(off)
+    eo.append(b") + ")
+    eo.append(iv)
+    eo.append(b" * ")
+    appendU64(eo, es)
+    rawDecode(c, e, d - 1u64, out, e.ta(t), el, eo, depth + 1u64)
+    out.append(b"} ")
+    return
+  }
+  if (k == K_DATA) {
+    var o = 0u64
+    val fl = e.fieldsOf(c, t, 0u64)
+    for (i in 0u64 until c.listLen(fl)) {
+      val ft = fieldTy(c, e, d - 1u64, t, 0u64, i)
+      val l = refLayout(c, e, d - 1u64, ft, 0u64)
+      o = alignUpTo(o, l & 0xFFFFu64)
+      var fo = Bytes()
+      fo.append(b"(")
+      fo.append(off)
+      fo.append(b") + ")
+      appendU64(fo, o)
+      val fp = fieldPlace(c, e, t, 0u64, i, dst)
+      rawDecode(c, e, d - 1u64, out, ft, fp, fo, depth + 1u64)
+      o = o + (l >> 16)
+    }
+    return
+  }
+  if (k == K_OPT || k == K_RESULT) {
+    val la = refLayout(c, e, d - 1u64, e.ta(t), 0u64)
+    val lb = if (k == K_RESULT) refLayout(c, e, d - 1u64, e.tb(t), 0u64) else 1u64
+    val a = if ((la & 0xFFFFu64) > (lb & 0xFFFFu64)) la & 0xFFFFu64 else lb & 0xFFFFu64
+    var po = Bytes()
+    po.append(b"(")
+    po.append(off)
+    po.append(b") + ")
+    appendU64(po, alignUpTo(1u64, a))
+    out.append(b"if (r_[")
+    out.append(off)
+    out.append(b"] > 1) clv_trap(CLV_T_BOUNDARY); ")
+    var pa = Bytes()
+    pa.append(dst)
+    pa.append(b".v")
+    if (k == K_OPT) {
+      out.append(dst)
+      out.append(b".some = r_[")
+      out.append(off)
+      out.append(b"] == 1; if (")
+      out.append(dst)
+      out.append(b".some) { ")
+      rawDecode(c, e, d - 1u64, out, e.ta(t), pa, po, depth + 1u64)
+      out.append(b"} ")
+    } else {
+      // Ok is discriminant 0, Err 1
+      out.append(dst)
+      out.append(b".ok = r_[")
+      out.append(off)
+      out.append(b"] == 0; if (")
+      out.append(dst)
+      out.append(b".ok) { ")
+      rawDecode(c, e, d - 1u64, out, e.ta(t), pa, po, depth + 1u64)
+      out.append(b"} else { ")
+      var pe = Bytes()
+      pe.append(dst)
+      pe.append(b".e")
+      rawDecode(c, e, d - 1u64, out, e.tb(t), pe, po, depth + 1u64)
+      out.append(b"} ")
+    }
+    return
+  }
+  if (k == K_ENUM) {
+    val ed = e.ta(t)
+    val nv = c.variantCount(ed)
+    var tw = if (nv > 256u64) 2u64 else 1u64
+    if (c.a2(ed) != NONE) {
+      val rt = resolveType(c, e, d - 1u64, c.a2(ed))
+      if (intBits(rt) >= 8u64) { tw = intBits(rt) / 8u64 }
+    }
+    val p = (refLayout(c, e, d - 1u64, t, 0u64) & 0xFFFFu64)
+    val po0 = alignUpTo(tw, p)
+    out.append(b"{ uint64_t tg_ = 0; memcpy(&tg_, r_ + (")
+    out.append(off)
+    out.append(b"), ")
+    appendU64(out, tw)
+    out.append(b"); ")
+    val vs = c.a1(ed)
+    var next = 0u64
+    for (vi in 0u64 until nv) {
+      val dv = c.a2(c.listAt(vs, vi))
+      if (dv != NONE) { next = c.intLo[(dv & 0x7FFFFFFFu32).toU64()] }
+      if (vi > 0u64) { out.append(b"else ") }
+      out.append(b"if (tg_ == ")
+      appendU64(out, next)
+      out.append(b"u) { ")
+      out.append(dst)
+      out.append(b".tag = ")
+      appendU64(out, vi)
+      out.append(b"; ")
+      var o = 0u64
+      val fl = e.fieldsOf(c, t, vi)
+      for (i in 0u64 until c.listLen(fl)) {
+        val ft = fieldTy(c, e, d - 1u64, t, vi, i)
+        val l = refLayout(c, e, d - 1u64, ft, 0u64)
+        o = alignUpTo(o, l & 0xFFFFu64)
+        var fo = Bytes()
+        fo.append(b"(")
+        fo.append(off)
+        fo.append(b") + ")
+        appendU64(fo, po0 + o)
+        val fp = fieldPlace(c, e, t, vi, i, dst)
+        rawDecode(c, e, d - 1u64, out, ft, fp, fo, depth + 1u64)
+        o = o + (l >> 16)
+      }
+      out.append(b"} ")
+      next = next + 1u64
+    }
+    out.append(b"else clv_trap(CLV_T_BOUNDARY); } ")
+  }
 }
 
 // can a harness pass an argument of type `t` from the command line?
@@ -336,7 +532,7 @@ partial fun ensureParse(c: &mut Ctx, e: &mut Em, d: U64, t: U32) decreases (d) {
     if (boxed) {
       body.append(b"v = (")
       body.append(ct)
-      body.append(b")clv_alloc(sizeof(*v)); v->rc = 1; ")
+      body.append(b")clv_cell_alloc(sizeof(*v)); v->rc = 1; ")
     }
     for (vi in 0u64 until c.variantCount(ed)) {
       if (vi > 0u64) { body.append(b"else ") }
@@ -405,8 +601,24 @@ partial fun harnessEntry(c: &mut Ctx, e: &mut Em, d: U64, out: &mut Buf<U8>) {
           var an = Bytes()
           an.append(b"a")
           appendU64(an, i)
-          parseInto(c, e, d - 1u64, body, pt, an)
-          checkInvariantWith(c, e, d - 1u64, pt, an, body, b"CLV_T_BOUNDARY")
+          if (rawArgOk(c, e, d - 1u64, pt, 0u64)) {
+            // the bytes a host passes (`[b0,b1,..]`, the reference's layout, SPEC-v3 §1.3), as
+            // its harness accepts for compiled targets: decoded and checked
+            body.append(b"if (**p == '[') { clv_buf *raw_ = clv_rd_bytes(p); if (clv_len(raw_) < ")
+            appendU64(body, refLayout(c, e, d - 1u64, pt, 0u64) >> 16)
+            body.append(b"u) clv_trap(CLV_T_BOUNDARY); const uint8_t *r_ = CLV_DATA(raw_); memset(&")
+            body.append(an)
+            body.append(b", 0, sizeof ")
+            body.append(an)
+            body.append(b"); ")
+            rawDecode(c, e, d - 1u64, body, pt, an, b"0", 0u64)
+            body.append(b"clv_buf_release(raw_, 0); } else { ")
+            parseInto(c, e, d - 1u64, body, pt, an)
+            body.append(b"} ")
+          } else {
+            parseInto(c, e, d - 1u64, body, pt, an)
+          }
+          checkBoundary(c, e, d - 1u64, pt, an, body, 0u64)
           body.append(b"}\n")
           if (!e.isVoid(pt)) {
             if (i > 0u64 && call.len > 0u64 && call[call.len - 1u64] != 40u8) { call.append(b", ") }
@@ -420,13 +632,15 @@ partial fun harnessEntry(c: &mut Ctx, e: &mut Em, d: U64, out: &mut Buf<U8>) {
         if (e.isVoid(rt)) {
           body.append(b"    ")
           body.append(call)
-          body.append(b";\n    clv_bytes_append(o, (const uint8_t *)\"()\", 2);\n")
+          body.append(b";\n    clv_heap_unlimit();\n    clv_bytes_append(o, (const uint8_t *)\"()\", 2);\n")
         } else {
           body.append(b"    ")
           e.cType(body, rt)
           body.append(b" r = ")
           body.append(call)
-          body.append(b";\n    ")
+          // the rendering of the results is the host's (`clever run` prints them outside the
+          // program's heap): no limit for it
+          body.append(b";\n    clv_heap_unlimit();\n    ")
           showStmt(c, e, d - 1u64, body, rt, b"r")
           body.append(b"\n")
           if (isHeap(c, e, d - 1u64, rt)) {
@@ -672,6 +886,113 @@ partial fun measureEntry(c: &mut Ctx, e: &mut Em, d: U64, fi: U32, dec: U32, out
   out.append(b", m_, ")
   appendU64(out, items.len)
   out.append(b"); }\n")
+}
+
+// the instances on a cycle of the call graph (SPEC-v3 §2.5: native code checks the stack at
+// the entry of every recursive function, else the trap `stack overflow`): `#define CLV_REC_<fi>`
+// for each, found as the strongly connected components (Tarjan's algorithm, iterative) with
+// more than one member or a call of itself
+partial fun stackGroups(e: &mut Em) {
+  val n = e.fiNode.len
+  var start = Buf<U64>()
+  for (i in 0u64 until n + 1u64) { start.push(0u64) }
+  for (k in 0u64 until e.callFrom.len) {
+    val f = e.callFrom[k].toU64()
+    if (f < n && e.callTo[k].toU64() < n) { start[f + 1u64] = start[f + 1u64] + 1u64 }
+  }
+  for (i in 0u64 until n) { start[i + 1u64] = start[i + 1u64] + start[i] }
+  var fill = Buf<U64>()
+  for (i in 0u64 until n) { fill.push(start[i]) }
+  var adj = Buf<U32>()
+  for (k in 0u64 until start[n]) { adj.push(0u32) }
+  var selfCall = Buf<U8>()
+  for (i in 0u64 until n) { selfCall.push(0u8) }
+  for (k in 0u64 until e.callFrom.len) {
+    val f = e.callFrom[k].toU64()
+    val t = e.callTo[k].toU64()
+    if (f < n && t < n) {
+      adj[fill[f]] = e.callTo[k]
+      fill[f] = fill[f] + 1u64
+      if (f == t) { selfCall[f] = 1u8 }
+    }
+  }
+  val none = 0xFFFFFFFFFFFFFFFFu64
+  var index = Buf<U64>()
+  var low = Buf<U64>()
+  var onStack = Buf<U8>()
+  var rec = Buf<U8>()
+  for (i in 0u64 until n) {
+    index.push(none)
+    low.push(0u64)
+    onStack.push(0u8)
+    rec.push(selfCall[i])
+  }
+  var stk = Buf<U64>()      // Tarjan's stack
+  var cs = Buf<U64>()       // the depth-first walk: node, next edge
+  var ce = Buf<U64>()
+  var next = 0u64
+  for (root in 0u64 until n) {
+    if (index[root] == none) {
+      index[root] = next
+      low[root] = next
+      next = next + 1u64
+      stk.push(root)
+      onStack[root] = 1u8
+      cs.push(root)
+      ce.push(start[root])
+      while (cs.len > 0u64) {
+        val v = cs[cs.len - 1u64]
+        val k = ce[ce.len - 1u64]
+        if (k < start[v + 1u64]) {
+          ce[ce.len - 1u64] = k + 1u64
+          val w = adj[k].toU64()
+          if (index[w] == none) {
+            index[w] = next
+            low[w] = next
+            next = next + 1u64
+            stk.push(w)
+            onStack[w] = 1u8
+            cs.push(w)
+            ce.push(start[w])
+          } else if (onStack[w] == 1u8 && index[w] < low[v]) {
+            low[v] = index[w]
+          }
+        } else {
+          cs.truncate(cs.len - 1u64)
+          ce.truncate(ce.len - 1u64)
+          if (cs.len > 0u64) {
+            val u = cs[cs.len - 1u64]
+            if (low[v] < low[u]) { low[u] = low[v] }
+          }
+          if (low[v] == index[v]) {
+            // v roots a component: pop it
+            var size = 0u64
+            var first = stk.len
+            while (first > 0u64 && stk[first - 1u64] != v) { first = first - 1u64 }
+            if (first > 0u64) { first = first - 1u64 }
+            size = stk.len - first
+            for (j in first until stk.len) {
+              val x = stk[j]
+              onStack[x] = 0u8
+              if (size > 1u64) { rec[x] = 1u8 }
+            }
+            stk.truncate(first)
+          }
+        }
+      }
+    }
+  }
+  var defs = Bytes()
+  for (i in 0u64 until n) {
+    if (rec[i] == 1u8) {
+      defs.append(b"#define CLV_REC_")
+      appendU64(defs, i)
+      defs.push(10u8)
+    }
+  }
+  defs.append(e.cProtos)
+  e.cProtos.clear()
+  e.cProtos.append(defs)
 }
 
 // the recursive groups of the measured instances: `#define CLV_GRP_<fi> <group>`, the group

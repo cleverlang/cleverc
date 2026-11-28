@@ -147,15 +147,12 @@ What moved them (by bucket, cases newly passing): SIMD `Vec` + hw prelude (22), 
 modules and functors (9), recursion measures (4), externs (3), chunk/view generalizations
 (10), and many single fixes.
 
-The 14 FAIL, honestly:
-- memory limits (`adt_rec_nil`, `heap_flow`, `mem_limit_heap_elem`, `mem_limit_small`):
-  `@limits(heap = ..)` is not implemented and cleverc's buffer growth/refcounting differs, so
-  the allocation that crosses the reference's limit differs;
+The 14 FAIL, honestly (6 of them fixed since: `adt_rec_nil`, `heap_flow`,
+`mem_limit_heap_elem`, `mem_limit_small`, `stack_overflow`, `adt_boundary`; see "Memory
+limits and stack checks" in §6):
 - run-time aliasing checks (`chk_axioms`, `view_alias`): the trap `overlapping borrows` for
   two overlapping `&mut` views of one buffer is not implemented;
-- `stack_overflow` (the reference's stack-depth trap), `adt_boundary` (a value-class invariant
-  nested inside a harness argument), `derive_show` (user `Show` impls in templates),
-  `macro_fields.gen` (no calls);
+- `derive_show` (user `Show` impls in templates), `macro_fields.gen` (no calls);
 - `conc_actors` / `conc_heapmsg`: the sequential schedule runs a spawned task at once, so a task
   that receives before its sender ran sees an empty channel (`trap: unreachable` instead of
   the reference's `deadlock` / value);
@@ -343,9 +340,24 @@ performance work was done; the core itself is 47% larger).
   `clv_heap_used` accounting; capturing a heap value in a stored closure does not take a
   reference count. cleverc's own sources use no lambdas, so the bootstrap and the wasm build do
   not need blocks.
-- **Memory limits** (`@limits(heap = ..)`) and the reference's stack-depth trap are not
-  implemented; the heap limit is 4 GiB; allocation counts differ from the reference
-  (reference counting at copies instead of moves).
+- **Memory limits and stack checks** (implemented after v2): `@limits(heap = ..)` (default
+  64 MiB) sets the limit of runtime/clever_heap.h's accounting (cost(s) = alignUp(s, 16) + 16
+  per block; `out of memory` at the allocation that crosses it; the harness lifts the limit
+  to print results, as `clever run` prints outside the program's heap). Buffers follow
+  Flow/Heap.lean's rules (`alloc` / `reserve`: growth to max(need, 2 cap, ceil(32 / esz)), a
+  copy for uniqueness keeps the capacity, `withCapacity`, `toBuf` copies), literals are
+  immortal static blocks, records / tuples / enums / `Result` have the reference's layout (so
+  element sizes agree), and an owned heap local passed by value, bound by `val` or assigned
+  is moved (cleared), not shared, so a callee sees a unique block. Recursive enums keep one
+  cell per value (the reference keeps values inline and boxes only recursive fields): their
+  cells are outside the accounting, and each boxed field holding a variant with a payload is
+  charged the reference's cell (32 + the enum's reference size) from the construction of its
+  holder to the holder's free. Recursive functions (cycles of the call graph) check the stack
+  at entry (the reference's `stackPrelude`: the frame address against the thread's stack
+  bounds plus a reserve), else `stack overflow`. Remaining differences: a value moved into a
+  record constructor, `push` or a method argument is still shared until its local's scope
+  ends; a boxed field of an `Option<E>` / record type mentioning the enum is not charged;
+  `Map` / `Set` are sorted buffers (the reference's are hash tables).
 - **Not implemented**: `@derive(Codec / Hash / Json / Show)`, compile-time evaluation of
   `const fun` for array sizes, `unsafe` / `RawPtr`, effect/storage capability classes,
   operator overloading, trait constants, `par reduce`, `FastF32`, GPU tiles.

@@ -4,13 +4,14 @@
 #   stage2   clever-nat compiles it: out/selfnat/stage2 (no clang, no LLVM)
 #   stage2 emits cleverc as NatIR (c2.natir); clever-nat compiles it: out/selfnat/stage3
 #   stage3 emits c3.natir.  Fixpoint: c1 == c2 == c3 and stage2 == stage3 (SHA-256).
-# A PATH without clang/cc/ld (a shim that logs and fails) guards the native stages.
+# clever-nat's own `compile-ir` compiles the NatIR. A PATH without clang/cc/ld (a shim that logs
+# and fails) guards the native stages.
 #   scripts/selfhost_nat.sh [CORE] [-O0|-O1|-O2]
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd -P)
 core=${1:-$here/out/dev/cleverc-core}
 opt=${2:--O2}
-out=$here/out/selfnat
+out=${SELFNAT_OUT:-$here/out/selfnat}
 mkdir -p "$out" "$out/noclang"
 for t in clang clang++ cc gcc ld as lld ld64.lld; do
   printf '#!/bin/sh\necho "FORBIDDEN: %s $*" >> %s/noclang/calls.log\nexit 99\n' "$t" "$out" > "$out/noclang/$t"
@@ -19,8 +20,10 @@ done
 : > "$out/noclang/calls.log"
 R=${here#/}
 srcs=""; for f in "$here"/src/*.clvr; do srcs="$srcs ${f#/}"; done
-natc() { (cd / && PATH="$out/noclang:/usr/bin:/bin" CC=false "$here/out/natir-core" compile-ir "${1#/}" -o "${2#/}" --rt "$R/out/nat-rt.clvr" $opt) && chmod +x "$2"; }
-emit() { (cd / && PATH="$out/noclang:/usr/bin:/bin" "$1" nat $srcs -o "$R/out/selfnat/$2"); }
+CNAT=${CLEVER_NAT:-/Users/betterclever/projects/clever-nat/bin/clever-nat}
+[ -f "$here/out/nat-rt.clvr" ] || "$here/scripts/nat_rt.sh"
+natc() { PATH="$out/noclang:/usr/bin:/bin" CC=false NAT_RT="$here/out/nat-rt.clvr" "$CNAT" compile-ir "$1" -o "$2" $opt && chmod +x "$2"; }
+emit() { (cd / && PATH="$out/noclang:/usr/bin:/bin" "$1" nat $srcs -o "${out#/}/$2"); }
 t0=$(date +%s)
 emit "$core" c1.natir
 natc "$out/c1.natir" "$out/stage2"

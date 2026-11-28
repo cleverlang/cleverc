@@ -235,10 +235,11 @@ esac
 # the native backend through clever-nat, with no clang and no LLVM anywhere:
 #   cleverc build|exe --backend=nat FILE... -o PROG     (executable of main)
 #   cleverc harness --backend=nat FILE -o PROG          (`clever run`-style test driver)
-# the core writes PROG.natir (src/emit_nat.clvr); clever-nat compiles it to a signed Mach-O
-# (arm64) / static ELF64 (x86-64; --target x64). NAT_COMPILE_IR names the NatIR compiler
-# (default: out/natir-core, clever-nat's optimizer and backends with the bridge's NatIR loader,
-# scripts/build_natir_core.sh); NAT_RT the runtime source (default out/nat-rt.clvr).
+# the core writes PROG.natir (src/emit_nat.clvr); clever-nat's `compile-ir` compiles it to a signed
+# Mach-O (arm64) / static ELF64 (x86-64; --target=x64). CLEVER_NAT names clever-nat's driver
+# (default /Users/betterclever/projects/clever-nat/bin/clever-nat); NAT_RT the runtime source
+# (default out/nat-rt.clvr: clever-nat's natrt + rt/cbnat_*.clvr, scripts/nat_rt.sh).
+# NAT_COMPILE_IR=natir-core selects the bridge's stop-gap loader (scripts/build_natir_core.sh).
 case " $flags " in *" --backend=nat "*)
   case "$cmd" in exe|build|harness) ;; *) echo "cleverc: --backend=nat applies to build, exe and harness" >&2; exit 2;; esac
   [ -n "$out" ] || { echo "cleverc: missing -o PROG" >&2; exit 2; }
@@ -246,13 +247,20 @@ case " $flags " in *" --backend=nat "*)
   ntgt=""; case " $flags " in *" --target=x64 "*) ntgt="--target x64";; esac
   nopt="-O2"; case " $flags " in *" -O0 "*|*" --nat-O0 "*) nopt="-O0";; *" --nat-O1 "*) nopt="-O1";; esac
   stdopt=$(printf '%s' "$stdopt" | sed 's/ --backend=nat//; s/ --target=x64//; s/ --nat-O[012]//')
-  NATC=${NAT_COMPILE_IR:-$here/out/natir-core}
+  CNAT=${CLEVER_NAT:-/Users/betterclever/projects/clever-nat/bin/clever-nat}
   NRT=${NAT_RT:-$here/out/nat-rt.clvr}; [ -n "$ntgt" ] && [ -z "$NAT_RT" ] && NRT=$here/out/nat-rt-x64.clvr
+  [ -f "$NRT" ] || "$here/scripts/nat_rt.sh" >/dev/null
   relv "$out.natir"; nir=$R
   (cd / && "$CORE" $natsub $stdopt $files -o "$nir") || exit $?
-  relv "$out"; nout=$R
-  relv "$NRT"; nrt=$R
-  (cd / && "$NATC" compile-ir "$nir" -o "$nout" --rt "$nrt" $ntgt $nopt) || exit $?
+  if [ "$NAT_COMPILE_IR" = natir-core ]; then
+    relv "$out"; nout=$R
+    relv "$here/out/natir-core-rt.clvr"; nrt=$R
+    (cd / && "$here/out/natir-core" compile-ir "$nir" -o "$nout" --rt "$nrt" $ntgt $nopt) || exit $?
+  elif [ -n "$NAT_COMPILE_IR" ]; then
+    "$NAT_COMPILE_IR" "/$nir" "$out" || exit $?
+  else
+    NAT_RT=$NRT "$CNAT" compile-ir "/$nir" -o "$out" $ntgt $nopt || exit $?
+  fi
   chmod +x "$out"
   [ -n "$CLEVERC_KEEP_NATIR" ] || rm -f "$out.natir"
   exit 0;;

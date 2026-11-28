@@ -1,9 +1,9 @@
-85adbe9accecf62182b7bd6580d3b661dfda504908e46ed5035c7e64e68ad083  c1.natir
-85adbe9accecf62182b7bd6580d3b661dfda504908e46ed5035c7e64e68ad083  c2.natir
-85adbe9accecf62182b7bd6580d3b661dfda504908e46ed5035c7e64e68ad083  c3.natir
-937f8539e37ba3ff59e48e4de0be321ed141057dcd8d06504aad728fcbd4e0ca  stage2
-937f8539e37ba3ff59e48e4de0be321ed141057dcd8d06504aad728fcbd4e0ca  stage3
+7ee2bde45d5b27572122d654cdb0dc731ffd780285590459a7ca4d0fc3ab8dd3  c1.natir
+7ee2bde45d5b27572122d654cdb0dc731ffd780285590459a7ca4d0fc3ab8dd3  c2.natir
+7ee2bde45d5b27572122d654cdb0dc731ffd780285590459a7ca4d0fc3ab8dd3  c3.natir
+d205d3aa78e02edfd22f41ed0aed4478f4e23c4a39dc2cc6a4128d2e6b426934  stage2
+d205d3aa78e02edfd22f41ed0aed4478f4e23c4a39dc2cc6a4128d2e6b426934  stage3
 NatIR fixpoint: c1 == c2 == c3
-binary fixpoint: stage2 == stage3 (-O0, 1494024 bytes)
+binary fixpoint: stage2 == stage3 (-O0, 1526855 bytes)
 zero clang / cc / ld invocations in the native stages (guard log empty)
-time: stage1->stage2 9 s, stage2->stage3 (+check) 21 s
+time: stage1->stage2 48 s, stage2->stage3 (+check) 102 s

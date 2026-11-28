@@ -6,41 +6,41 @@
 //   - the WIR globals, memory.size / memory.grow, memory.copy / memory.fill, traps
 //   - the `clever run` harness (a port of the Node runner of `cleverc wasm --direct`): argument
 //     parsing and result printing driven by the descriptor table of emit_nat.clvr
-// Runtime globals (8 bytes each): 16 membase, 17 pages, 18.. WIR globals, 30 argc, 31 argv,
-// 32 descriptor table, 33 name pool, 34 host scratch (4 KiB), 35 open-descriptor bitmap,
-// 36 stdout buffer, 37 its fill, 38 1: an executable (traps report on stderr).
+// Runtime globals (8 bytes each; clever-nat's runtime keeps the first 100): 116 membase, 117 pages, 118.. WIR globals, 130 argc, 131 argv,
+// 132 descriptor table, 133 name pool, 134 host scratch (4 KiB), 135 open-descriptor table,
+// 136 stdout buffer, 137 its fill, 138 1: an executable (traps report on stderr).
 
 
 fun __cb_init(data: U64, n: U64, heapBase: U64, pages: U64) {
   val mb = __rt_alloc(4295032832u64)
-  __poke64(__global(16), mb)
+  __poke64(__global(116), mb)
   __rt_copy(mb + 1024, data, n)
-  __poke64(__global(17), pages)
-  __poke64(__global(18), heapBase)
+  __poke64(__global(117), pages)
+  __poke64(__global(118), heapBase)
 }
 
-fun __cb_membase(): U64 = __peek64(__global(16))
+fun __cb_membase(): U64 = __peek64(__global(116))
 // (`__global(k)` takes a constant k)
 fun __cb_gaddr(i: U64): U64 {
-  if (i == 0) { return __global(18) }
-  if (i == 1) { return __global(19) }
-  if (i == 2) { return __global(20) }
-  if (i == 3) { return __global(21) }
-  __global(22)
+  if (i == 0) { return __global(118) }
+  if (i == 1) { return __global(119) }
+  if (i == 2) { return __global(120) }
+  if (i == 3) { return __global(121) }
+  __global(122)
 }
 fun __cb_gget(i: U64): U64 = __peek64(__cb_gaddr(i))
 fun __cb_gset(i: U64, v: U64) { __poke64(__cb_gaddr(i), v) }
-fun __cb_memsize(): U64 = __peek64(__global(17))
+fun __cb_memsize(): U64 = __peek64(__global(117))
 
 fun __cb_memgrow(n: U64): U64 {
-  val old = __peek64(__global(17))
+  val old = __peek64(__global(117))
   if (old + n > 65536) { return 0xFFFFFFFFu64 }
-  __poke64(__global(17), old + n)
+  __poke64(__global(117), old + n)
   old
 }
 
 fun __cb_memmove(d0: U64, s0: U64, n: U64) {
-  val mb = __peek64(__global(16))
+  val mb = __peek64(__global(116))
   val d = mb + d0
   val s = mb + s0
   if (d <= s || d >= s + n) {
@@ -63,7 +63,7 @@ fun __cb_memmove(d0: U64, s0: U64, n: U64) {
 }
 
 fun __cb_memfill(d0: U64, v: U64, n: U64) {
-  val d = __peek64(__global(16)) + d0
+  val d = __peek64(__global(116)) + d0
   val b = (v & 255).truncU8()
   var i = 0u64
   if (b == 0u8) {
@@ -80,10 +80,10 @@ fun __cb_memfill(d0: U64, v: U64, n: U64) {
 
 // ---- output: stdout through a 64 KiB buffer ----
 fun __cb_flush() {
-  val n = __peek64(__global(37))
+  val n = __peek64(__global(137))
   if (n > 0) {
-    __rt_write(1, __peek64(__global(36)), n)
-    __poke64(__global(37), 0)
+    __rt_write(1, __peek64(__global(136)), n)
+    __poke64(__global(137), 0)
   }
 }
 fun __cb_write(fd: U64, p: U64, n: U64) {
@@ -92,15 +92,15 @@ fun __cb_write(fd: U64, p: U64, n: U64) {
     __rt_write(fd, p, n)
     return
   }
-  if (__peek64(__global(36)) == 0) { __poke64(__global(36), __rt_alloc(65536)) }
+  if (__peek64(__global(136)) == 0) { __poke64(__global(136), __rt_alloc(65536)) }
   if (n >= 65536) {
     __cb_flush()
     __rt_write(1, p, n)
     return
   }
-  if (__peek64(__global(37)) + n > 65536) { __cb_flush() }
-  __rt_copy(__peek64(__global(36)) + __peek64(__global(37)), p, n)
-  __poke64(__global(37), __peek64(__global(37)) + n)
+  if (__peek64(__global(137)) + n > 65536) { __cb_flush() }
+  __rt_copy(__peek64(__global(136)) + __peek64(__global(137)), p, n)
+  __poke64(__global(137), __peek64(__global(137)) + n)
 }
 fun __cb_puts(lit: U64) { __cb_write(1, __peek64(lit), __peek64(lit + 8)) }
 fun __cb_putc(c: U64) {
@@ -127,9 +127,9 @@ fun __cb_put_u64(x: U64) {
 
 fun __cb_trap(code: U64) {
   // an executable reports on stderr (as the C runtime does), the harness on stdout
-  if (__peek64(__global(38)) != 0) {
+  if (__peek64(__global(138)) != 0) {
     __cb_flush()
-    __poke64(__global(36), 0)
+    __poke64(__global(136), 0)
   }
   __cb_puts(b"trap: ")
   if (code == 0) { __cb_puts(b"overflow") }
@@ -145,21 +145,21 @@ fun __cb_trap(code: U64) {
   else if (code == 10) { __cb_puts(b"invalid value at a boundary") }
   else { __cb_puts(b"unreachable") }
   __cb_newline()
-  if (__peek64(__global(38)) != 0) {
+  if (__peek64(__global(138)) != 0) {
     // the message went to the (re-created) buffer: on stderr
-    __rt_write(2, __peek64(__global(36)), __peek64(__global(37)))
-    __poke64(__global(37), 0)
+    __rt_write(2, __peek64(__global(136)), __peek64(__global(137)))
+    __poke64(__global(137), 0)
   }
   __cb_flush()
   __rt_exit(3)
 }
 
 // ---- linear memory access (WIR addresses) ----
-fun __cb_ld8(a: U64): U64 = __peek8(__peek64(__global(16)) + a).toU64()
+fun __cb_ld8(a: U64): U64 = __peek8(__peek64(__global(116)) + a).toU64()
 fun __cb_ld16(a: U64): U64 = __cb_ld8(a) | (__cb_ld8(a + 1) << 8)
 fun __cb_ld32(a: U64): U64 = __cb_ld16(a) | (__cb_ld16(a + 2) << 16)
-fun __cb_ld64(a: U64): U64 = __peek64(__peek64(__global(16)) + a)
-fun __cb_st8(a: U64, v: U64) { __poke8(__peek64(__global(16)) + a, (v & 255).truncU8()) }
+fun __cb_ld64(a: U64): U64 = __peek64(__peek64(__global(116)) + a)
+fun __cb_st8(a: U64, v: U64) { __poke8(__peek64(__global(116)) + a, (v & 255).truncU8()) }
 fun __cb_st16(a: U64, v: U64) {
   __cb_st8(a, v)
   __cb_st8(a + 1, v >> 8)
@@ -168,29 +168,29 @@ fun __cb_st32(a: U64, v: U64) {
   __cb_st16(a, v)
   __cb_st16(a + 2, v >> 16)
 }
-fun __cb_st64(a: U64, v: U64) { __poke64(__peek64(__global(16)) + a, v) }
+fun __cb_st64(a: U64, v: U64) { __poke64(__peek64(__global(116)) + a, v) }
 
 // allocate n zeroed bytes in the linear memory (as rt_alloc: the heap pointer is WIR global 0)
 fun __cb_alloc(n: U64): U64 {
-  val p = __peek64(__global(18))
+  val p = __peek64(__global(118))
   val e = (p + n + 7) / 8 * 8
-  __poke64(__global(18), e)
-  val pages = __peek64(__global(17))
-  if (e > pages * 65536) { __poke64(__global(17), (e + 65535) / 65536 + 16) }
+  __poke64(__global(118), e)
+  val pages = __peek64(__global(117))
+  if (e > pages * 65536) { __poke64(__global(117), (e + 65535) / 65536 + 16) }
   __cb_memfill(p, 0, e - p)
   p
 }
 
 // ---- the harness: arguments and tables ----
 fun __cb_set_args(argc: U64, argv: U64) {
-  __poke64(__global(30), argc)
-  __poke64(__global(31), argv)
+  __poke64(__global(130), argc)
+  __poke64(__global(131), argv)
 }
 fun __cb_set_tables(desc: U64, names: U64) {
-  __poke64(__global(32), desc)
-  __poke64(__global(33), names)
+  __poke64(__global(132), desc)
+  __poke64(__global(133), names)
 }
-fun __cb_argv(k: U64): U64 = __peek64(__peek64(__global(31)) + 8 * k)
+fun __cb_argv(k: U64): U64 = __peek64(__peek64(__global(131)) + 8 * k)
 fun __cb_strlen(s: U64): U64 {
   var n = 0u64
   while (__peek8(s + n) != 0u8) { n = n + 1 }
@@ -199,9 +199,9 @@ fun __cb_strlen(s: U64): U64 {
 
 // does argv[1] name the function names[off .. off + len]?
 fun __cb_fn_is(off: U64, len: U64): U64 {
-  if (__peek64(__global(30)) < 2) { return 0 }
+  if (__peek64(__global(130)) < 2) { return 0 }
   val s = __cb_argv(1)
-  val nm = __peek64(__global(33)) + off
+  val nm = __peek64(__global(133)) + off
   var i = 0u64
   while (i < len) {
     if (__peek8(s + i) != __peek8(nm + i)) { return 0 }
@@ -212,14 +212,14 @@ fun __cb_fn_is(off: U64, len: U64): U64 {
 }
 
 fun __cb_argc_is(np: U64): U64 {
-  if (__peek64(__global(30)) == np + 2) { return 1 }
+  if (__peek64(__global(130)) == np + 2) { return 1 }
   __cb_puts(b"wrong argument count")
   __cb_newline()
   0
 }
 
 fun __cb_no_fn() {
-  if (__peek64(__global(30)) < 2) {
+  if (__peek64(__global(130)) < 2) {
     __cb_puts(b"usage: PROG fn args...")
     __cb_newline()
     return
@@ -232,7 +232,7 @@ fun __cb_no_fn() {
 
 // descriptor words
 fun __cb_dw(d: U64, k: U64): U64 {
-  val t = __peek64(__global(32))
+  val t = __peek64(__global(132))
   val nd = __peek64(t) & 0xFFFFFFFFu64
   val off = __peek64(t + 4 + 4 * d) & 0xFFFFFFFFu64
   __peek64(t + 4 * (1 + nd + off + k)) & 0xFFFFFFFFu64
@@ -268,7 +268,7 @@ fun __cb_ld(a: U64, d: U64, slot: Bool): U64 {
   __cb_ld32(a)
 }
 
-fun __cb_name(off: U64, len: U64) { __cb_write(1, __peek64(__global(33)) + off, len) }
+fun __cb_name(off: U64, len: U64) { __cb_write(1, __peek64(__global(133)) + off, len) }
 
 fun __cb_sext(v: U64, w: U64): U64 {
   if (w >= 64) { return v }
@@ -904,7 +904,7 @@ fun __cb_parse(d: U64, s0: U64, n0: U64): U64 {
       val nf = __cb_dw(d, p + 2)
       if (1 + nf > maxSlots) { maxSlots = 1 + nf }
       if (found == 0xFFFFFFFFu64 && nl == pe - ps) {
-        val nm = __peek64(__global(33)) + no
+        val nm = __peek64(__global(133)) + no
         var same = true
         var q = 0u64
         while (q < nl) {
@@ -959,7 +959,7 @@ fun __cb_arg(d: U64, k: U64): U64 {
 // the Io record: out 0 (stream 1), err 24 (stream 2), inp 48, fs 64, clock 96, rng 112, net 128,
 // args 144; its WIR address
 fun __cb_new_io(): U64 {
-  __poke64(__global(38), 1)
+  __poke64(__global(138), 1)
   val io = __cb_alloc(152)
   __cb_st64(io, 1)
   __cb_st64(io + 24, 2)
@@ -968,7 +968,7 @@ fun __cb_new_io(): U64 {
 fun __cb_new_zero(): U64 = __cb_alloc(64)
 
 // native address of linear (data, len)
-fun __cb_nat(a: U64): U64 = __peek64(__global(16)) + a
+fun __cb_nat(a: U64): U64 = __peek64(__global(116)) + a
 
 fun __cbh_out_write(cap: U64, d: U64, n: U64) {
   val fd = if (__cb_ld64(cap) == 2) 2u64 else 1u64
@@ -1029,14 +1029,14 @@ fun __cbh_in_read_byte(cap: U64): U64 {
 
 // ---- Args: the program's arguments after its name ----
 fun __cbh_args_len(): U64 {
-  val n = __peek64(__global(30))
+  val n = __peek64(__global(130))
   if (n == 0) { return 0 }
   n - 1
 }
 fun __cbh_args_bytes(i: U64): U64 {
   var s = 0u64
   var n = 0u64
-  if (i + 1 < __peek64(__global(30))) {
+  if (i + 1 < __peek64(__global(130))) {
     s = __cb_argv(i + 1)
     n = __cb_strlen(s)
   }
@@ -1047,8 +1047,8 @@ fun __cbh_args_bytes(i: U64): U64 {
 }
 // the environment variable named by (d, n): a T? box of Bytes (0: none)
 fun __cbh_args_env(d: U64, n: U64): U64 {
-  val argc = __peek64(__global(30))
-  var ep = __peek64(__global(31)) + 8 * (argc + 1)
+  val argc = __peek64(__global(130))
+  var ep = __peek64(__global(131)) + 8 * (argc + 1)
   val nm = __cb_nat(d)
   while (__peek64(ep) != 0) {
     val e = __peek64(ep)
@@ -1074,8 +1074,8 @@ fun __cbh_args_env(d: U64, n: U64): U64 {
 
 // ---- Fs: paths relative to the working directory, no symbolic links ----
 fun __cb_scratch4k(): U64 {
-  if (__peek64(__global(34)) == 0) { __poke64(__global(34), __rt_alloc(8192)) }
-  __peek64(__global(34))
+  if (__peek64(__global(134)) == 0) { __poke64(__global(134), __rt_alloc(8192)) }
+  __peek64(__global(134))
 }
 // the NUL-terminated copy of path (d, n) in the scratch (0: not a valid relative path)
 fun __cb_path(d: U64, n: U64): U64 {
@@ -1089,8 +1089,8 @@ fun __cb_path(d: U64, n: U64): U64 {
 }
 // the open-descriptor table (descriptors this runtime opened): a byte per descriptor
 fun __cb_fdmap(): U64 {
-  if (__peek64(__global(35)) == 0) { __poke64(__global(35), __rt_alloc(65536)) }
-  __peek64(__global(35))
+  if (__peek64(__global(135)) == 0) { __poke64(__global(135), __rt_alloc(65536)) }
+  __peek64(__global(135))
 }
 fun __cb_fd_is_open(fd: U64): Bool {
   if (fd >= 65536) { return false }

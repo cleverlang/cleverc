@@ -34,7 +34,7 @@ fun __cb_sys_lstat(path: U64, buf: U64): (U64, U64, U64, U64, U64) {
 // the next directory records of fd into buf (n bytes): the byte count (0 at the end)
 fun __cb_sys_getdents(fd: U64, buf: U64, n: U64, basep: U64): U64 {
   val r = __syscall(344, fd, buf, n, basep)
-  if (r != 0 && r < 24) { return 0 }
+  if ((r != 0 && r < 24) || r > 0xFFFFFFFFFFFFF000u64) { return 0 }
   r
 }
 // a record at p: (name address, name length, record length)

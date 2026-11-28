@@ -58,3 +58,20 @@ law suftype_int(s: U32): sufType(s) == 0u32 || isIntTy(sufType(s))
 // arithmetic and comparison operators are disjoint
 law arith_compare_disjoint(k: U8): !(isArith(k) && isCompare(k))
   proof by bv
+
+// the manifest reader: blanks are never identifier characters (keys and values are trimmed
+// without cutting a name)
+law space_not_ident(c: U8): !isSpace(c) || !isIdentChar(c)
+  proof by bv
+
+// vector lanes are unsigned integers of at most 64 bits
+law veclane_unsigned(t: U32): !vecLaneOk(t) || (isUnsignedTy(t) && intBits(t) <= 64u64)
+  proof by bv
+
+// a label is secret exactly when it is not public (the checks test `anySec`)
+law anysec_public(l: U8): anySec(l) == (l != 0u8)
+  proof by bv
+
+// the two secrecy labels are distinct bits: a value can be a secret leaf, secret memory, both
+law sec_labels_disjoint(l: U8): (l & SEC_LEAF & SEC_ELEMS) == 0u8
+  proof by bv

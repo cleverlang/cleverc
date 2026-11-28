@@ -41,7 +41,8 @@ partial fun Em.isVec(&this, t: U32): Bool = t != TY_ERR && t.toU64() < this.tyK.
 partial fun Em.vLane(&this, t: U32): U32 = this.ta(t)
 partial fun Em.vN(&this, t: U32): U64 = this.tb(t).toU64()
 
-partial fun vecLaneOk(t: U32): Bool = t == TY_U8 || t == TY_U16 || t == TY_U32 || t == TY_U64
+@noabort(strict)
+fun vecLaneOk(t: U32): Bool = t == TY_U8 || t == TY_U16 || t == TY_U32 || t == TY_U64
 
 // the type of a vector: lane type node and lane count node of E_VECCONS / T_APP
 partial fun vecType(c: &mut Ctx, e: &mut Em, d: U64, at: U32, lane: U32, nn: U64): U32 {

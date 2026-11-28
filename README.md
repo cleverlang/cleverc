@@ -3,21 +3,32 @@
 A self-hosted CleverLang compiler written in pure CleverLang (`src/*.clvr`, one package
 `cleverc`, no `unsafe`, no `extern`). It compiles CleverLang to C11 that links against
 CleverLang's own runtime (`runtime/clever_heap.h`, `runtime/clever_io.c`) and is built
-with clang.
+with clang; it also runs as WebAssembly (`wasm/`).
 
 See [CLEVERC_READY.md](CLEVERC_READY.md) for the status report: supported language,
-test pass rates, bootstrap hashes, proofs, benchmarks and limitations.
+packages, the real applications it builds (clever-sat, clever-json), test pass rates,
+static checks, bootstrap hashes, proofs, benchmarks and limitations.
 
 ```sh
 ./build0.sh                          # stage 0: the Lean `clever` builds out/stage1/cleverc-core
-bin/cleverc exe hello.clvr -o hello  # a native executable of main(io: Io)
+bin/cleverc exe hello.clvr -o hello  # a native executable of main(io: Io) (packages: clever.toml)
 bin/cleverc build src/*.clvr -o cc   # split units, parallel clang, content-addressed .o cache
+bin/cleverc harness t.clvr -o t      # `clever run`-style test driver: ./t fn args...
+bin/cleverc lib lib.clvr -o lib.c    # a C library with the `clever header` export ABI (+ lib.h)
 scripts/bootstrap.sh                 # stage1 -> stage2 -> stage3, fixpoint check
 scripts/run_cases.sh                 # differential tests against tests/cases/*.expect
+scripts/run_errs.sh                  # negative tests: tests/cases/err_*.clvr must be rejected
+scripts/multipkg.sh                  # a multi-package build against the Lean compiler
+scripts/app_sat.sh                   # clever-sat built by cleverc vs by Lean clever
 scripts/prove.sh                     # cleverc's own laws and @noabort proofs (Lean trust root)
+scripts/wasm_selfhost.sh             # cleverc as WebAssembly compiling itself in node
 scripts/bench.sh                     # cleverc vs Lean clever
+scripts/dev.sh                       # development rebuild with the current core
 ```
 
 Layout of `src/`: `lex` (lexer), `syms`/`ctx` (interner, arenas), `ast`/`parse` (parser),
-`types`/`layout`/`helpers` (types, C layout, per-type helpers), `em`/`emit_*` (check+emit),
-`emit_fn` (instances, entry points), `rt` (C runtime text), `laws` (proofs), `main` (CLI).
+`pkg`/`resolve`/`modules`/`prelude` (packages, names, module instances, prelude),
+`types`/`layout`/`helpers` (types, C layout, per-type helpers), `em`/`emit_*` (check+emit:
+`emit_vec` SIMD vectors, `emit_lambda` function values, `emit_conc` concurrency),
+`secrecy` (static checks), `emit_fn` (instances, entry points, measures, library ABI),
+`rt` (C runtime text), `laws` (proofs), `main` (CLI).

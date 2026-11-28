@@ -93,7 +93,8 @@ partial fun typeHasParam(c: &Ctx, e: &Em, tn: U32, depth: U64): Bool decreases (
   false
 }
 
-partial fun anySec(l: U8): Bool = l != 0u8
+@noabort(strict)
+fun anySec(l: U8): Bool = l != 0u8
 
 // the label of the expression `n` (the locals in scope are the emitter's)
 partial fun secOf(c: &mut Ctx, e: &mut Em, d: U64, n: U32): U8 decreases (d) {

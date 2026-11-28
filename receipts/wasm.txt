@@ -1,0 +1,5 @@
+507479 bytes  out/wasm/cleverc.wasm
+node v24.14.1, 507479 bytes of wasm
+wasm run: 76.7 ms
+self: wasm C == native C (1682512 bytes, sha256 205cbba548effeebd9232f9558df163bb366f9db58311242fc54290471654e40)
+test programs: 8 / 8 identical C (wasm vs native)

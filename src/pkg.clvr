@@ -70,7 +70,8 @@ partial fun pathJoin(dir: &Bytes, name: &Bytes): Bytes {
 
 partial fun endsWith(a: &Bytes, b: &Bytes): Bool = a.len >= b.len && bytesEqAt(a, a.len - b.len, b)
 
-partial fun isSpace(c: U8): Bool = c == 32u8 || c == 9u8 || c == 13u8
+@noabort(strict)
+fun isSpace(c: U8): Bool = c == 32u8 || c == 9u8 || c == 13u8
 
 // ---- clever.toml -------------------------------------------------------------------------------
 

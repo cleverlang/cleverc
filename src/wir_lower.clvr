@@ -979,6 +979,26 @@ partial fun lowerStmt(c: &mut Ctx, e: &mut Em, lw: &mut Lw, s: U32) {
   if (k == S_VALTUP) {
     val v = lxOwned(c, e, lw, c.a1(s), NONE)
     val t = lw.regs[LR_TY].truncU32()
+    if (t == TY_IO) {
+      // `val (out, err, inp, fs, clock, rng, net, args) = io`: the inline capabilities
+      val iv = lw.hold(v)
+      val syms0 = c.a0(s)
+      for (i in 0u64 until c.listLen(syms0)) {
+        val sy = c.listAt(syms0, i)
+        if (sy != NONE && i < 8u64) {
+          val offs = [0u64, 24u64, 48u64, 64u64, 96u64, 112u64, 128u64, 144u64]
+          val tys = [TY_OUT, TY_OUT, TY_IN, TY_FS, TY_CLOCK, TY_RNG, TY_NET, TY_ARGS]
+          val l = declWLocal(c, e, lw, sy, tys[i], LM_MUT)
+          if (l != NONE) {
+            val h5110 = lw.w.c32(offs[i])
+            val h5111 = lw.w.bin(OP_I32_ADD, VT_I32, iv, h5110)
+            val h5112 = lw.w.lset(l, h5111)
+            lw.emit(h5112)
+          }
+        }
+      }
+      return
+    }
     if (e.tk(t) != K_TUPLE && e.tk(t) != K_DATA) {
       lw.unsupported(c, s, b"a destructuring of a value that is not a tuple or a record")
       return

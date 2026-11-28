@@ -19,6 +19,7 @@ package cleverc
 // per-function emission state
 data Nx(
   val body: Buf<U8>,       // the blocks of the function being emitted
+  val decls: Buf<U8>,      // its stack slots (argument spill areas)
   val labBlk: Buf<U64>,    // WIR label -> NatIR block (branch target)
   val regs: Buf<U64>
 )
@@ -29,11 +30,16 @@ const NX_DEAD: U64 = 2u64    // 1: the current block is terminated
 const NX_MBVAR: U64 = 3u64   // the variable holding membase
 const NX_UNSUP: U64 = 4u64   // unsupported opcodes seen
 const NX_RETVT: U64 = 5u64   // the function's result type
+const NX_SLOT: U64 = 6u64    // next stack slot
+
+// clever-nat passes at most 8 arguments in registers: a call of more passes arguments 7.. in a
+// stack slot of the caller whose address is the 8th argument (the callee loads them)
+const NAT_MAXREG: U64 = 8u64
 
 partial fun newNx(): Nx {
   var r = Buf<U64>()
   for (i in 0u64 until 8u64) { r.push(0u64) }
-  Nx(Buf<U8>(), Buf<U64>(), r)
+  Nx(Buf<U8>(), Buf<U8>(), Buf<U64>(), r)
 }
 
 partial fun natTy(out: &mut Buf<U8>, t: U8) {
@@ -171,7 +177,26 @@ partial fun Nx.vset(&mut this, k: U64, x: U64) {
 }
 
 // a call of a named function: the result value (0 for void)
-partial fun Nx.callNamed(&mut this, name: &Bytes, rt: U8, args: &Buf<U64>): U64 {
+partial fun Nx.callNamed(&mut this, name: &Bytes, rt: U8, args0: &Buf<U64>): U64 {
+  var args = Buf<U64>()
+  if (args0.len > NAT_MAXREG) {
+    val sl = this.regs[NX_SLOT]
+    this.regs[NX_SLOT] = sl + 1u64
+    this.decls.append(b"  slot #")
+    appendU64(this.decls, sl)
+    this.decls.append(b" size ")
+    appendU64(this.decls, 8u64 * (args0.len - NAT_MAXREG + 1u64))
+    this.decls.append(b" align 8\n")
+    val sp = this.def()
+    this.body.append(b"slotaddr i64 #")
+    appendU64(this.body, sl)
+    this.body.push(10u8)
+    for (k in NAT_MAXREG - 1u64 until args0.len) { this.store(args0[k], sp, 8u64 * (k + 1u64 - NAT_MAXREG)) }
+    for (k in 0u64 until NAT_MAXREG - 1u64) { args.push(args0[k]) }
+    args.push(sp)
+  } else {
+    for (k in 0u64 until args0.len) { args.push(args0[k]) }
+  }
   var v = 0u64
   if (rt != VT_NONE) {
     v = this.def()
@@ -587,10 +612,15 @@ partial fun natFunction(w: &Wir, f: U64, out: &mut Buf<U8>): U64 {
   out.append(b"fun @")
   natFnName(out, w, f)
   out.push(40u8)
-  for (i in 0u64 until w.listLen(ps)) {
-    if (i > 0u64) { out.append(b", ") }
-    natTy(out, w.listAt(ps, i).truncU8())
+  val np0 = w.listLen(ps)
+  val spill = np0 > NAT_MAXREG
+  for (i in 0u64 until np0) {
+    if (!spill || i < NAT_MAXREG - 1u64) {
+      if (i > 0u64) { out.append(b", ") }
+      natTy(out, w.listAt(ps, i).truncU8())
+    }
   }
+  if (spill) { out.append(b", i64") }
   out.append(b"): ")
   natTy(out, rt)
   out.append(b" {\n")
@@ -611,13 +641,26 @@ partial fun natFunction(w: &Wir, f: U64, out: &mut Buf<U8>): U64 {
   x.label(0u64)
   val np = w.listLen(ps)
   for (i in 0u64 until np) {
-    val v = x.def()
-    x.body.append(b"param ")
-    natTy(x.body, w.listAt(ps, i).truncU8())
-    x.body.append(b" #")
-    appendU64(x.body, i)
+    if (!spill || i < NAT_MAXREG - 1u64) {
+      val v = x.def()
+      x.body.append(b"param ")
+      natTy(x.body, w.listAt(ps, i).truncU8())
+      x.body.append(b" #")
+      appendU64(x.body, i)
+      x.body.push(10u8)
+      x.vset(i, v)
+    }
+  }
+  if (spill) {
+    val sp = x.def()
+    x.body.append(b"param i64 #")
+    appendU64(x.body, NAT_MAXREG - 1u64)
     x.body.push(10u8)
-    x.vset(i, v)
+    for (i in NAT_MAXREG - 1u64 until np) {
+      val pt = w.listAt(ps, i).truncU8()
+      val v = x.load(if (pt == VT_I32) NR_I32 else if (pt == VT_I64) NR_I64 else if (pt == VT_F32) NR_F32 else NR_F64, sp, 8u64 * (i + 1u64 - NAT_MAXREG))
+      x.vset(i, v)
+    }
   }
   for (i in np until nl) { x.vset(i, x.konst(w.listAt(ls, i).truncU8(), 0u64)) }
   var noArgs = Buf<U64>()
@@ -630,6 +673,7 @@ partial fun natFunction(w: &Wir, f: U64, out: &mut Buf<U8>): U64 {
       natTrap(x, TR_UNREACH)
     }
   }
+  out.append(x.decls)
   out.append(x.body)
   out.append(b"}\n")
   x.regs[NX_UNSUP]
@@ -733,6 +777,7 @@ partial fun natExeEntry(c: &mut Ctx, e: &mut Em, lw: &Lw, out: &mut Buf<U8>) {
     x.ref(code)
     x.body.push(10u8)
   }
+  out.append(x.decls)
   out.append(x.body)
   out.append(b"}\n")
 }
@@ -972,6 +1017,7 @@ partial fun natHarness(c: &mut Ctx, e: &mut Em, lw: &Lw, descOut: &mut Buf<U8>, 
   var nf = Buf<U64>()
   val r2 = x.callNamed(b"__cb_no_fn", VT_NONE, nf)
   natRet0(x)
+  out.append(x.decls)
   out.append(x.body)
   out.append(b"}\n")
   // the tables

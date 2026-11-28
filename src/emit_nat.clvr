@@ -47,6 +47,7 @@ partial fun natTy(out: &mut Buf<U8>, t: U8) {
   else if (t == VT_I64) { out.append(b"i64") }
   else if (t == VT_F32) { out.append(b"f32") }
   else if (t == VT_F64) { out.append(b"f64") }
+  else if (t == 0x80u8) { out.append(b"i1") }
   else if (t == 0x81u8) { out.append(b"i8") }
   else if (t == 0x82u8) { out.append(b"i16") }
   else { out.append(b"void") }

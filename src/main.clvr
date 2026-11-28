@@ -189,7 +189,8 @@ partial fun main(io: Io): U8 {
   }
   if (bytesEq(cmd, b"secrets")) { mode = MODE_LIB }
   if (bytesEq(cmd, b"checks")) { mode = MODE_CHECK }
-  if (bytesEq(cmd, b"harness") || bytesEq(cmd, b"wasm-direct") || bytesEq(cmd, b"js") || bytesEq(cmd, b"nat-harness")) { mode = MODE_HARNESS }
+  if (bytesEq(cmd, b"harness") || bytesEq(cmd, b"wasm-direct") || bytesEq(cmd, b"js") || bytesEq(cmd, b"nat-harness") || bytesEq(cmd, b"nat-direct-harness")) { mode = MODE_HARNESS }
+  if (bytesEq(cmd, b"nat-direct")) { mode = MODE_EXE }
   if (bytesEq(cmd, b"nat")) { mode = MODE_EXE }
   if (bytesEq(cmd, b"lib")) { mode = MODE_LIB }
   if (!bytesEq(cmd, b"check") && !bytesEq(cmd, b"checks") && mode == MODE_CHECK) {
@@ -226,6 +227,32 @@ partial fun main(io: Io): U8 {
     appendU64(m, em.fiNode.len)
     m.append(b" functions")
     io.out.println(m)
+    return 0u8
+  }
+  // the direct native backend (emit_nat_direct.clvr): native NatIR from the typed program
+  if (bytesEq(cmd, b"nat-direct") || bytesEq(cmd, b"nat-direct-harness")) {
+    if (out.len == 0u64) {
+      io.err.println(b"cleverc: missing -o OUT")
+      return 2u8
+    }
+    var txt = Bytes()
+    var un = Bytes()
+    val nt = dzProgram(ctx, em, bytesEq(cmd, b"nat-direct-harness"), txt, un)
+    if (un.len > 0u64) {
+      var lp = Bytes()
+      lp.append(out)
+      lp.append(b".unsup")
+      val okl = writeFile(io.fs, lp, un)
+      var m = Bytes()
+      m.append(b"cleverc: warning: ")
+      appendU64(m, nt)
+      m.append(b" function(s) use constructs the direct native backend does not lower yet (they trap if called)")
+      io.err.println(m)
+    }
+    if (!writeFile(io.fs, out, txt)) {
+      io.err.println(b"cleverc: cannot write the output")
+      return 2u8
+    }
     return 0u8
   }
   // the native backend through clever-nat (emit_nat.clvr): NatIR text, no clang

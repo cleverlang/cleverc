@@ -99,6 +99,8 @@ partial fun checkEff(c: &mut Ctx, e: &mut Em, k: &mut Ck) {
     }
   }
   if (c.regs[R_NERR] != 0u64) { return }
+  storedPartial(c, e, k, ix, eff)
+  if (c.regs[R_NERR] != 0u64) { return }
   for (i in 0u64 until nd) {
     val f = k.decls[i]
     if (c.kindOf(f) == D_FUN && c.regs[R_NERR] == 0u64) {
@@ -840,6 +842,69 @@ partial fun musttailRules(c: &mut Ctx, e: &mut Em, k: &mut Ck, ix: &Buf<U32>, co
             if (g != f && frameArg(c, e, k, g, n)) {
               musttailErr(c, n, f, g, b"an argument is a borrow or a by-value aggregate in the caller's frame, which the tail call gives up")
               return
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// ---- stored functions: `Fn<sig>$apply` is partial when a function stored at `sig` is --------
+
+// the stored-function signature of a type node (`(U64) -> U64`), or empty
+partial fun storedSig(c: &Ctx, tn: U32, out: &mut Buf<U8>) {
+  if (tn == NONE) { return }
+  if (c.kindOf(tn) == T_APP && c.symIs(c.a0(tn), b"Fn") && c.listLen(c.a1(tn)) == 1u64) {
+    appendTypeNode(c, out, c.listAt(c.a1(tn), 0u64), 8u64)
+  } else if (c.kindOf(tn) == T_FN) {
+    appendTypeNode(c, out, tn, 8u64)
+  }
+}
+
+partial fun storedPartial(c: &mut Ctx, e: &mut Em, k: &Ck, ix: &Buf<U32>, eff: &Buf<U8>) {
+  // the signatures at which a lambda calling a partial function is stored
+  var sigs = Buf<Bytes>()
+  for (q in 0u64 until k.eFrom.len) {
+    if (k.eCtx[q] == EC_STORED) {
+      val b = ix[k.eTo[q].toU64()]
+      if (b != NONE && (eff[b.toU64()] & 1u8) != 0u8) {
+        val lam = k.ancestorKind(c, k.eNode[q], E_LAMBDA)
+        val p = if (lam == NONE) NONE else k.parentOf(lam)
+        if (p != NONE && (c.kindOf(p) == S_VAL || c.kindOf(p) == S_VAR)) {
+          var sg = Bytes()
+          storedSig(c, c.a1(p), sg)
+          if (sg.len > 0u64) { sigs.push(sg) }
+        }
+      }
+    }
+  }
+  if (sigs.len == 0u64) { return }
+  // calls of stored values of those signatures from logic functions
+  for (i in 0u64 until k.decls.len) {
+    val f = k.decls[i]
+    if (c.kindOf(f) == D_FUN && isLogicFun(c, f) && c.a4(f) != NONE) {
+      var ns = Buf<U32>()
+      subtree(c, c.a4(f), ns)
+      for (j in 0u64 until ns.len) {
+        val n = ns[j]
+        if (c.kindOf(n) == E_CALL && callCtx(c, k, f, n) == EC_BODY) {
+          val b = bindingNode(c, k, n, c.a0(n))
+          var sg = Bytes()
+          if (b != NONE && c.kindOf(b) == P_PARAM && c.a2(b) != NONE && c.kindOf(c.a2(b)) == T_APP) { storedSig(c, c.a2(b), sg) }
+          if (b != NONE && (c.kindOf(b) == S_VAL || c.kindOf(b) == S_VAR)) { storedSig(c, c.a1(b), sg) }
+          if (sg.len > 0u64) {
+            for (z in 0u64 until sigs.len) {
+              if (bytesEq(sigs[z], sg)) {
+                var m = Bytes()
+                m.append(b"fun ")
+                appendFunName(c, m, f)
+                m.append(b" is logic and cannot call partial fun Fn<")
+                m.append(sg)
+                m.append(b">$apply")
+                c.errorNode(n, m)
+                return
+              }
             }
           }
         }

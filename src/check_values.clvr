@@ -419,6 +419,8 @@ partial fun astValueRules(c: &mut Ctx, e: &mut Em, k: &Ck, dn: U32, n: U32) {
         }
       }
     }
+  } else if (nk == E_LAMBDA) {
+    lambdaMoveRule(c, e, k, n)
   } else if (nk == S_RET) {
     if (k.ancestorKind(c, n, E_LAMBDA) != NONE) {
       c.errorNode(n, b"non-local exit from a lambda: `return` cannot leave a lambda's body; its value is its last expression (SPEC-v3 §3.5)")
@@ -478,6 +480,26 @@ partial fun astValueRules(c: &mut Ctx, e: &mut Em, k: &Ck, dn: U32, n: U32) {
       storedRules(c, e, k, n)
     }
   } else if (nk == E_CALL) {
+    // `Map<K, V>()` / `Set<K>()`: the type arguments of the constructor
+    val tl = c.a2(n)
+    if ((c.symIs(c.a0(n), b"Map") || c.symIs(c.a0(n), b"Set")) && tl != NONE && c.listLen(tl) >= 1u64 && !bindsName(c, k, n, c.a0(n))) {
+      val kt = c.listAt(tl, 0u64)
+      if (kt != NONE && c.kindOf(kt) == T_NAMED && (c.symIs(c.a0(kt), b"U128") || c.symIs(c.a0(kt), b"I128"))) {
+        var m = Bytes()
+        m.append(b"not implemented yet: map and set keys of type ")
+        c.appendSym(m, c.a0(kt))
+        c.errorNode(n, m)
+        return
+      }
+      if (c.symIs(c.a0(n), b"Map") && c.listLen(tl) == 2u64 && c.kindOf(c.listAt(tl, 1u64)) == T_OPT) {
+        var m = Bytes()
+        m.append(b"not implemented yet: map values of type ")
+        appendTypeNode(c, m, c.listAt(tl, 1u64), 8u64)
+        m.append(b" (an optional value: wrap it in a record)")
+        c.errorNode(n, m)
+        return
+      }
+    }
     callTypeArgs(c, e, k, n)
   } else if (nk == S_FORIN) {
     val src = c.a1(n)
@@ -591,6 +613,28 @@ partial fun floatHasSuffix(c: &Ctx, n: U32): Bool {
     if (c.src[i] == 102u8) { return true }
   }
   false
+}
+
+// a lambda given to a template parameter that is not `once` runs any number of times: it
+// cannot move a captured heap value
+partial fun lambdaMoveRule(c: &mut Ctx, e: &mut Em, k: &Ck, lam: U32) {
+  val ft = lambdaFnType(c, e, k, lam)
+  if (ft == NONE || isOnceFnType(c, ft)) { return }
+  var cs = Buf<U32>()
+  capturesOf(c, k, lam, lam, cs)
+  for (i in 0u64 until cs.len) {
+    val x = cs[i]
+    if (useKind(c, e, k, x) == 2u8 && localIsHeap(c, e, k, x)) {
+      var m = Bytes()
+      m.append(b"this lambda moves ")
+      msgSym(c, m, c.a0(x))
+      m.append(b" into itself, so it can run only once: the function parameter must be `once ")
+      appendTypeNode(c, m, ft, 8u64)
+      m.append(b"` (SPEC-v3 §3.5)")
+      c.errorNode(lam, m)
+      return
+    }
+  }
 }
 
 // `val g: (A) -> R = { .. }`: what a stored function may capture
@@ -847,6 +891,15 @@ partial fun methodValueRules(c: &mut Ctx, e: &mut Em, k: &Ck, n: U32) {
   }
   val rt = quietType(c, e, 1000u64, recv, NONE)
   if (rt == TY_ERR || rt == TY_NEVER) { return }
+  if ((c.symIs(m0, b"encode") || c.symIs(m0, b"decode")) && (isIntTy(rt) || rt == TY_BOOL) && codecUserImpl(c, k, rt)) {
+    var m = Bytes()
+    msgSym(c, m, m0)
+    m.append(b" is a method of several traits ")
+    typeName(c, e, 100u64, m, rt)
+    m.append(b" implements (`Codec<Scale>` of the prelude and the program's `Codec` impl); name the trait")
+    c.errorNode(n, m)
+    return
+  }
   if (c.symIs(m0, b"fast") && rt == TY_F64) {
     c.errorNode(n, b"`fast()` converts an F32 to FastF32, found F64")
     return
@@ -997,6 +1050,22 @@ partial fun methodValueRules(c: &mut Ctx, e: &mut Em, k: &Ck, n: U32) {
       }
     }
   }
+}
+
+// does the program implement `Codec<M>` (M not the prelude's Scale) for the scalar type `t`?
+partial fun codecUserImpl(c: &mut Ctx, k: &Ck, t: U32): Bool {
+  var nm = Bytes()
+  if (t == TY_BOOL) { nm.append(b"Bool") } else { intName(nm, t) }
+  val h = c.internLit(nm)
+  for (i in 0u64 until k.decls.len) {
+    val d = k.decls[i]
+    if (c.kindOf(d) == D_IMPL && c.symIs(c.a0(d), b"Codec") && implHead(c, d) == h) {
+      var cnt = 0u64
+      val mk = implMarker(c, d, cnt)
+      if (mk != NONE && !c.symIs(mk, b"Scale")) { return true }
+    }
+  }
+  false
 }
 
 partial fun isOrderOp(op: U8): Bool = op == TK_LT || op == TK_GT || op == TK_LE || op == TK_GE

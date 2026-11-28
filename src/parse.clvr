@@ -423,6 +423,20 @@ partial fun pMember(c: &mut Ctx, d: U64, start: U64, recv: U32): U32 decreases (
     return c.node(E_TUPFIELD, start, recv, c.intLo[c.tv(j).toU64()].truncU32(), NONE)
   }
   val name = c.expectIdent(b"a field or method name after `.`")
+  if (c.peekK() == TK_LT && c.symIs(name, b"records") && c.looksTypeArgs(c.regs[R_POS])) {
+    // `X.records<R>(off, n)`: the type argument in n3
+    c.bump()
+    val old = c.setIgn(1u64)
+    var tas = Buf<U32>()
+    tas.push(pTypeArg(c, d - 1u64))
+    c.setIgn(old)
+    c.expectCloseAngle()
+    val args = pArgs(c, d - 1u64)
+    val mn = c.node(E_METHOD, start, recv, name, args)
+    val tl = c.makeList(tas)
+    c.setN3(mn, tl)
+    return mn
+  }
   if (c.peekK() == TK_LPAREN) {
     val args = pArgs(c, d - 1u64)
     val args2 = pTrailingLambda(c, d - 1u64, args)

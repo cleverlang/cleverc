@@ -1497,14 +1497,27 @@ partial fun xCopyFrom(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>
   if (anySec(secOf(c, e, d - 1u64, c.a1(c.listAt(c.a2(n), 0u64)))) && (secOf(c, e, d - 1u64, c.a0(n)) & SEC_ELEMS) == 0u8) {
     secReject(c, n, b"no leak by typing", b"secret memory copied into public memory")
   }
+  // the destination first, then the source (the reference's order; the destination is made
+  // unique before the source's pointer is taken)
   var pre = Bytes()
-  var sp = Bytes()
-  var sl = Bytes()
-  val se = elemPlace(c, e, d - 1u64, c.a1(c.listAt(c.a2(n), 0u64)), false, pre, sp, sl)
   var dp = Bytes()
   var dl = Bytes()
   val de = elemPlace(c, e, d - 1u64, c.a0(n), true, pre, dp, dl)
+  var sp = Bytes()
+  var sl = Bytes()
+  val src = c.a1(c.listAt(c.a2(n), 0u64))
+  val se = elemPlace(c, e, d - 1u64, src, false, pre, sp, sl)
   if (se == TY_ERR || de == TY_ERR) { return TY_ERR }
+  if (se == de && isSubView(c, c.a0(n)) && isSubView(c, src)) {
+    // two views (of one root): the overlap check, before the length check
+    var dvp = Bytes()
+    var dvn = Bytes()
+    viewRange(e, de, dp, dl, dvp, dvn)
+    var svp = Bytes()
+    var svn = Bytes()
+    viewRange(e, se, sp, sl, svp, svn)
+    overlapCheck(e, dvp, dvn, svp, svn, pre)
+  }
   if (se != de) {
     mismatch(c, e, n, de, se)
     return TY_ERR
@@ -1537,8 +1550,15 @@ partial fun xCopyFrom(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>
 // a `&mut` buffer argument that is a view (`X.sub(o, k)`), an array or a chunk view: copied
 // into a temporary buffer (in `pre`), passed, and copied back after the call (in `post`);
 // its length cannot change and nothing else can see it during the call. The argument
-// expression into `argv`; false when `a` is not such an argument.
-partial fun mutViewArg(c: &mut Ctx, e: &mut Em, d: U64, a: U32, pt: U32, wr: Bool, pre: &mut Buf<U8>, argv: &mut Buf<U8>, post: &mut Buf<U8>): Bool decreases (d) {
+// expression into `argv`; false when `a` is not such an argument. A `&` view (`wr` false) is
+// copied in only. For a view `X.sub(o, k)`, its data pointer and its length in bytes go to
+// `vp` and `vn` (the overlap checks of the call).
+partial fun mutViewArg(c: &mut Ctx, e: &mut Em, d: U64, a: U32, pt: U32, wr: Bool, pre: &mut Buf<U8>, argv: &mut Buf<U8>, post: &mut Buf<U8>, vp: &mut Buf<U8>, vn: &mut Buf<U8>): Bool decreases (d) {
+  if (isRecordsView(c, a) && e.isBufLike(pt)) {
+    // `X.records<R>(o, n)` (emit_records.clvr)
+    recordsArg(c, e, d - 1u64, a, pt, wr, pre, argv, post, vp, vn)
+    return true
+  }
   if (e.tk(pt) == K_ARRAY && (e.isChunkIdent(c, a) || isSubView(c, a)) && !isHeap(c, e, d - 1u64, e.ta(pt))) {
     // a chunk / view passed as `&mut Array<T, N>` (or `&Array<T, N>`): copied into an array
     // (and back)
@@ -1550,6 +1570,7 @@ partial fun mutViewArg(c: &mut Ctx, e: &mut Em, d: U64, a: U32, pt: U32, wr: Boo
       mismatch(c, e, a, pt, got)
       return true
     }
+    if (isSubView(c, a)) { viewRange(e, got, p, ln, vp, vn) }
     ensureType(c, e, d - 1u64, pt)
     val k = e.newTmp()
     pre.append(b"if (")
@@ -1591,12 +1612,13 @@ partial fun mutViewArg(c: &mut Ctx, e: &mut Em, d: U64, a: U32, pt: U32, wr: Boo
   if (isHeap(c, e, d - 1u64, el)) { return false }
   var p = Bytes()
   var ln = Bytes()
-  val got = elemPlace(c, e, d - 1u64, a, true, pre, p, ln)
+  val got = elemPlace(c, e, d - 1u64, a, wr, pre, p, ln)
   if (got == TY_ERR) { return true }
   if (got != el) {
     mismatch(c, e, a, pt, got)
     return true
   }
+  if (isSubView(c, a)) { viewRange(e, el, p, ln, vp, vn) }
   ensureHeapHelpers(c, e, d - 1u64, pt)
   val k = e.newTmp()
   pre.append(b"clv_buf *")
@@ -1613,6 +1635,7 @@ partial fun mutViewArg(c: &mut Ctx, e: &mut Em, d: U64, a: U32, pt: U32, wr: Boo
   argv.append(b"&")
   cTmp(argv, k)
   argv.append(b"v")
+  if (!wr) { return true }
   post.append(b"if (")
   post.append(ln)
   post.append(b") memcpy(")
@@ -1625,6 +1648,64 @@ partial fun mutViewArg(c: &mut Ctx, e: &mut Em, d: U64, a: U32, pt: U32, wr: Boo
   e.cType(post, el)
   post.append(b")); ")
   true
+}
+
+// the range of a view (data pointer `p`, `ln` elements of type `el`) into `vp`, `vn` (bytes)
+partial fun viewRange(e: &Em, el: U32, p: &Bytes, ln: &Bytes, vp: &mut Buf<U8>, vn: &mut Buf<U8>) {
+  vp.append(p)
+  vn.append(b"(")
+  vn.append(ln)
+  vn.append(b" * sizeof(")
+  e.cType(vn, el)
+  vn.append(b"))")
+}
+
+// does a call with arguments `slots` borrow two views `X.sub(o, k)`, one of them `&mut`?
+partial fun needsViewChecks(c: &mut Ctx, params: U32, slots: &Buf<U32>): Bool {
+  var n = 0u64
+  var anyMut = false
+  for (i in 0u64 until slots.len) {
+    if (i < c.listLen(params) && slots[i] != NONE && isRangeView(c, slots[i])) {
+      val mode = c.a1(c.listAt(params, i))
+      if (mode != 0u32) { n = n + 1u64 }
+      if (mode == 2u32) { anyMut = true }
+    }
+  }
+  n >= 2u64 && anyMut
+}
+
+// the overlap checks of the views borrowed by one call (pointers `vps`, byte lengths `vns`,
+// `&mut` flags `vws`), the pairs in argument order, `&` with `&` never
+partial fun viewChecks(e: &mut Em, vps: &Buf<Bytes>, vns: &Buf<Bytes>, vws: &Buf<U8>, out: &mut Buf<U8>) {
+  for (i in 0u64 until vps.len) {
+    for (j in i + 1u64 until vps.len) {
+      if (vws[i] != 0u8 || vws[j] != 0u8) { overlapCheck(e, vps[i], vns[i], vps[j], vns[j], out) }
+    }
+  }
+}
+
+// `if (overlap) trap`: the overlap check of two range views of one root (SPEC-v2 4.2), given
+// their data pointers and byte lengths; empty views never overlap. Different roots never
+// overlap either: their pointers are in different blocks.
+partial fun overlapCheck(e: &mut Em, p1: &Bytes, n1: &Bytes, p2: &Bytes, n2: &Bytes, out: &mut Buf<U8>) {
+  ensureTrapText(e)
+  out.append(b"if (CLV_UNLIKELY(")
+  out.append(n1)
+  out.append(b" && ")
+  out.append(n2)
+  out.append(b" && ")
+  out.append(p1)
+  out.append(b" < ")
+  out.append(p2)
+  out.append(b" + ")
+  out.append(n2)
+  out.append(b" && ")
+  out.append(p2)
+  out.append(b" < ")
+  out.append(p1)
+  out.append(b" + ")
+  out.append(n1)
+  out.append(b")) clv_trap_text(\"overlapping borrows\"); ")
 }
 
 // `a.sub(o, k)` of an array, read: a buffer holding a copy of the elements

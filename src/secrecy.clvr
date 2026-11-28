@@ -339,7 +339,7 @@ partial fun placeRoot(c: &mut Ctx, n: U32, depth: U64): U32 decreases (depth) {
   val k = c.kindOf(n)
   if (k == E_IDENT) { return c.a0(n) }
   if (k == E_INDEX || k == E_FIELD || k == E_TUPFIELD) { return placeRoot(c, c.a0(n), depth - 1u64) }
-  if (isSubView(c, n)) { return placeRoot(c, c.a0(n), depth - 1u64) }
+  if (isRangeView(c, n)) { return placeRoot(c, c.a0(n), depth - 1u64) }
   NONE
 }
 
@@ -352,7 +352,7 @@ partial fun checkCallBorrows(c: &mut Ctx, e: &mut Em, n: U32, callee: U32, slots
       if (r != NONE && e.findLocal(r) != NONE.toU64() && e.tk(e.lTy[e.findLocal(r)]) != K_FN) {
         for (j in 0u64 until slots.len) {
           if (j != i && slots[j] != NONE && modes[j] != 0u32 && placeRoot(c, slots[j], 16u64) == r &&
-              !(isSubView(c, slots[i]) && isSubView(c, slots[j]))) {
+              !(isRangeView(c, slots[i]) && isRangeView(c, slots[j]))) {
             var m = Bytes()
             m.append(b"`")
             c.appendSym(m, r)

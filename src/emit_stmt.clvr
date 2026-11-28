@@ -1064,28 +1064,35 @@ partial fun xChunks(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>):
       decls.append(dynK)
       decls.append(b"; if (CLV_UNLIKELY(")
       cLocal(c, decls, cid, name)
-      decls.append(b"_k == 0)) clv_trap(CLV_T_BOUNDS);\n")
+      decls.append(b"_k == 0)) clv_trap(CLV_T_DIV);\n")
+      // len / k + (len % k != 0): no overflow for any k
       cnt.append(b"(")
       cLocal(c, cnt, cid, name)
-      cnt.append(b"_n + ")
+      cnt.append(b"_n / ")
       cLocal(c, cnt, cid, name)
-      cnt.append(b"_k - 1) / ")
+      cnt.append(b"_k + (")
       cLocal(c, cnt, cid, name)
-      cnt.append(b"_k")
+      cnt.append(b"_n % ")
+      cLocal(c, cnt, cid, name)
+      cnt.append(b"_k != 0))")
     } else {
       cLocal(c, cnt, cid, name)
       cnt.append(b"_n / ")
       appendU64(cnt, nsz)
     }
+    // `chunks(k)` sources: each source's count right after it (ParOutline's order: a later
+    // source's traps come after an earlier count mismatch)
+    var cto = Bytes()
     if (j == 0u64) {
-      count.append(b"uint64_t n_ = ")
-      count.append(cnt)
-      count.append(b";\n")
+      cto.append(b"uint64_t n_ = ")
+      cto.append(cnt)
+      cto.append(b";\n")
     } else {
-      count.append(b"if (")
-      count.append(cnt)
-      count.append(b" != n_) clv_trap(CLV_T_BOUNDS);\n")
+      cto.append(b"if (")
+      cto.append(cnt)
+      cto.append(b" != n_) clv_trap(CLV_T_BOUNDS);\n")
     }
+    if (isDyn) { decls.append(cto) } else { count.append(cto) }
   }
   out.append(decls)
   out.append(count)

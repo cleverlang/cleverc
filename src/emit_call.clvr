@@ -370,6 +370,12 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
     if (slots[i] != NONE && !c.isTrivial(slots[i])) { nontrivial = nontrivial + 1u64 }
   }
   var hoist = nontrivial >= 2u64
+  // two range views borrowed, one `&mut`: overlap checks after the arguments (all hoisted)
+  val checkViews = needsViewChecks(c, params, slots)
+  if (checkViews) { hoist = true }
+  var vps = Buf<Bytes>()
+  var vns = Buf<Bytes>()
+  var vws = Buf<U8>()
   // a default may use the earlier parameters: then every argument is bound to a local named
   // like its parameter
   var useLocals = false
@@ -414,6 +420,8 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
     val i = ord[oi]
     var argv = Bytes()
     var nargs = 0u64
+    var vp = Bytes()
+    var vn = Bytes()
     val p = c.listAt(params, i)
     val pt = paramTy(c, e, d - 1u64, decl, tl, i)
     var a = slots[i]
@@ -450,8 +458,13 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
         e.lTy.push(pt)
         e.lMode.push(if (byPtr) (if (mode == 2u32) LM_MUT else LM_REF) else LM_VAL)
         e.lCid.push(cid)
-      } else if ((mode == 2u32 || (mode == 1u32 && e.tk(pt) == K_ARRAY && isSubView(c, a))) && mutViewArg(c, e, d - 1u64, a, pt, mode == 2u32, pre, argv, post)) {
+      } else if ((mode == 2u32 || (mode == 1u32 && (e.tk(pt) == K_ARRAY || checkViews) && isRangeView(c, a))) && mutViewArg(c, e, d - 1u64, a, pt, mode == 2u32, pre, argv, post, vp, vn)) {
         // copied in and out
+        if (vp.len > 0u64) {
+          vps.push(vp)
+          vns.push(vn)
+          vws.push(if (mode == 2u32) 1u8 else 0u8)
+        }
       } else if (mode != 0u32 || e.isCap(pt)) {
         var pv = Bytes()
         xPtr(c, e, d - 1u64, a, pt, pv, pre, mode == 2u32)
@@ -476,6 +489,7 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
     }
     pieces[i] = argv
   }
+  viewChecks(e, vps, vns, vws, pre)
   for (i in 0u64 until np) {
     if (pieces[i].len > 0u64) {
       if (nargs > 0u64) { argv.append(b", ") }

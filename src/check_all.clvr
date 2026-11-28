@@ -482,6 +482,7 @@ partial fun ckWalkInstance(c: &mut Ctx, e: &mut Em, k: &mut Ck, fi: U32) {
 }
 
 partial fun ckWalkStmts(c: &mut Ctx, e: &mut Em, k: &mut Ck, d: U64, l: U32) decreases (d) {
+  if (d == 0u64) { return }
   for (i in 0u64 until c.listLen(l)) {
     if (c.regs[R_NERR] != 0u64) { return }
     ckWalkStmt(c, e, k, d - 1u64, c.listAt(l, i))
@@ -502,7 +503,7 @@ partial fun ckLocalType(c: &mut Ctx, e: &mut Em, d: U64, s: U32): U32 {
 }
 
 partial fun ckWalkStmt(c: &mut Ctx, e: &mut Em, k: &mut Ck, d: U64, s: U32) decreases (d) {
-  if (s == NONE) { return }
+  if (s == NONE || d < 2u64) { return }
   val sk = c.kindOf(s)
   if (sk == S_VAL || sk == S_VAR) {
     ckHook(c, e, k, s)
@@ -583,7 +584,7 @@ partial fun ckWalkStmt(c: &mut Ctx, e: &mut Em, k: &mut Ck, d: U64, s: U32) decr
 }
 
 partial fun ckWalkExpr(c: &mut Ctx, e: &mut Em, k: &mut Ck, d: U64, n: U32) decreases (d) {
-  if (n == NONE || c.regs[R_NERR] != 0u64) { return }
+  if (n == NONE || c.regs[R_NERR] != 0u64 || d < 2u64) { return }
   val nk = c.kindOf(n)
   if (nk == S_VAL || nk == S_VAR || nk == S_VALTUP || nk == S_FOR || nk == S_WHILE || nk == S_FORIN || nk == S_CHUNKS) {
     ckWalkStmt(c, e, k, d - 1u64, n)

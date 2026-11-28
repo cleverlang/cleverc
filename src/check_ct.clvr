@@ -191,6 +191,10 @@ partial fun constTy(c: &Ctx, cd: U32): U32 {
 }
 
 partial fun cvBin(c: &mut Ctx, e: &mut Em, v: &mut Cv, d: U64, n: U32, want: U32): U64 decreases (d) {
+  if (d == 0u64) {
+    v.stop(3u64)
+    return 0u64
+  }
   val op = c.a0(n).truncU8()
   val l = c.a1(n)
   val r = c.a2(n)
@@ -272,6 +276,10 @@ partial fun cvBin(c: &mut Ctx, e: &mut Em, v: &mut Cv, d: U64, n: U32, want: U32
 }
 
 partial fun cvCall(c: &mut Ctx, e: &mut Em, v: &mut Cv, d: U64, n: U32): U64 decreases (d) {
+  if (d == 0u64) {
+    v.stop(3u64)
+    return 0u64
+  }
   val f = tabGet(e.symFun, c.a0(n))
   if (f == NONE || c.kindOf(f) != D_FUN || c.a4(f) == NONE || c.listLen(c.a5(f)) > 0u64 || c.a1(f) != NONE) {
     v.stop(3u64)
@@ -357,6 +365,10 @@ partial fun hasExit(c: &Ctx, body: U32): Bool {
 }
 
 partial fun cvStmts(c: &mut Ctx, e: &mut Em, v: &mut Cv, d: U64, l: U32, want: U32): U64 decreases (d) {
+  if (d == 0u64) {
+    v.stop(3u64)
+    return 0u64
+  }
   var last = 0u64
   v.regs[CV_TY] = TY_UNIT.toU64()
   val m = c.listLen(l)

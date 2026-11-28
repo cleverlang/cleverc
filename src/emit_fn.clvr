@@ -40,8 +40,13 @@ partial fun fnSignature(c: &mut Ctx, e: &mut Em, d: U64, fi: U32, out: &mut Buf<
         cLocal(c, out, cid, s)
         val ek = if (i < kinds.len) kinds[i] else 0u8
         if (declare && ext && ek != 0u8) {
-          // the extended ABI (emit_range.clvr): the data pointer and the length come along
+          // the extended ABI (emit_range.clvr): the data pointer and the length come along. A
+          // pure view is reached only through that pointer and the borrow rules (with the
+          // run-time overlap check of two sub-views) keep every other argument's memory apart
+          // from it: `restrict`, as the reference's views
+          val pure = c.regs[R_QUIET] == 0u64 && extPure(c, e, d - 1u64, fi, i)
           out.append(if (ek == 1u8) b", const uint8_t *" else b", uint8_t *")
+          if (pure) { out.append(b"restrict ") }
           cLocal(c, out, cid, s)
           out.append(b"_d, uint64_t ")
           cLocal(c, out, cid, s)

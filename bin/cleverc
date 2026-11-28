@@ -307,7 +307,13 @@ case "$cmd" in
         tr '\n' '\0' < "$tmp/jobs.sh" | xargs -0 -n1 -P "$(sysctl -n hw.ncpu 2>/dev/null || nproc)" sh -c
       fi
       # (ThinLTO reports a small constant loop it could not unroll fully as a warning: benign)
-      st=0; $CC $CFLAGS $objs $links -o "$out" 2> "$tmp/link.err" || st=$?
+      # ThinLTO's cache of optimized modules: a link after a small edit reuses the unchanged ones
+      ltoc=""
+      case " $CFLAGS " in *" -flto=thin "*)
+        mkdir -p "$cache/lto"
+        if [ "$(uname)" = Darwin ]; then ltoc="-Wl,-cache_path_lto,$cache/lto"; else ltoc="-Wl,--thinlto-cache-dir=$cache/lto"; fi;;
+      esac
+      st=0; $CC $CFLAGS $objs $links $ltoc -o "$out" 2> "$tmp/link.err" || st=$?
       grep -v 'loop not unrolled' "$tmp/link.err" >&2 || true
       [ $st = 0 ] || exit $st
       [ -n "$CLEVERC_KEEP_C" ] && { mkdir -p "$CLEVERC_KEEP_C"; cp "$tmp"/*.c "$tmp"/*.h "$CLEVERC_KEEP_C"/; }

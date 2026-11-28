@@ -302,9 +302,15 @@ partial fun xField(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut
   }
   if (e.isBufRepr(bt) && f == S_len) {
     var x = Bytes()
-    x.append(b"clv_len(")
-    x.append(b)
-    x.append(b")")
+    val cb = cachedBuf(c, e, base)
+    if (cb != NONE) {
+      cLocal(c, x, cb, c.a0(base))
+      x.append(b"_n")
+    } else {
+      x.append(b"clv_len(")
+      x.append(b)
+      x.append(b")")
+    }
     wrapPre(out, pre, x)
     e.setPlace(false)
     return TY_U64
@@ -410,7 +416,20 @@ partial fun xIndex(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>): 
   if (!isIntTy(it) && it != TY_ERR) { c.errorNode(idx, b"an index must be an integer") }
   var x = Bytes()
   var el = TY_ERR
-  if (e.isBufLike(bt)) {
+  val cb = cachedBuf(c, e, base)
+  if (e.isBufLike(bt) && cb != NONE) {
+    el = e.bufElem(bt)
+    ensureType(c, e, d - 1u64, el)
+    x.append(b"CLV_ATN(")
+    e.cType(x, el)
+    x.append(b", ")
+    cLocal(c, x, cb, c.a0(base))
+    x.append(b"_d, ")
+    cLocal(c, x, cb, c.a0(base))
+    x.append(b"_n, (uint64_t)(")
+    x.append(iv)
+    x.append(b"))")
+  } else if (e.isBufLike(bt)) {
     el = e.bufElem(bt)
     ensureType(c, e, d - 1u64, el)
     x.append(b"CLV_AT(")

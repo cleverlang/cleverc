@@ -58,7 +58,13 @@ data Em(
   val lMoved: Buf<U32>,
   val lAsg: Buf<U32>,
   val fnMark: Buf<U32>,
-  val fiMark: Buf<U32>
+  val fiMark: Buf<U32>,
+  val cfTab: Buf<U32>,
+  val cfS: Buf<U64>,
+  val cfE: Buf<U64>,
+  val cfTxt: Bytes,
+  val cfNode: Buf<U32>,
+  val cacheCid: Buf<U32>
 )
 
 // emitter registers
@@ -101,7 +107,8 @@ partial fun newEm(): Em {
     Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Bytes(), Bytes(), Bytes(), Bytes(),
     Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(),
     Buf<U64>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(),
-    Buf<U64>(), Buf<U32>(), Buf<U32>(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>())
+    Buf<U64>(), Buf<U32>(), Buf<U32>(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(),
+    Buf<U32>(), Buf<U64>(), Buf<U64>(), Bytes(), Buf<U32>(), Buf<U32>())
 }
 
 // ---- symbol-indexed tables -------------------------------------------------------------------

@@ -615,6 +615,12 @@ partial fun xBufMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, want: U3
     e.setPlace(false)
     return rt
   }
+  if (m == S_len && na == 0u64 && cachedBuf(c, e, recv) != NONE && e.isBufLike(t)) {
+    cLocal(c, out, cachedBuf(c, e, recv), c.a0(recv))
+    out.append(b"_n")
+    e.setPlace(false)
+    return TY_U64
+  }
   if (m == S_len && na == 0u64) {
     var pre = Bytes()
     var b = Bytes()
@@ -830,6 +836,25 @@ partial fun xBufMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, want: U3
     appendU64(nb, wbits / 8u64)
     nb.append(b", ")
     appendU64(nb, wbe)
+    if (wkind == 1u64 && cachedBuf(c, e, recv) != NONE && t == TY_BYTES) {
+      // a word load of a shared buffer parameter: its cached data and length
+      val cb = cachedBuf(c, e, recv)
+      var off = Bytes()
+      if (na >= 1u64) { xVal(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), TY_U64, off) }
+      out.append(b"((")
+      e.cType(out, wt)
+      out.append(b")clv_ldwn(")
+      cLocal(c, out, cb, c.a0(recv))
+      out.append(b"_d, ")
+      cLocal(c, out, cb, c.a0(recv))
+      out.append(b"_n, ")
+      out.append(off)
+      out.append(b", ")
+      out.append(nb)
+      out.append(b"))")
+      e.setPlace(false)
+      return wt
+    }
     if (wkind == 1u64 || wkind == 2u64) {
       var pre = Bytes()
       var b = Bytes()

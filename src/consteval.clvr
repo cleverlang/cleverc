@@ -23,6 +23,7 @@ partial fun newCev(): Cev {
   regs.push(0u64)
   regs.push(0u64)
   regs.push(50000000u64)
+  regs.push(0u64)
   Cev(Buf<U128>(), Buf<U32>(), Buf<U64>(), regs)
 }
 
@@ -142,6 +143,11 @@ partial fun cevExpr(c: &mut Ctx, e: &mut Em, v: &mut Cev, d: U64, n: U32): U64 d
     return 0u64
   }
   v.regs[CR_STEPS] = v.regs[CR_STEPS] - 1u64
+  // an arena cap (the folding of constants in emit_cfold.clvr sets regs[3])
+  if (v.regs[3] != 0u64 && v.ar.len > v.regs[3]) {
+    v.fail()
+    return 0u64
+  }
   val k = c.kindOf(n)
   if (k == E_INT) {
     val id = c.a0(n).toU64()
@@ -365,6 +371,12 @@ partial fun cevBin(c: &mut Ctx, e: &mut Em, v: &mut Cev, d: U64, n: U32): U64 de
 partial fun cevMethod(c: &mut Ctx, e: &mut Em, v: &mut Cev, d: U64, n: U32): U64 decreases (d) {
   val m = c.a1(n)
   val margs = c.a2(n)
+  // `X.f(..)` of a module instance (or a bound instance parameter): the function `X$f`
+  val r0 = c.a0(n)
+  if (c.kindOf(r0) == E_IDENT && v.lookup(c.a0(r0)) == NONE.toU64() && tabGet(e.symConst, c.a0(r0)) == NONE) {
+    val qs = c.symJoin(c.a0(r0), 36u8, m)
+    if (tabGet(e.symFun, qs) != NONE) { return cevCallSym(c, e, v, d - 1u64, qs, margs) }
+  }
   if ((m == S_push || c.symIs(m, b"append")) && c.listLen(margs) == 1u64) {
     // a buffer (an aggregate of bytes) grown in place
     val b = cevExpr(c, e, v, d - 1u64, c.a0(n))
@@ -403,8 +415,14 @@ partial fun cevMethod(c: &mut Ctx, e: &mut Em, v: &mut Cev, d: U64, n: U32): U64
 }
 
 partial fun cevCall(c: &mut Ctx, e: &mut Em, v: &mut Cev, d: U64, n: U32): U64 decreases (d) {
-  val s = c.a0(n)
-  val args = c.a1(n)
+  if (d == 0u64) {
+    v.fail()
+    return 0u64
+  }
+  cevCallSym(c, e, v, d - 1u64, c.a0(n), c.a1(n))
+}
+
+partial fun cevCallSym(c: &mut Ctx, e: &mut Em, v: &mut Cev, d: U64, s: U32, args: U32): U64 decreases (d) {
   val na = c.listLen(args)
   var vals = Buf<U64>()
   for (i in 0u64 until na) { vals.push(cevExpr(c, e, v, d - 1u64, c.a1(c.listAt(args, i)))) }

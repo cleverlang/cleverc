@@ -77,8 +77,31 @@ partial fun laneCount(c: &mut Ctx, e: &mut Em, d: U64, n: U32): U64 {
   constInt(c, e, d - 1u64, n)
 }
 
-// `typedef struct { T l[N]; } clv_tK;`
+// `typedef union { T l[N]; vT v; } clv_tK;`: the lanes, and the same bytes as a clang vector
+// type (aligned as the lanes, so the layout is the struct's) that element-wise operations use
+// (`vecMap`); a lane count that is not a power of two keeps `typedef struct { T l[N]; }`
 partial fun vecTypedef(e: &Em, t: U32, td: &mut Buf<U8>) {
+  if (vecNative(e, t)) {
+    val lb = intBits(e.vLane(t)) / 8u64
+    td.append(b"typedef ")
+    e.cType(td, e.vLane(t))
+    td.append(b" ")
+    e.cType(td, t)
+    td.append(b"_v __attribute__((vector_size(")
+    appendU64(td, lb * e.vN(t))
+    td.append(b"), aligned(")
+    appendU64(td, lb)
+    td.append(b")));\ntypedef union { ")
+    e.cType(td, e.vLane(t))
+    td.append(b" l[")
+    appendU64(td, e.vN(t))
+    td.append(b"]; ")
+    e.cType(td, t)
+    td.append(b"_v v; } ")
+    e.cType(td, t)
+    td.append(b";\n")
+    return
+  }
   td.append(b"typedef struct { ")
   e.cType(td, e.vLane(t))
   td.append(b" l[")
@@ -86,6 +109,16 @@ partial fun vecTypedef(e: &Em, t: U32, td: &mut Buf<U8>) {
   td.append(b"]; } ")
   e.cType(td, t)
   td.append(b";\n")
+}
+
+// does vector type `t` have the clang vector view (unsigned integer lanes, a power-of-two
+// count of at least 2, at most 64 bytes)?
+partial fun vecNative(e: &Em, t: U32): Bool {
+  val lane = e.vLane(t)
+  val n = e.vN(t)
+  if (!isUnsignedTy(lane) || lane == TY_U128) { return false }
+  val bytes = intBits(lane) / 8u64 * n
+  n >= 2u64 && (n & (n - 1u64)) == 0u64 && bytes >= 8u64 && bytes <= 64u64
 }
 
 // C names of the lane types: unsigned, signed, a wider unsigned for products / shifts
@@ -344,6 +377,110 @@ partial fun vecMap(e: &mut Em, op: U64, rt: U32, bits: U64, a: &Bytes, aVec: Boo
   var lc = Bytes()
   lc.append(cc)
   if (cVec) { lc.append(b".l[i_]") }
+  // element-wise on the clang vector view: one vector expression
+  val scalarB = !bVec && (op == VO_SHL || op == VO_SHR || op == VO_ROTL || op == VO_ROTR)
+  val binOp = op == VO_ADD || op == VO_SUB || op == VO_AND || op == VO_OR || op == VO_XOR || op == VO_MUL
+  // unsigned min / max / saturating add, sub and the comparisons (all-ones masks) of clang's
+  // element-wise builtins and vector operators
+  val fnOp = op == VO_MIN || op == VO_MAX || op == VO_ADDSAT || op == VO_SUBSAT
+  val cmpOp = op == VO_EQ || op == VO_LT
+  if (vecNative(e, rt) && aVec && (((binOp || fnOp || cmpOp) && bVec) || op == VO_NOT || scalarB || ((op == VO_EOR3 || op == VO_BCAX || op == VO_BLEND) && bVec && cVec))) {
+    var va = Bytes()
+    va.append(a)
+    va.append(b".v")
+    var vb = Bytes()
+    vb.append(b)
+    if (bVec) { vb.append(b".v") }
+    var vc = Bytes()
+    vc.append(cc)
+    if (cVec) { vc.append(b".v") }
+    var mask = Bytes()
+    appendU64(mask, bits - 1u64)
+    out.append(b"({ ")
+    out.append(pre)
+    e.cType(out, rt)
+    out.append(b" r_; r_.v = ")
+    if (binOp) {
+      out.append(va)
+      out.append(if (op == VO_ADD) b" + " else if (op == VO_SUB) b" - " else if (op == VO_AND) b" & " else if (op == VO_OR) b" | " else if (op == VO_XOR) b" ^ " else b" * ")
+      out.append(vb)
+    } else if (fnOp) {
+      out.append(if (op == VO_MIN) b"__builtin_elementwise_min(" else if (op == VO_MAX) b"__builtin_elementwise_max(" else if (op == VO_ADDSAT) b"__builtin_elementwise_add_sat(" else b"__builtin_elementwise_sub_sat(")
+      out.append(va)
+      out.append(b", ")
+      out.append(vb)
+      out.append(b")")
+    } else if (cmpOp) {
+      out.append(b"(")
+      e.cType(out, rt)
+      out.append(b"_v)(")
+      out.append(va)
+      out.append(if (op == VO_EQ) b" == " else b" < ")
+      out.append(vb)
+      out.append(b")")
+    } else if (op == VO_BLEND) {
+      // a: the mask, b: the first, cc: the second
+      out.append(b"(")
+      out.append(va)
+      out.append(b" & ")
+      out.append(vb)
+      out.append(b") | (~")
+      out.append(va)
+      out.append(b" & ")
+      out.append(vc)
+      out.append(b")")
+    } else if (op == VO_NOT) {
+      out.append(b"~")
+      out.append(va)
+    } else if (op == VO_EOR3) {
+      out.append(va)
+      out.append(b" ^ ")
+      out.append(vb)
+      out.append(b" ^ ")
+      out.append(vc)
+    } else if (op == VO_BCAX) {
+      out.append(va)
+      out.append(b" ^ (")
+      out.append(vb)
+      out.append(b" & ~")
+      out.append(vc)
+      out.append(b")")
+    } else if (op == VO_SHL || op == VO_SHR) {
+      out.append(va)
+      out.append(if (op == VO_SHL) b" << (" else b" >> (")
+      e.cType(out, e.vLane(rt))
+      out.append(b")((")
+      out.append(vb)
+      out.append(b") & ")
+      out.append(mask)
+      out.append(b")")
+    } else {
+      // a rotation by k: (x << k) | (x >> (bits - k)), both amounts mod bits
+      out.append(b"(")
+      out.append(va)
+      out.append(if (op == VO_ROTL) b" << (" else b" >> (")
+      e.cType(out, e.vLane(rt))
+      out.append(b")((")
+      out.append(vb)
+      out.append(b") & ")
+      out.append(mask)
+      out.append(b")) | (")
+      out.append(va)
+      out.append(if (op == VO_ROTL) b" >> (" else b" << (")
+      e.cType(out, e.vLane(rt))
+      out.append(b")((")
+      appendU64(out, bits)
+      out.append(b" - ((")
+      out.append(vb)
+      out.append(b") & ")
+      out.append(mask)
+      out.append(b")) & ")
+      out.append(mask)
+      out.append(b"))")
+    }
+    out.append(b"; r_; })")
+    return
+  }
   out.append(b"({ ")
   out.append(pre)
   e.cType(out, rt)

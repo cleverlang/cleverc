@@ -18,7 +18,8 @@
 #                                         the AArch64 code check of its secret functions
 # Lean: CLEVER (the Lean `clever` binary).
 # Environment: CLEVERC_CORE (core binary), CLEVER_RUNTIME (runtime/ dir of cleverlang),
-#   CC (default clang), CFLAGS (default -O2), CLEVERC_CACHE (default ~/.cache/cleverc).
+#   CC (default clang), CFLAGS (default -O2), CLEVERC_CACHE (default ~/.cache/cleverc),
+#   CLEVERC_LTO (default 1: `build` links its units with ThinLTO; 0: off).
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
 CORE=${CLEVERC_CORE:-$here/out/stage1/cleverc-core}
@@ -283,6 +284,9 @@ case "$cmd" in
     trap 'rm -rf "$tmp"' EXIT
     trel=$(printf '%s' "$tmp" | sed 's|^/||')
     if [ "$cmd" = build ]; then
+      # ThinLTO across the units (CLEVERC_LTO=0: off): cross-file inlining, as the reference's
+      # single C file gets
+      [ "${CLEVERC_LTO:-1}" != 0 ] && CFLAGS="$CFLAGS -flto=thin"
       (cd / && "$CORE" split $stdopt $files -o "$trel/") || exit $?
       cache=${CLEVERC_CACHE:-$HOME/.cache/cleverc}
       mkdir -p "$cache"
@@ -298,7 +302,10 @@ case "$cmd" in
       if [ -s "$tmp/jobs.sh" ]; then
         tr '\n' '\0' < "$tmp/jobs.sh" | xargs -0 -n1 -P "$(sysctl -n hw.ncpu 2>/dev/null || nproc)" sh -c
       fi
-      $CC $CFLAGS $objs $links -o "$out"
+      # (ThinLTO reports a small constant loop it could not unroll fully as a warning: benign)
+      st=0; $CC $CFLAGS $objs $links -o "$out" 2> "$tmp/link.err" || st=$?
+      grep -v 'loop not unrolled' "$tmp/link.err" >&2 || true
+      [ $st = 0 ] || exit $st
       [ -n "$CLEVERC_KEEP_C" ] && { mkdir -p "$CLEVERC_KEEP_C"; cp "$tmp"/*.c "$tmp"/*.h "$CLEVERC_KEEP_C"/; }
     else
       sub=c; extra=""

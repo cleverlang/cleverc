@@ -477,6 +477,13 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
         e.lTy.push(pt)
         e.lMode.push(if (byPtr) (if (mode == 2u32) LM_MUT else LM_REF) else LM_VAL)
         e.lCid.push(cid)
+      } else if (mode != 0u32 && wholeSliceArg(c, e, d - 1u64, a, c.a2(p), pt, mode == 2u32, pre, argv, vp, vn)) {
+        // `X.sub(0, X.len)` for a `Slice` parameter: X itself (no copy)
+        if (vp.len > 0u64) {
+          vps.push(vp)
+          vns.push(vn)
+          vws.push(if (mode == 2u32) 1u8 else 0u8)
+        }
       } else if ((mode == 2u32 || (mode == 1u32 && (e.tk(pt) == K_ARRAY || checkViews) && isRangeView(c, a))) && mutViewArg(c, e, d - 1u64, a, pt, mode == 2u32, pre, argv, post, vp, vn)) {
         // copied in and out
         if (vp.len > 0u64) {
@@ -1048,6 +1055,35 @@ partial fun xIntrinsic(c: &mut Ctx, e: &mut Em, d: U64, n: U32, s: U32, args: U3
     val tt = e.tyIntern(c, K_TUPLE, tl, NONE)
     ensureType(c, e, d - 1u64, tt)
     var x = Bytes()
+    if (ta == TY_U64 || ta == TY_U32) {
+      // clang's carry builtins: one adcs / sbcs per word in a chain
+      val ty = if (ta == TY_U64) b"unsigned long long" else b"unsigned int"
+      x.append(b"({ ")
+      x.append(ty)
+      x.append(b" co_; ")
+      x.append(ty)
+      x.append(b" r_ = ")
+      x.append(if (s == S_addCarry) (if (ta == TY_U64) b"__builtin_addcll((" else b"__builtin_addc((") else (if (ta == TY_U64) b"__builtin_subcll((" else b"__builtin_subc(("))
+      x.append(ty)
+      x.append(b")(")
+      x.append(a)
+      x.append(b"), (")
+      x.append(ty)
+      x.append(b")(")
+      x.append(b)
+      x.append(b"), (")
+      x.append(ty)
+      x.append(b")(")
+      x.append(cy)
+      x.append(b"), &co_); ((")
+      e.cType(x, tt)
+      x.append(b"){ (")
+      e.cType(x, ta)
+      x.append(b")r_, co_ != 0 }); })")
+      wrapPre(out, pre, x)
+      e.setPlace(false)
+      return tt
+    }
     x.append(b"({ ")
     e.cType(x, ta)
     x.append(b" r1_, r2_; bool o1_ = ")
@@ -1410,3 +1446,35 @@ partial fun checkInvariantWith(c: &mut Ctx, e: &mut Em, d: U64, t: U32, v: &Byte
 // can `f` be called by its bare name from a default method of its trait? (a member whose
 // receiver is a type: an impl method or a trait default)
 partial fun Ctx.isMemberOfTraitCall(&this, f: U32): Bool = this.kindOf(f) == D_FUN && this.a1(f) != NONE
+
+// an argument `X.sub(0, X.len)` (X a local buffer) given to a `Slice<T>` parameter (`tn`, its
+// written type; fixed length, so the callee cannot grow it): X's handle is passed as is, where
+// another view would be copied in and out; its range for the overlap checks into `vp`, `vn`
+partial fun wholeSliceArg(c: &mut Ctx, e: &mut Em, d: U64, a: U32, tn: U32, pt: U32, wr: Bool,
+    pre: &mut Buf<U8>, argv: &mut Buf<U8>, vp: &mut Buf<U8>, vn: &mut Buf<U8>): Bool decreases (d) {
+  if (!isSubView(c, a) || tn == NONE || c.kindOf(tn) != T_APP || c.a0(tn) != S_Slice || !e.isBufLike(pt)) { return false }
+  val x = c.a0(a)
+  if (c.kindOf(x) != E_IDENT || e.findLocal(c.a0(x)) == NONE.toU64()) { return false }
+  val o = c.listAt(c.a2(a), 0u64)
+  val n = c.listAt(c.a2(a), 1u64)
+  val ox = c.a1(o)
+  val nx = c.a1(n)
+  if (c.kindOf(ox) != E_INT || c.intLo[c.a0(ox).toU64()] != 0u64 || c.intHi[c.a0(ox).toU64()] != 0u64) { return false }
+  val lenOfX = (c.kindOf(nx) == E_FIELD && c.a1(nx) == S_len && c.kindOf(c.a0(nx)) == E_IDENT && c.a0(c.a0(nx)) == c.a0(x)) ||
+    (c.kindOf(nx) == E_METHOD && c.a1(nx) == S_len && c.listLen(c.a2(nx)) == 0u64 && c.kindOf(c.a0(nx)) == E_IDENT && c.a0(c.a0(nx)) == c.a0(x))
+  if (!lenOfX) { return false }
+  val xt = quietType(c, e, d - 1u64, x, NONE)
+  if (xt == TY_ERR || !e.isBufLike(xt) || e.bufElem(xt) != e.bufElem(pt)) { return false }
+  var pv = Bytes()
+  xPtr(c, e, d - 1u64, x, NONE, pv, pre, wr)
+  argv.append(pv)
+  vp.append(b"CLV_DATA(*(")
+  vp.append(pv)
+  vp.append(b"))")
+  vn.append(b"(clv_len(*(")
+  vn.append(pv)
+  vn.append(b")) * sizeof(")
+  e.cType(vn, e.bufElem(pt))
+  vn.append(b"))")
+  true
+}

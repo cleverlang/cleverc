@@ -266,6 +266,11 @@ partial fun xE(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut Buf
   if (k == E_IDENT) { return xIdent(c, e, d - 1u64, n, want, out) }
   if (k == E_UNARY) { return xUnary(c, e, d - 1u64, n, want, out) }
   if (k == E_BIN) { return xBin(c, e, d - 1u64, n, want, out) }
+  if (k == E_CALL || k == E_METHOD) {
+    // a `const fun` called with constant arguments: its value, folded at compile time
+    val ft = callFold(c, e, d - 1u64, n, out)
+    if (ft != NONE) { return ft }
+  }
   if (k == E_CALL) { return xCall(c, e, d - 1u64, n, want, out) }
   if (k == E_METHOD) { return xMethod(c, e, d - 1u64, n, want, out) }
   if (k == E_FIELD) { return xField(c, e, d - 1u64, n, want, out) }
@@ -562,6 +567,11 @@ partial fun xIdent(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut
   val dc = tabGet(e.symConst, s)
   if (dc != NONE) {
     val ct = resolveType(c, e, d - 1u64, c.a1(dc))
+    // a constant computed by function calls: its value folded at compile time (once)
+    if (constFold(c, e, d - 1u64, s, dc, ct, out)) {
+      e.setPlace(false)
+      return ct
+    }
     out.append(b"(")
     val t = xVal(c, e, d - 1u64, c.a2(dc), ct, out)
     out.append(b")")

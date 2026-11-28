@@ -704,7 +704,19 @@ partial fun xFor(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U3
   cTmp(out, hk)
   out.append(b" = ")
   out.append(hv)
-  out.append(b";\nfor (")
+  out.append(b";\n")
+  // a loop of at most 16 iterations over constant bounds (limbs of a field element, lanes,
+  // rounds): fully unrolled, as the reference expands small literal loops
+  if ((c.flags(s) & FL_PARLOOP) == 0u32 && isIntTy(t) && intBits(t) <= 64u64) {
+    var okl = false
+    var okh = false
+    val clo = cevalTop(c, e, 64u64, lo, okl)
+    val chi = if (okl) cevalTop(c, e, 64u64, hi, okh) else 0u128
+    if (okl && okh && chi >= clo && chi - clo <= 16u128 && (isUnsignedTy(t) || (clo >> 63u64) == (chi >> 63u64))) {
+      out.append(b"_Pragma(\"clang loop unroll(full)\")\n")
+    }
+  }
+  out.append(b"for (")
   e.cType(out, t)
   out.append(b" ")
   cLocal(c, out, cid, name)
@@ -1316,3 +1328,4 @@ partial fun whenExhaustive(c: &mut Ctx, e: &mut Em, n: U32, st: U32, arms: U32) 
     c.errorNode(n, m)
   }
 }
+

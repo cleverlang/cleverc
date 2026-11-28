@@ -61,6 +61,9 @@ partial fun resolveType(c: &mut Ctx, e: &mut Em, d: U64, n: U32): U32 decreases 
     if (s == S_String) { return TY_STRING }
     if (s == S_F32) { return TY_F32 }
     if (s == S_F64) { return TY_F64 }
+    // a capability class (or alias) of the program shadows the built-in capability names
+    val al0 = tabGet(e.symAlias, s)
+    if (al0 != NONE) { return resolveType(c, e, d - 1u64, c.a1(al0)) }
     if (s == S_Io) { return TY_IO }
     if (s == S_Out) { return TY_OUT }
     if (s == S_In) { return TY_IN }

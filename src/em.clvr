@@ -152,6 +152,12 @@ partial fun Em.collect(&mut this, c: &mut Ctx, prog: U32) {
       tabSet(this.symConst, c.a0(dn), dn)
     } else if (k == D_TYPEALIAS) {
       tabSet(this.symAlias, c.a0(dn), dn)
+      // a capability class's own members (its extern members are its model's functions)
+      val ms = c.a2(dn)
+      for (j in 0u64 until c.listLen(ms)) {
+        val f = c.listAt(ms, j)
+        if ((c.flags(f) & FL_EXTERN) == 0u32) { this.addFun(c, f) }
+      }
     } else if (k == D_IMPL) {
       // methods of an impl become members of the head type
       val ms = c.a2(dn)
@@ -165,6 +171,15 @@ partial fun Em.collect(&mut this, c: &mut Ctx, prog: U32) {
         }
         this.addFun(c, f)
       }
+    }
+  }
+  // the records that capability classes model: their values are capabilities (owned ones
+  // may be changed through their members)
+  for (i in 0u64 until c.listLen(prog)) {
+    val dn = c.listAt(prog, i)
+    if (c.kindOf(dn) == D_TYPEALIAS && (c.flags(dn) & FL_CAPMODEL) != 0u32) {
+      val md = tabGet(this.symData, c.typeHead(c.a1(dn)))
+      if (md != NONE) { c.addFlags(md, FL_CAPMODEL) }
     }
   }
   // trait default methods: members of every head that implements the trait without them

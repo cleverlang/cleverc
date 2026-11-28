@@ -23,7 +23,7 @@ partial fun Em.headSym(&this, c: &Ctx, t: U32): U32 {
   if (t == TY_I128) { return S_I128 }
   if (t == TY_F32) { return S_F32 }
   if (t == TY_F64) { return S_F64 }
-  NONE
+  capHeadSym(t)
 }
 
 // the integer type a conversion method names (`toU32` -> U32), or NONE; `kind`: 1 to, 2 trunc, 3 checked
@@ -165,7 +165,11 @@ partial fun xMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mu
     return xVal(c, e, d - 1u64, recv, NONE, out)
   }
   if (m == S_copy) { return xCopy(c, e, d - 1u64, n, rt0, want, out) }
-  if (e.isCap(rt0)) { return xCapCall(c, e, d - 1u64, n, rt0, out) }
+  if (e.isCap(rt0)) {
+    val cm = xCapMember(c, e, d - 1u64, n, rt0, out)
+    if (cm != NONE) { return cm }
+    return xCapCall(c, e, d - 1u64, n, rt0, out)
+  }
   if (rt0 == TY_PERM) { return xPermMethod(c, e, d - 1u64, n, out) }
   if (c.symIs(m, b"copyFrom") && na == 1u64 && (e.isBufLike(rt0) || e.tk(rt0) == K_ARRAY)) { return xCopyFrom(c, e, d - 1u64, n, out) }
   if (e.isVec(rt0)) { return xVecMethod(c, e, d - 1u64, n, rt0, out) }
@@ -382,7 +386,7 @@ partial fun xCapCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, out: &mut 
   val args = c.a2(n)
   var pre = Bytes()
   var rp = Bytes()
-  xPtr(c, e, d - 1u64, recv, NONE, rp, pre, true)
+  xPtr(c, e, d - 1u64, recv, NONE, rp, pre, t != TY_ARGS)
   var x = Bytes()
   var rt = TY_U64
   if (t == TY_OUT && (m == S_println || m == S_write)) {

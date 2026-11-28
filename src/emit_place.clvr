@@ -29,7 +29,7 @@ partial fun xMutPlace(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>
       m.append(b"` is declared outside the `par for` body: the body may read it, but not assign it, write through it or borrow it as `&mut`")
       c.errorNode(n, m)
     }
-    if (mode == LM_VAL && s != S_this && !e.isCap(e.lTy[li])) {
+    if (mode == LM_VAL && s != S_this && !e.isCap(e.lTy[li]) && !e.isCapModel(c, e.lTy[li])) {
       var m = Bytes()
       m.append(b"cannot change `")
       c.appendSym(m, s)
@@ -139,6 +139,7 @@ partial fun fieldOfPlace(c: &mut Ctx, e: &mut Em, d: U64, n: U32, bt: U32, b: &B
     e.setPlace(false)
     return TY_ERR
   }
+  if (capFieldCount(bt) > 0u64) { return capFieldOfPlace(c, e, n, bt, b, out) }
   if (e.tk(bt) == K_DATA) {
     val fl = e.fieldsOf(c, bt, 0u64)
     val i = c.fieldIndex(fl, f)
@@ -273,7 +274,7 @@ partial fun xField(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut
   val place = e.isPlace()
   // a smart-cast optional's `.value`: the local itself
   val ownField = e.tk(bt) == K_DATA && c.fieldIndex(e.fieldsOf(c, bt, 0u64), f) != NONE.toU64()
-  if (c.symIs(f, b"value") && c.kindOf(base) == E_IDENT && e.tk(bt) != K_OPT && e.tk(bt) != K_RESULT && !ownField) {
+  if (c.symIs(f, b"value") && c.kindOf(base) == E_IDENT && e.tk(bt) != K_OPT && e.tk(bt) != K_RESULT && !ownField && (e.tk(bt) != K_ENUM || isSmartCastSome(c, e, base))) {
     wrapPre(out, pre, b)
     e.setPlace(place && pre.len == 0u64)
     return bt
@@ -565,6 +566,11 @@ partial fun xUnwrap(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>):
   var v = Bytes()
   val t = xVal(c, e, d - 1u64, c.a0(n), NONE, v)
   if (e.tk(t) != K_OPT && e.tk(t) != K_RESULT) {
+    // a local smart-cast to its value (`else -> f(v!!)` after `null ->`): the value itself
+    if (isSmartCastSome(c, e, c.a0(n))) {
+      out.append(v)
+      return t
+    }
     if (t != TY_ERR) { c.errorNode(n, b"`!!` needs an optional value or a Result") }
     out.append(v)
     return TY_ERR

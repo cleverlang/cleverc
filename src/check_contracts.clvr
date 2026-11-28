@@ -616,6 +616,22 @@ partial fun moduleRules(c: &mut Ctx, e: &mut Em, k: &Ck, prog: U32) {
       }
     }
     if (c.kindOf(d) == D_INSTANCE && !c.isPreludeDecl(d)) {
+      // a module using its own instance
+      val md = moduleDecl(c, prog, c.a1(d))
+      if (md != NONE) {
+        for (q in c.a2(md).toU64() until c.a3(md).toU64()) {
+          if (c.tk(q) == TK_IDENT && c.tv(q) == c.a0(d) && c.tk(q + 1u64) == TK_DOT) {
+            var m = Bytes()
+            m.append(b"module ")
+            msgSym(c, m, c.a0(md))
+            m.append(b" uses its own instance ")
+            msgSym(c, m, c.a0(d))
+            m.append(b"; a module cannot use itself (cycle)")
+            c.errorTok(q, m)
+            return
+          }
+        }
+      }
       // instance arguments are compile-time code
       var ns = Buf<U32>()
       val args = c.a2(d)
@@ -637,7 +653,7 @@ partial fun moduleRules(c: &mut Ctx, e: &mut Em, k: &Ck, prog: U32) {
         // an instance argument naming another instance that names this one back
         if (c.kindOf(x) == E_IDENT) {
           val o = instanceDecl(c, prog, c.a0(x))
-          if (o != NONE && o != d && instanceNames(c, o, c.a0(d))) {
+          if (o != NONE && o != d && c.tokOf(o) < c.tokOf(d) && instanceNames(c, o, c.a0(d))) {
             var m = Bytes()
             msgSym(c, m, c.a0(d))
             m.append(b" and ")

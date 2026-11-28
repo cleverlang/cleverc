@@ -241,6 +241,10 @@ partial fun wrapPre(out: &mut Buf<U8>, pre: &Bytes, expr: &Bytes) {
 partial fun xE(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut Buf<U8>): U32 decreases (d) {
   e.setPlace(false)
   val k = c.kindOf(n)
+  if (k == E_BIN || k == E_UNARY || k == E_METHOD || k == E_CALL || k == E_INDEX || k == E_FIELD) {
+    val dv = divergingOperand(c, n, 3u64)
+    if (dv != NONE) { return xDivergent(c, e, d - 1u64, n, dv, want, out) }
+  }
   if (k == E_INT) { return xInt(c, e, d - 1u64, n, want, false, out) }
   if (k == E_BOOL) {
     if (c.a0(n) != 0u32) { out.append(b"true") } else { out.append(b"false") }
@@ -316,6 +320,7 @@ partial fun xE(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut Buf
   if (k == E_VECCONS) { return xVecCons(c, e, d - 1u64, n, want, out) }
   if (k == E_LAMBDA) { return xLambda(c, e, d - 1u64, n, want, true, out) }
   if (k == E_LOCKDEREF) { return xLockDeref(c, e, d - 1u64, n, out) }
+  if (k == E_REDUCE) { return xReduce(c, e, d - 1u64, n, out) }
   if (k == E_SAFE) { return xSafe(c, e, d - 1u64, n, want, out) }
   if (k == E_FLOAT) { return xFloat(c, e, n, want, out) }
   c.errorNode(n, b"this expression is not supported by cleverc")
@@ -574,6 +579,8 @@ partial fun xUnary(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut
   val a = c.a1(n)
   if (op == TK_MINUS) {
     if (c.kindOf(a) == E_INT) { return xInt(c, e, d - 1u64, a, want, true, out) }
+    val ovr = xOperatorCall(c, e, d - 1u64, n, b"unaryMinus", a, NONE, want, out)
+    if (ovr != NONE) { return ovr }
     if (anySec(secOf(c, e, d - 1u64, a))) { secReject(c, n, b"no secret traps", b"checked `-` with a secret operand; write `0 -% x`") }
     var v = Bytes()
     val t = xE(c, e, d - 1u64, a, want, v)
@@ -716,6 +723,11 @@ partial fun xBin(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut B
   secBin(c, e, d - 1u64, n, op)
   val l = c.a1(n)
   val r = c.a2(n)
+  val opn = opMemberName(op)
+  if (opn.len > 0u64) {
+    val ovr = xOperatorCall(c, e, d - 1u64, n, opn, l, r, want, out)
+    if (ovr != NONE) { return ovr }
+  }
   if (op == TK_ANDAND || op == TK_OROR) {
     var a = Bytes()
     val ta = xE(c, e, d - 1u64, l, TY_BOOL, a)
@@ -1067,6 +1079,16 @@ partial fun xStmtExpr(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &
   val t = xInto(c, e, d - 1u64, n, w, k.truncU32(), inner)
   val rt = if (w != NONE && t != TY_NEVER) w else t
   e.setPlace(false)
+  if (rt == TY_NEVER && want != NONE && want != TY_NULLT && !e.isVoid(want) && want != TY_ERR) {
+    // every path returns: the value of `want` is never produced (a placeholder for C)
+    ensureType(c, e, d - 1u64, want)
+    out.append(b"({ ")
+    out.append(inner)
+    out.append(b" ")
+    zeroValue(e, want, out)
+    out.append(b"; })")
+    return want
+  }
   if (e.isVoid(rt) || rt == TY_ERR || rt == TY_NULLT) {
     out.append(b"({ ")
     out.append(inner)

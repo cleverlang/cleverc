@@ -241,15 +241,31 @@ partial fun fieldOfPlace(c: &mut Ctx, e: &mut Em, d: U64, n: U32, bt: U32, b: &B
 partial fun xField(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut Buf<U8>): U32 decreases (d) {
   val base = c.a0(n)
   val f = c.a1(n)
+  // `R.SIZE` of a record (emit_records.clvr)
+  val rsz = xRecSize(c, e, d - 1u64, n, out)
+  if (rsz != NONE) { return rsz }
   // `E.V`: a unit variant
   if (c.kindOf(base) == E_IDENT && e.findLocal(c.a0(base)) == NONE.toU64()) {
     val bs = c.a0(base)
     val ed = tabGet(e.symEnum, bs)
     if (ed != NONE) { return xVariant(c, e, d - 1u64, n, ed, f, NONE, want, out) }
-    // `X.W`: a constant of the module instance X
-    val qs = c.symJoin(bs, 36u8, f)
-    if (tabGet(e.symConst, qs) != NONE) {
+    // `X.W`: a constant of the module instance X, or an associated constant of a type (of
+    // the type a type parameter stands for)
+    var hs = bs
+    val tpv = e.tpLookup(bs)
+    if (tpv != NONE && e.headSym(c, tpv) != NONE) { hs = e.headSym(c, tpv) }
+    if (bs == S_This && e.regs[X_SELFTY] != NONE.toU64() && e.headSym(c, e.regs[X_SELFTY].truncU32()) != NONE) { hs = e.headSym(c, e.regs[X_SELFTY].truncU32()) }
+    val qs = c.symJoin(hs, 36u8, f)
+    val qd = tabGet(e.symConst, qs)
+    if (qd != NONE) {
       val qn = c.node(E_IDENT, c.tokOf(n), qs, NONE, NONE)
+      if (c.kindOf(qd) == D_CONST && c.a3(qd) != NONE && tpv != NONE && (e.tk(tpv) == K_DATA || e.tk(tpv) == K_ENUM) && e.tb(tpv) != NONE) {
+        // `T.W` of `impl<U> Tr for Box<U>`: U is the argument of T's type
+        val mark = e.tpPush(c, c.a3(qd), e.tb(tpv))
+        val r = xE(c, e, d - 1u64, qn, want, out)
+        e.tpPop(mark)
+        return r
+      }
       return xE(c, e, d - 1u64, qn, want, out)
     }
   }
@@ -373,6 +389,8 @@ partial fun Em.isChunkIdent(&this, c: &Ctx, n: U32): Bool {
 
 // `b[i]` read
 partial fun xIndex(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  val og = xIndexGet(c, e, d - 1u64, n, out)
+  if (og != NONE) { return og }
   val base = c.a0(n)
   val idx = c.a1(n)
   if (anySec(secOf(c, e, d - 1u64, idx))) { secReject(c, idx, b"no secret addresses", b"secret index") }

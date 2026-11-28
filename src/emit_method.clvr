@@ -155,6 +155,9 @@ partial fun xMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mu
       if (fb != NONE) { return xUserCall(c, e, d - 1u64, n, fb, recv, args, NONE, want, out) }
     }
   }
+  val ccr = xConcMethod(c, e, d - 1u64, n, rt0, want, out)
+  if (ccr != NONE) { return ccr }
+  if (c.symIs(m, b"compare") && na == 1u64 && rt0 != TY_ERR) { return xCompare(c, e, d - 1u64, n, rt0, out) }
   if (m == S_share) {
     return xVal(c, e, d - 1u64, recv, NONE, out)
   }
@@ -1343,4 +1346,63 @@ partial fun mutBytesArg(c: &mut Ctx, e: &mut Em, d: U64, a: U32, pre: &mut Buf<U
 
 partial fun constBytesView(c: &mut Ctx, e: &mut Em, d: U64, a: U32, pre: &mut Buf<U8>, argv: &mut Buf<U8>) decreases (d) {
   subViewArgs(c, e, d - 1u64, a, pre, argv, false)
+}
+
+// `a.compare(b)` without an `impl Ord`: the structural order (derived `Ord`) as an `Ordering`
+partial fun xCompare(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  val ordSym = c.internLit(b"Ordering")
+  val ed = tabGet(e.symEnum, ordSym)
+  if (ed == NONE) {
+    c.errorNode(n, b"`compare` needs the `Ordering` enum")
+    return TY_ERR
+  }
+  var pre = Bytes()
+  var a = Bytes()
+  xOperand(c, e, d - 1u64, c.a0(n), NONE, a, pre, true)
+  var b = Bytes()
+  var bv = Bytes()
+  val tb = xOperand(c, e, d - 1u64, c.a1(c.listAt(c.a2(n), 0u64)), t, bv, pre, true)
+  if (tb != t && tb != TY_ERR) { mismatch(c, e, n, t, tb) }
+  b.append(bv)
+  val ot = e.tyIntern(c, K_ENUM, ed, NONE)
+  ensureType(c, e, d - 1u64, ot)
+  var vals = Buf<U8>()
+  var names = Buf<U32>()
+  names.push(c.internLit(b"Less"))
+  names.push(c.internLit(b"Equal"))
+  names.push(c.internLit(b"Greater"))
+  var vs = Bytes()
+  for (i in 0u64 until 3u64) {
+    val id = c.node(E_IDENT, c.tokOf(n), ordSym, NONE, NONE)
+    val fnode = c.node(E_FIELD, c.tokOf(n), id, names[i], NONE)
+    var v = Bytes()
+    xE(c, e, d - 1u64, fnode, ot, v)
+    if (i > 0u64) { vs.push(0u8) }
+    vs.append(v)
+  }
+  var x = Bytes()
+  x.append(b"({ int c_ = ")
+  cmpExpr(c, e, n, x, t, a, b)
+  x.append(b"; c_ < 0 ? ")
+  x.append(nthZ(vs, 0u64))
+  x.append(b" : c_ == 0 ? ")
+  x.append(nthZ(vs, 1u64))
+  x.append(b" : ")
+  x.append(nthZ(vs, 2u64))
+  x.append(b"; })")
+  wrapPre(out, pre, x)
+  e.setPlace(false)
+  vals.clear()
+  ot
+}
+
+// the `i`-th NUL-separated piece of `s`
+partial fun nthZ(s: &Bytes, i: U64): Bytes {
+  var k = 0u64
+  var r = Bytes()
+  for (j in 0u64 until s.len) {
+    if (s[j] == 0u8) { k = k + 1u64 }
+    else if (k == i) { r.push(s[j]) }
+  }
+  r
 }

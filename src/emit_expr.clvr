@@ -315,6 +315,7 @@ partial fun xE(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut Buf
   if (k == E_BUFCONS) { return xBufCons(c, e, d - 1u64, n, out) }
   if (k == E_VECCONS) { return xVecCons(c, e, d - 1u64, n, want, out) }
   if (k == E_LAMBDA) { return xLambda(c, e, d - 1u64, n, want, true, out) }
+  if (k == E_LOCKDEREF) { return xLockDeref(c, e, d - 1u64, n, out) }
   if (k == E_SAFE) { return xSafe(c, e, d - 1u64, n, want, out) }
   if (k == E_FLOAT) { return xFloat(c, e, n, want, out) }
   c.errorNode(n, b"this expression is not supported by cleverc")
@@ -460,6 +461,21 @@ partial fun xIdent(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut
       cLocal(c, out, cid, s)
       out.append(b"_o)")
       e.setPlace(true)
+      return t
+    }
+    if (mode == LM_CHUNK && e.tk(t) != K_ARRAY) {
+      // a copy of a `chunks(k)` slice view: a new buffer
+      ensureHeapHelpers(c, e, d - 1u64, t)
+      out.append(b"clv_buf_sub_copy(*")
+      cLocal(c, out, cid, s)
+      out.append(b", ")
+      cLocal(c, out, cid, s)
+      out.append(b"_o, ")
+      cLocal(c, out, cid, s)
+      out.append(b"_l, ")
+      elemDupFn(c, e, d - 1u64, out, t)
+      out.append(b")")
+      e.setPlace(false)
       return t
     }
     if (mode == LM_CHUNK) {

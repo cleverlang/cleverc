@@ -48,7 +48,9 @@ data Ctx(
   val fPkg: Buf<U32>,
   val fRoot: Buf<U8>,
   val pkName: Buf<U32>,
-  val pkDir: Buf<U32>
+  val pkDir: Buf<U32>,
+  val decNode: Buf<U32>,
+  val decExpr: Buf<U32>
 )
 
 const NONE: U32 = 0xFFFFFFFFu32
@@ -75,7 +77,15 @@ partial fun newCtx(): Ctx {
     Buf<U32>(), tab, Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U64>(), Buf<U64>(),
     Buf<U8>(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(),
     Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(),
-    Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U32>())
+    Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>())
+}
+
+// the `decreases (..)` measure of function `f`, or NONE
+partial fun Ctx.decOf(&this, f: U32): U32 {
+  for (i in 0u64 until this.decNode.len) {
+    if (this.decNode[i] == f) { return this.decExpr[i] }
+  }
+  NONE
 }
 
 // ---- symbols -------------------------------------------------------------------------------

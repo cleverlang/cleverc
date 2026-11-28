@@ -66,11 +66,12 @@ partial fun emitInstance(c: &mut Ctx, e: &mut Em, d: U64, fi: U32) {
   e.regs[X_RET] = rt.toU64()
   e.regs[X_CURFI] = fi.toU64()
   e.regs[X_HASLAMBDA] = if (e.declHasLambda(c, decl)) 1u64 else 0u64
-  if ((c.flags(decl) & FL_EXTERN) != 0u32 || c.a4(decl) == NONE) {
+  val isExtern = (c.flags(decl) & FL_EXTERN) != 0u32 && c.a4(decl) == NONE
+  if (!isExtern && c.a4(decl) == NONE) {
     var m = Bytes()
     m.append(b"`")
     c.appendSym(m, c.a0(decl))
-    m.append(b"` has no body (extern functions are not supported by cleverc)")
+    m.append(b"` has no body")
     c.errorNode(decl, m)
   }
   e.pushScope()
@@ -82,8 +83,12 @@ partial fun emitInstance(c: &mut Ctx, e: &mut Em, d: U64, fi: U32) {
   proto.append(b";\n")
   e.cProtos.append(proto)
   var body = Bytes()
+  // an extern: the host's symbol; a weak definition that traps stands in when no host
+  // object defines it
+  if (isExtern) { body.append(b"__attribute__((weak)) ") }
   body.append(sig)
   body.append(b" {\n")
+
   body.append(prologue)
   val rq = c.reqs(decl)
   for (i in 0u64 until c.listLen(rq)) {
@@ -93,6 +98,9 @@ partial fun emitInstance(c: &mut Ctx, e: &mut Em, d: U64, fi: U32) {
     body.append(cv)
     body.append(b")) clv_trap(CLV_T_CONTRACT);\n")
   }
+  if (isExtern) { body.append(b"clv_trap(CLV_T_UNREACH);\n") }
+  val dec = c.decOf(decl)
+  if (dec != NONE) { measureEntry(c, e, d - 1u64, fi, dec, body) }
   val b = c.a4(decl)
   if (b != NONE) {
     if (c.kindOf(b) == E_BLOCK) {
@@ -182,6 +190,7 @@ partial fun compileProgram(c: &mut Ctx, e: &mut Em, mode: U64): Bool {
     }
   }
   drainWorklist(c, e)
+  measureGroups(e)
   c.regs[R_NERR] == 0u64
 }
 
@@ -605,4 +614,103 @@ partial fun libEntry(c: &mut Ctx, e: &mut Em, d: U64, out: &mut Buf<U8>, hdr: &m
       }
     }
   }
+}
+
+// ---- recursion measures (SPEC-v3 §3.7) ------------------------------------------------------
+
+// the entry of a function with `decreases (m)` / `decreases (m1, m2, ..)`: inside its recursive
+// group the measure must be below the caller's (lexicographically), else the trap `recursion
+// measure did not decrease`; the caller's state is restored when the function exits
+partial fun measureEntry(c: &mut Ctx, e: &mut Em, d: U64, fi: U32, dec: U32, out: &mut Buf<U8>) {
+  var items = Buf<U32>()
+  if (c.kindOf(dec) == E_TUPLE) {
+    val l = c.a0(dec)
+    for (i in 0u64 until c.listLen(l)) { items.push(c.listAt(l, i)) }
+  } else {
+    items.push(dec)
+  }
+  if (items.len == 0u64 || items.len > 4u64) { return }
+  var vals = Bytes()
+  for (i in 0u64 until items.len) {
+    var v = Bytes()
+    val t = xVal(c, e, d - 1u64, items[i], NONE, v)
+    if (!isIntTy(t)) {
+      if (t != TY_ERR) { c.errorNode(items[i], b"a measure is an integer (or a tuple of integers)") }
+      return
+    }
+    if (i > 0u64) { vals.append(b", ") }
+    vals.append(b"(clv_u128)(")
+    vals.append(v)
+    vals.append(b")")
+  }
+  e.measFi.push(fi)
+  out.append(b"clv_meas_t meas_sv_ __attribute__((cleanup(clv_meas_restore))) = clv_meas;\n{ clv_u128 m_[] = { ")
+  out.append(vals)
+  out.append(b" }; clv_meas_enter(CLV_GRP_")
+  appendU64(out, fi.toU64())
+  out.append(b", m_, ")
+  appendU64(out, items.len)
+  out.append(b"); }\n")
+}
+
+// the recursive groups of the measured instances: `#define CLV_GRP_<fi> <group>`, the group
+// being the smallest measured instance on a common cycle (reachability over the call edges)
+partial fun measureGroups(e: &mut Em) {
+  val n = e.fiNode.len
+  if (e.measFi.len == 0u64) { return }
+  // adjacency: edges sorted by source through a counting pass
+  var start = Buf<U64>()
+  for (i in 0u64 until n + 1u64) { start.push(0u64) }
+  for (k in 0u64 until e.callFrom.len) {
+    val f = e.callFrom[k].toU64()
+    if (f < n) { start[f + 1u64] = start[f + 1u64] + 1u64 }
+  }
+  for (i in 0u64 until n) { start[i + 1u64] = start[i + 1u64] + start[i] }
+  var fill = Buf<U64>()
+  for (i in 0u64 until n) { fill.push(start[i]) }
+  var adj = Buf<U32>()
+  for (k in 0u64 until e.callFrom.len) { adj.push(0u32) }
+  for (k in 0u64 until e.callFrom.len) {
+    val f = e.callFrom[k].toU64()
+    if (f < n) {
+      adj[fill[f]] = e.callTo[k]
+      fill[f] = fill[f] + 1u64
+    }
+  }
+  // reachability from every measured instance
+  val m = e.measFi.len
+  var reach = Buf<U8>()     // m x n
+  for (i in 0u64 until m * n) { reach.push(0u8) }
+  for (a in 0u64 until m) {
+    var stack = Buf<U32>()
+    stack.push(e.measFi[a])
+    while (stack.len > 0u64) {
+      val x = stack[stack.len - 1u64].toU64()
+      stack.truncate(stack.len - 1u64)
+      for (k in start[x] until start[x + 1u64]) {
+        val y = adj[k].toU64()
+        if (reach[a * n + y] == 0u8) {
+          reach[a * n + y] = 1u8
+          stack.push(y.truncU32())
+        }
+      }
+    }
+  }
+  var defs = Bytes()
+  for (a in 0u64 until m) {
+    val fa = e.measFi[a]
+    var g = fa
+    for (b in 0u64 until m) {
+      val fb = e.measFi[b]
+      if (fb < g && reach[a * n + fb.toU64()] == 1u8 && reach[b * n + fa.toU64()] == 1u8) { g = fb }
+    }
+    defs.append(b"#define CLV_GRP_")
+    appendU64(defs, fa.toU64())
+    defs.push(32u8)
+    appendU64(defs, g.toU64() + 1u64)
+    defs.push(10u8)
+  }
+  defs.append(e.cProtos)
+  e.cProtos.clear()
+  e.cProtos.append(defs)
 }

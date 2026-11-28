@@ -1244,6 +1244,9 @@ partial fun pFun(c: &mut Ctx, d: U64, flags: U32, recvName: U32): U32 {
   }
   var fl = flags
   var reqs = Buf<U32>()
+  var model = NONE
+  var modelTok = 0u64
+  var dec = NONE
   // `models g`, `decreases (..)`, `requires e`, `ensures e [proof by ..]`
   while (c.regs[R_NERR] == 0u64) {
     val p = c.pastNl()
@@ -1251,10 +1254,11 @@ partial fun pFun(c: &mut Ctx, d: U64, flags: U32, recvName: U32): U32 {
     val pv = c.tv(p)
     if (pk == TK_IDENT && pv == S_models) {
       c.setPos(p + 1u64)
-      c.expectIdent(b"a model function")
+      model = c.expectIdent(b"a model function")
+      modelTok = p + 1u64
     } else if (pk == TK_IDENT && pv == S_decreases) {
       c.setPos(p + 1u64)
-      pExpr(c, d - 1u64)
+      dec = pExpr(c, d - 1u64)
       fl = fl | FL_HASDEC
     } else if (pk == TK_IDENT && (pv == S_requires || pv == S_ensures)) {
       c.setPos(p + 1u64)
@@ -1273,6 +1277,10 @@ partial fun pFun(c: &mut Ctx, d: U64, flags: U32, recvName: U32): U32 {
   val n = c.node(D_FUN, j, name, recv, params)
   c.setN3(n, ret)
   c.setN5(n, tps)
+  if (dec != NONE) {
+    c.decNode.push(n)
+    c.decExpr.push(dec)
+  }
   if (reqs.len > 0u64) {
     val rl = c.makeList(reqs)
     c.nreq[n.toU64()] = rl
@@ -1284,6 +1292,21 @@ partial fun pFun(c: &mut Ctx, d: U64, flags: U32, recvName: U32): U32 {
     if (bk == TK_ASSIGN && c.tk(b + 1u64) == TK_STR_BEGIN) {
       c.setPos(b + 1u64)
       pString(c, d - 1u64)
+    }
+    if (model != NONE) {
+      // `models g`: in model mode every call of f is a call of g (SPEC-v3 §4.7): the body
+      // `g(params..)`, and f is no longer an extern
+      var margs = Buf<U32>()
+      for (i in 0u64 until c.listLen(params)) {
+        val pn = c.listAt(params, i)
+        val id = c.node(E_IDENT, modelTok, c.a0(pn), NONE, NONE)
+        margs.push(c.node(A_ARG, modelTok, NONE, id, NONE))
+      }
+      val al = c.makeList(margs)
+      val call = c.node(E_CALL, modelTok, model, al, NONE)
+      c.setN4(n, call)
+      c.addFlags(n, fl & (0xFFFFFFFFu32 ^ FL_EXTERN))
+      return n
     }
     c.addFlags(n, fl)
     return n
@@ -1697,6 +1720,32 @@ partial fun pDecl(c: &mut Ctx, d: U64): U32 {
   else if (s == S_impl) { n = pImpl(c, d - 1u64) }
   else if (s == S_value && c.tk(j + 1u64) == TK_IDENT && c.tv(j + 1u64) == S_class) {
     n = pValueClass(c, d - 1u64)
+  }
+  else if ((c.symIs(s, b"locked") || c.symIs(s, b"actor")) && c.tk(j + 1u64) == TK_IDENT && c.tv(j + 1u64) == S_class) {
+    // `locked class N(fields) { members }` / `actor class`: a record whose members take an
+    // implicit `&mut this`
+    val isActor = c.symIs(s, b"actor")
+    c.bump()
+    c.bump()
+    val name = c.expectIdent(b"a class name")
+    val fields = pFieldList(c, d - 1u64)
+    var members = NONE
+    if (c.peekK() == TK_LBRACE) {
+      members = pMembers(c, d - 1u64, name)
+      for (i in 0u64 until c.listLen(members)) {
+        val f = c.listAt(members, i)
+        val ps = c.a2(f)
+        var items = Buf<U32>()
+        val ft = c.tokOf(f)
+        val tn = c.node(T_NAMED, ft, name, NONE, NONE)
+        items.push(c.node(P_PARAM, ft, S_this, 2u32, tn))
+        for (k in 0u64 until c.listLen(ps)) { items.push(c.listAt(ps, k)) }
+        val nl = c.makeList(items)
+        c.n2[f.toU64()] = nl
+      }
+    }
+    n = c.node(D_DATA, j, name, fields, members)
+    c.addFlags(n, if (isActor) FL_ACTOR else FL_LOCKED)
   }
   else if (s == S_type) {
     c.bump()

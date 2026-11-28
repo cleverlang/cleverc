@@ -497,9 +497,8 @@ partial fun elemPlace(c: &mut Ctx, e: &mut Em, d: U64, n: U32, mutable: Bool, pr
     // a chunk view: the buffer and the chunk's first element (the buffer is unique: the
     // chunk loop made it so)
     val li = e.findLocal(c.a0(n))
-    val ct = e.lTy[li]
     val cid = e.lCid[li]
-    val el = e.ta(ct)
+    val el = chunkElem(e, li)
     pre.append(b"uint8_t *")
     cTmp(pre, k)
     pre.append(b"p = CLV_DATA(*")
@@ -511,7 +510,7 @@ partial fun elemPlace(c: &mut Ctx, e: &mut Em, d: U64, n: U32, mutable: Bool, pr
     pre.append(b"); uint64_t ")
     cTmp(pre, k)
     pre.append(b"n = ")
-    appendU64(pre, e.tb(ct).toU64())
+    chunkLen(c, e, li, c.a0(n), pre)
     pre.append(b"; ")
     cTmp(ptr, k)
     ptr.append(b"p")

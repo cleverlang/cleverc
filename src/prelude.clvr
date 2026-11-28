@@ -9,6 +9,7 @@ fun preludeSource(): Bytes {
   s.append(b"const netAgain: U64 = 18446744073709551614u64\n")
   s.append(b"const netForever: U64 = 18446744073709551615u64\n")
   s.append(b"const netEdge: U64 = 4u64\n")
+  s.append(b"enum Ordering { Less, Equal, Greater }\n")
   s
 }
 

@@ -6,6 +6,7 @@ package cleverc
 // unique (copy-on-write) by statements appended to `pre`. X_PLACE is false if `n` is no place.
 partial fun xMutPlace(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>, pre: &mut Buf<U8>): U32 decreases (d) {
   val k = c.kindOf(n)
+  if (k == E_LOCKDEREF) { return xLockDeref(c, e, d - 1u64, n, out) }
   if (k == E_IDENT) {
     val s = c.a0(n)
     val li = e.findLocal(s)
@@ -240,7 +241,7 @@ partial fun xField(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut
   if (e.isChunkIdent(c, base) && f == S_len) {
     val li = e.findLocal(c.a0(base))
     out.append(b"((uint64_t)")
-    appendU64(out, e.tb(e.lTy[li]).toU64())
+    chunkLen(c, e, li, c.a0(base), out)
     out.append(b")")
     e.setPlace(false)
     return TY_U64
@@ -326,8 +327,9 @@ partial fun chunkIndex(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8
   val s = c.a0(base)
   var iv = Bytes()
   xVal(c, e, d - 1u64, c.a1(n), if (c.isUntypedLit(c.a1(n))) TY_U64 else NONE, iv)
+  val el = chunkElem(e, li)
   out.append(b"CLV_AT(")
-  e.cType(out, e.ta(t))
+  e.cType(out, el)
   out.append(b", *")
   cLocal(c, out, cid, s)
   out.append(b", ")
@@ -335,10 +337,10 @@ partial fun chunkIndex(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8
   out.append(b"_o + clv_achk((uint64_t)(")
   out.append(iv)
   out.append(b"), ")
-  appendU64(out, e.tb(t).toU64())
+  chunkLen(c, e, li, s, out)
   out.append(b"))")
   e.setPlace(true)
-  e.ta(t)
+  el
 }
 
 partial fun Em.isChunkIdent(&this, c: &Ctx, n: U32): Bool {
@@ -833,4 +835,21 @@ partial fun xBufCons(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>)
   out.append(b"), (clv_buf *)0)")
   e.setPlace(false)
   bt
+}
+
+// the length of the chunk view local `li` (named `s`): its array length, or the run-time
+// length of a `chunks(k)` slice view
+partial fun chunkLen(c: &Ctx, e: &Em, li: U64, s: U32, out: &mut Buf<U8>) {
+  val t = e.lTy[li]
+  if (e.tk(t) == K_ARRAY) { appendU64(out, e.tb(t).toU64()) }
+  else {
+    cLocal(c, out, e.lCid[li], s)
+    out.append(b"_l")
+  }
+}
+
+// the element type of the chunk view local `li`
+partial fun chunkElem(e: &Em, li: U64): U32 {
+  val t = e.lTy[li]
+  if (e.tk(t) == K_ARRAY) e.ta(t) else e.bufElem(t)
 }

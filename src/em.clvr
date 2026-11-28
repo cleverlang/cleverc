@@ -49,7 +49,10 @@ data Em(
   val unitFile: Buf<U32>,
   val fiSelf: Buf<U32>,
   val lamTok: Buf<U8>,
-  val lamAsg: Buf<U8>
+  val lamAsg: Buf<U8>,
+  val callFrom: Buf<U32>,
+  val callTo: Buf<U32>,
+  val measFi: Buf<U32>
 )
 
 // emitter registers
@@ -83,7 +86,7 @@ partial fun newEm(): Em {
     Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Bytes(), Bytes(), Bytes(), Bytes(),
     Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(),
     Buf<U64>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(),
-    Buf<U64>(), Buf<U32>(), Buf<U32>(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U8>())
+    Buf<U64>(), Buf<U32>(), Buf<U32>(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>())
 }
 
 // ---- symbol-indexed tables -------------------------------------------------------------------

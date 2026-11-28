@@ -1,0 +1,291 @@
+package cleverc
+
+// Structured concurrency (SPEC-v3 §10) with a sequential schedule: `par(a, b, ..)` evaluates
+// its operands in order into a tuple; `scope { .. }` is its block; `spawn { .. }` runs its
+// block at once, and its task is the value (`t.await()` gives it back); an actor's `start()`
+// and its messages are direct calls. These programs' results do not depend on the
+// interleaving, so running the tasks to completion one after the other is one of the
+// schedules the reference allows.
+//
+// Shared state is a box: `Locked<T>`, `ActorRef<T>` and `Atomic<T>` are a one-element
+// `Buf<T>` whose element is changed in place (never copied on write), so every holder sees
+// the changes; `Channel<T>` is a box holding a queue (`Buf<Buf<T>>`), `send` pushes and
+// `receive` takes the oldest element.
+
+// a record declared `locked class` or `actor class`?
+partial fun Em.isSharedClass(&this, c: &Ctx, t: U32): Bool =
+  t != TY_ERR && t.toU64() < this.tyK.len && this.tk(t) == K_DATA &&
+    (c.flags(this.ta(t)) & (FL_LOCKED | FL_ACTOR)) != 0u32
+
+// the handle types: NONE when `s<ts>` is not one
+partial fun concType(c: &mut Ctx, e: &mut Em, s: U32, ts: &Buf<U32>): U32 {
+  if (ts.len != 1u64) { return NONE }
+  if (c.symIs(s, b"Locked") || c.symIs(s, b"ActorRef") || c.symIs(s, b"Atomic")) { return e.mkBuf(c, ts[0u64]) }
+  if (c.symIs(s, b"Channel")) {
+    val q = e.mkBuf(c, ts[0u64])
+    return e.mkBuf(c, q)
+  }
+  if (c.symIs(s, b"Task")) { return ts[0u64] }
+  NONE
+}
+
+// the value `v` (C, owned) of type `t` moved into a new box (a one-element buffer)
+partial fun boxInto(e: &Em, t: U32, v: &Bytes, out: &mut Buf<U8>) {
+  out.append(b"({ ")
+  e.cType(out, t)
+  out.append(b" x_ = ")
+  out.append(v)
+  out.append(b"; clv_buf_from(&x_, 1, sizeof x_, 0); })")
+}
+
+// `par(..)`, `scope { .. }`, `spawn { .. }`, `Atomic<T>(x)`, `Channel<T>(n)`: NONE when `n` is
+// none of them
+partial fun xConcCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, s: U32, args: U32, targs: U32, want: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  val na = c.listLen(args)
+  if (c.symIs(s, b"par") && na >= 2u64) {
+    var items = Buf<U32>()
+    for (i in 0u64 until na) { items.push(c.a1(c.listAt(args, i))) }
+    val l = c.makeList(items)
+    val tn = c.node(E_TUPLE, c.tokOf(n), l, NONE, NONE)
+    return xE(c, e, d - 1u64, tn, want, out)
+  }
+  if ((c.symIs(s, b"scope") || c.symIs(s, b"spawn") || c.symIs(s, b"unsafe")) && na == 1u64) {
+    val lam = c.a1(c.listAt(args, 0u64))
+    if (c.kindOf(lam) == E_BLOCK) { return xE(c, e, d - 1u64, lam, want, out) }
+    if (c.kindOf(lam) == E_LAMBDA && c.listLen(c.a0(lam)) == 0u64) {
+      val bn = c.node(E_BLOCK, c.tokOf(lam), c.a1(lam), NONE, NONE)
+      return xE(c, e, d - 1u64, bn, if (want != NONE && e.isBufLike(want) && c.symIs(s, b"spawn")) NONE else want, out)
+    }
+  }
+  if (c.symIs(s, b"Atomic") && na == 1u64 && targs != NONE && c.listLen(targs) == 1u64) {
+    val t = resolveType(c, e, d - 1u64, c.listAt(targs, 0u64))
+    if (!isIntTy(t) && t != TY_BOOL) {
+      c.errorNode(n, b"`Atomic<T>` holds an integer or a Bool")
+      return TY_ERR
+    }
+    var v = Bytes()
+    xVal(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), t, v)
+    val bt = e.mkBuf(c, t)
+    ensureType(c, e, d - 1u64, bt)
+    boxInto(e, t, v, out)
+    e.setPlace(false)
+    return bt
+  }
+  if (c.symIs(s, b"Channel") && na == 1u64 && targs != NONE && c.listLen(targs) == 1u64) {
+    val t = resolveType(c, e, d - 1u64, c.listAt(targs, 0u64))
+    var cap = Bytes()
+    xVal(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), TY_U64, cap)
+    val q = e.mkBuf(c, t)
+    val bt = e.mkBuf(c, q)
+    ensureType(c, e, d - 1u64, bt)
+    ensureHeapHelpers(c, e, d - 1u64, bt)
+    out.append(b"({ (void)(")
+    out.append(cap)
+    out.append(b"); clv_buf *q_ = 0; clv_buf_from(&q_, 1, sizeof q_, 0); })")
+    e.setPlace(false)
+    return bt
+  }
+  NONE
+}
+
+// the C pointer to the state of the handle `h` (a node) of type `ht` = Buf<T>, into `out`
+partial fun handlePtr(c: &mut Ctx, e: &mut Em, d: U64, h: U32, ht: U32, out: &mut Buf<U8>, pre: &mut Buf<U8>) decreases (d) {
+  var hv = Bytes()
+  xOperand(c, e, d - 1u64, h, NONE, hv, pre, true)
+  out.append(b"((")
+  e.cType(out, e.bufElem(ht))
+  out.append(b" *)CLV_DATA(")
+  out.append(hv)
+  out.append(b"))")
+}
+
+// methods of handles and tasks; NONE when `n` is none of them
+partial fun xConcMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, rt0: U32, want: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  val recv = c.a0(n)
+  val m = c.a1(n)
+  val args = c.a2(n)
+  val na = c.listLen(args)
+  // a shared class's value into its box
+  if (((c.symIs(m, b"share") && (c.flags(e.ta(rt0)) & FL_LOCKED) != 0u32) || (c.symIs(m, b"start") && (c.flags(e.ta(rt0)) & FL_ACTOR) != 0u32)) && na == 0u64 && e.isSharedClass(c, rt0)) {
+    var v = Bytes()
+    xVal(c, e, d - 1u64, recv, rt0, v)
+    val bt = e.mkBuf(c, rt0)
+    ensureType(c, e, d - 1u64, bt)
+    ensureHeapHelpers(c, e, d - 1u64, bt)
+    boxInto(e, rt0, v, out)
+    e.setPlace(false)
+    return bt
+  }
+  if (c.symIs(m, b"await") && na == 0u64) { return xVal(c, e, d - 1u64, recv, want, out) }
+  if (!e.isBufLike(rt0) || rt0 == TY_BYTES || rt0 == TY_STRING) { return NONE }
+  val st = e.bufElem(rt0)
+  // a member of a locked / actor class called through its handle
+  if (e.isSharedClass(c, st)) {
+    val f = tabGet(e.symFun, c.memberSym(c.a0(e.ta(st)), m))
+    if (f != NONE) {
+      val dn = c.node(E_LOCKDEREF, c.tokOf(recv), recv, NONE, NONE)
+      return xUserCall(c, e, d - 1u64, n, f, dn, args, NONE, want, out)
+    }
+    return NONE
+  }
+  // an atomic cell
+  if ((isIntTy(st) || st == TY_BOOL) && st != TY_U8) {
+    return xAtomicOp(c, e, d - 1u64, n, rt0, st, out)
+  }
+  if (st == TY_U8 && (c.symIs(m, b"fetchAdd") || c.symIs(m, b"compareAndSwap") || c.symIs(m, b"swap") || c.symIs(m, b"fetchSub"))) {
+    return xAtomicOp(c, e, d - 1u64, n, rt0, st, out)
+  }
+  // a channel
+  if (e.isBufLike(st) && (c.symIs(m, b"send") || c.symIs(m, b"receive"))) {
+    val el = e.bufElem(st)
+    var pre = Bytes()
+    var p = Bytes()
+    handlePtr(c, e, d - 1u64, recv, rt0, p, pre)
+    e.setPlace(false)
+    if (c.symIs(m, b"send") && na == 1u64) {
+      var v = Bytes()
+      xVal(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), el, v)
+      out.append(b"({ ")
+      e.cType(out, el)
+      out.append(b" v_ = ")
+      out.append(v)
+      out.append(b"; ")
+      out.append(pre)
+      out.append(b"*(")
+      e.cType(out, el)
+      out.append(b" *)clv_buf_push_slot(")
+      out.append(p)
+      out.append(b", sizeof(")
+      e.cType(out, el)
+      out.append(b"), ")
+      elemDupFn(c, e, d - 1u64, out, st)
+      out.append(b") = v_; (void)0; })")
+      return TY_UNIT
+    }
+    if (c.symIs(m, b"receive") && na == 0u64) {
+      out.append(b"({ ")
+      out.append(pre)
+      out.append(b"clv_buf **q_ = ")
+      out.append(p)
+      out.append(b"; if (!clv_len(*q_)) clv_trap(CLV_T_UNREACH); ")
+      e.cType(out, el)
+      out.append(b" r_ = CLV_AT(")
+      e.cType(out, el)
+      out.append(b", *q_, 0); memmove(CLV_DATA(*q_), CLV_DATA(*q_) + sizeof r_, (clv_len(*q_) - 1) * sizeof r_); (*q_)->len--; r_; })")
+      return el
+    }
+  }
+  NONE
+}
+
+// `load`, `store`, `swap`, `compareAndSwap`, `fetchAdd`, `fetchSub`, `fetchAnd`, `fetchOr`,
+// `fetchXor` of an `Atomic<T>`: wrapping arithmetic on the cell
+partial fun xAtomicOp(c: &mut Ctx, e: &mut Em, d: U64, n: U32, rt0: U32, t: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  val m = c.a1(n)
+  val args = c.a2(n)
+  val na = c.listLen(args)
+  var pre = Bytes()
+  var p = Bytes()
+  handlePtr(c, e, d - 1u64, c.a0(n), rt0, p, pre)
+  e.setPlace(false)
+  var u = Bytes()
+  if (t == TY_BOOL) { u.append(b"bool") } else { u.append(uName(intBits(t))) }
+  if (c.symIs(m, b"load") && na == 0u64) {
+    var x = Bytes()
+    x.append(b"(*")
+    x.append(p)
+    x.append(b")")
+    wrapPre(out, pre, x)
+    return t
+  }
+  if ((c.symIs(m, b"store") || c.symIs(m, b"swap")) && na == 1u64) {
+    var v = Bytes()
+    xVal(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), t, v)
+    out.append(b"({ ")
+    out.append(pre)
+    e.cType(out, t)
+    out.append(b" v_ = ")
+    out.append(v)
+    out.append(b"; ")
+    e.cType(out, t)
+    out.append(b" o_ = *")
+    out.append(p)
+    out.append(b"; *")
+    out.append(p)
+    out.append(b" = v_; ")
+    if (c.symIs(m, b"swap")) { out.append(b"o_; })") } else { out.append(b"(void)o_; })") }
+    return if (c.symIs(m, b"swap")) t else TY_UNIT
+  }
+  if (c.symIs(m, b"compareAndSwap") && na == 2u64) {
+    var x = Bytes()
+    xVal(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), t, x)
+    var v = Bytes()
+    xVal(c, e, d - 1u64, c.a1(c.listAt(args, 1u64)), t, v)
+    out.append(b"({ ")
+    out.append(pre)
+    e.cType(out, t)
+    out.append(b" x_ = ")
+    out.append(x)
+    out.append(b"; ")
+    e.cType(out, t)
+    out.append(b" v_ = ")
+    out.append(v)
+    out.append(b"; bool ok_ = *")
+    out.append(p)
+    out.append(b" == x_; if (ok_) *")
+    out.append(p)
+    out.append(b" = v_; ok_; })")
+    return TY_BOOL
+  }
+  var op = Bytes()
+  if (c.symIs(m, b"fetchAdd")) { op.append(b"+") }
+  else if (c.symIs(m, b"fetchSub")) { op.append(b"-") }
+  else if (c.symIs(m, b"fetchAnd")) { op.append(b"&") }
+  else if (c.symIs(m, b"fetchOr")) { op.append(b"|") }
+  else if (c.symIs(m, b"fetchXor")) { op.append(b"^") }
+  if (op.len > 0u64 && na == 1u64 && t != TY_BOOL) {
+    var v = Bytes()
+    xVal(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), t, v)
+    out.append(b"({ ")
+    out.append(pre)
+    e.cType(out, t)
+    out.append(b" v_ = ")
+    out.append(v)
+    out.append(b"; ")
+    e.cType(out, t)
+    out.append(b" o_ = *")
+    out.append(p)
+    out.append(b"; *")
+    out.append(p)
+    out.append(b" = (")
+    e.cType(out, t)
+    out.append(b")((")
+    out.append(u)
+    out.append(b")o_ ")
+    out.append(op)
+    out.append(b" (")
+    out.append(u)
+    out.append(b")v_); o_; })")
+    return t
+  }
+  NONE
+}
+
+// the state behind a handle, as a place (E_LOCKDEREF)
+partial fun xLockDeref(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  var pre = Bytes()
+  var hv = Bytes()
+  val ht = xE(c, e, d - 1u64, c.a0(n), NONE, hv)
+  if (!e.isBufLike(ht)) {
+    c.errorNode(n, b"expected a shared handle")
+    return TY_ERR
+  }
+  val st = e.bufElem(ht)
+  out.append(b"(*(")
+  e.cType(out, st)
+  out.append(b" *)CLV_DATA(")
+  out.append(hv)
+  out.append(b"))")
+  e.setPlace(true)
+  st
+}

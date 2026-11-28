@@ -124,6 +124,8 @@ partial fun resolveType(c: &mut Ctx, e: &mut Em, d: U64, n: U32): U32 decreases 
     if (c.symIs(s, b"Set") && ts.len == 1u64) { return e.tyIntern(c, K_SET, ts[0u64], NONE) }
     if (s == S_Result && ts.len == 2u64) { return e.mkResult(c, ts[0u64], ts[1u64]) }
     if (c.symIs(s, b"Fn") && ts.len == 1u64) { return ts[0u64] }
+    val cty = concType(c, e, s, ts)
+    if (cty != NONE) { return cty }
     if (s == S_Vec && ts.len == 2u64) { return vecType(c, e, d - 1u64, n, ts[0u64], ts[1u64].toU64()) }
     val tl = e.tlIntern(c, ts)
     val dd = tabGet(e.symData, s)

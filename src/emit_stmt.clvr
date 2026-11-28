@@ -806,8 +806,13 @@ partial fun xChunks(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>):
     }
     val m = c.a1(src)
     val isElems = c.symIs(m, b"elements")
+    // `X.chunks(k)`: run-time size, the last chunk shorter (a slice view)
+    val isDyn = c.symIs(m, b"chunks")
     var nsz = 1u64
-    if (!isElems) {
+    var dynK = Bytes()
+    if (isDyn) {
+      xVal(c, e, d - 1u64, c.a1(c.listAt(c.a2(src), 0u64)), TY_U64, dynK)
+    } else if (!isElems) {
       val margs = c.a2(src)
       if (c.listLen(margs) == 1u64) { nsz = constInt(c, e, d - 1u64, c.a1(c.listAt(margs, 0u64))) }
     }
@@ -827,7 +832,19 @@ partial fun xChunks(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>):
     // an array: copied into a buffer, copied back after the loop
     val st0 = quietType(c, e, d - 1u64, src0, NONE)
     var bt = TY_ERR
-    if (e.tk(st0) == K_ARRAY && !isHeap(c, e, d - 1u64, e.ta(st0))) {
+    var isView2 = isView
+    if (!isView && e.isChunkIdent(c, src0)) {
+      // a chunk view of an enclosing chunk loop: the same buffer, from the chunk's offset
+      val li = e.findLocal(c.a0(src0))
+      val ccid = e.lCid[li]
+      cLocal(c, bp, ccid, c.a0(src0))
+      cLocal(c, vo, ccid, c.a0(src0))
+      vo.append(b"_o")
+      chunkLen(c, e, li, c.a0(src0), vn)
+      bt = e.mkBuf(c, chunkElem(e, li))
+      ensureType(c, e, d - 1u64, bt)
+      isView2 = true
+    } else if (e.tk(st0) == K_ARRAY && !isHeap(c, e, d - 1u64, e.ta(st0))) {
       val wr = mutablePlace(c, e, src0)
       var ap = Bytes()
       var al = Bytes()
@@ -876,10 +893,10 @@ partial fun xChunks(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>):
     }
     val el = e.bufElem(bt)
     ensureType(c, e, d - 1u64, el)
-    val lt = if (isElems) el else e.mkArray(c, el, nsz.truncU32())
+    val lt = if (isElems) el else if (isDyn) bt else e.mkArray(c, el, nsz.truncU32())
     val cid = e.declLocal(name, lt, if (isElems) LM_ELEM else LM_CHUNK)
     chunkCids.push(cid)
-    chunkN.push(nsz)
+    chunkN.push(if (isDyn) 0u64 else nsz)
     decls.append(b"clv_buf **")
     cLocal(c, decls, cid, name)
     decls.append(b" = ")
@@ -899,7 +916,7 @@ partial fun xChunks(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>):
     decls.append(b"_n = clv_len(*")
     cLocal(c, decls, cid, name)
     decls.append(b");\n")
-    if (isView) {
+    if (isView2) {
       decls.append(b"{ uint64_t o_ = ")
       decls.append(vo)
       decls.append(b", k_ = ")
@@ -914,17 +931,34 @@ partial fun xChunks(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>):
       cLocal(c, decls, cid, name)
       decls.append(b"_n = k_; }\n")
     }
+    var cnt = Bytes()
+    if (isDyn) {
+      decls.append(b"uint64_t ")
+      cLocal(c, decls, cid, name)
+      decls.append(b"_k = ")
+      decls.append(dynK)
+      decls.append(b"; if (CLV_UNLIKELY(")
+      cLocal(c, decls, cid, name)
+      decls.append(b"_k == 0)) clv_trap(CLV_T_BOUNDS);\n")
+      cnt.append(b"(")
+      cLocal(c, cnt, cid, name)
+      cnt.append(b"_n + ")
+      cLocal(c, cnt, cid, name)
+      cnt.append(b"_k - 1) / ")
+      cLocal(c, cnt, cid, name)
+      cnt.append(b"_k")
+    } else {
+      cLocal(c, cnt, cid, name)
+      cnt.append(b"_n / ")
+      appendU64(cnt, nsz)
+    }
     if (j == 0u64) {
       count.append(b"uint64_t n_ = ")
-      cLocal(c, count, cid, name)
-      count.append(b"_n / ")
-      appendU64(count, nsz)
+      count.append(cnt)
       count.append(b";\n")
     } else {
       count.append(b"if (")
-      cLocal(c, count, cid, name)
-      count.append(b"_n / ")
-      appendU64(count, nsz)
+      count.append(cnt)
       count.append(b" != n_) clv_trap(CLV_T_BOUNDS);\n")
     }
   }
@@ -948,7 +982,28 @@ partial fun xChunks(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>):
     out.append(b"_b + ")
     cLocal(c, out, icid, idx)
     out.append(b" * ")
-    appendU64(out, chunkN[j])
+    if (chunkN[j] == 0u64) {
+      cLocal(c, out, cid, name)
+      out.append(b"_k;\nuint64_t ")
+      cLocal(c, out, cid, name)
+      out.append(b"_l = ")
+      cLocal(c, out, cid, name)
+      out.append(b"_n - (")
+      cLocal(c, out, cid, name)
+      out.append(b"_o - ")
+      cLocal(c, out, cid, name)
+      out.append(b"_b); if (")
+      cLocal(c, out, cid, name)
+      out.append(b"_l > ")
+      cLocal(c, out, cid, name)
+      out.append(b"_k) ")
+      cLocal(c, out, cid, name)
+      out.append(b"_l = ")
+      cLocal(c, out, cid, name)
+      out.append(b"_k")
+    } else {
+      appendU64(out, chunkN[j])
+    }
     out.append(b";\n")
   }
   e.regs[X_LOOP] = e.regs[X_LOOP] + 1u64

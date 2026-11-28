@@ -36,6 +36,11 @@ partial fun instFor(c: &mut Ctx, e: &mut Em, decl: U32, tl: U32): U32 {
 
 partial fun cFunName(c: &Ctx, e: &Em, out: &mut Buf<U8>, fi: U32) {
   val decl = e.fiNode[fi.toU64()]
+  if ((c.flags(decl) & FL_EXTERN) != 0u32 && c.a4(decl) == NONE && c.a1(decl) == NONE) {
+    // an extern keeps its source name (the link symbol)
+    cLocalName(c, out, c.a0(decl))
+    return
+  }
   out.append(b"clv_f")
   appendU64(out, fi.toU64())
   out.push(95u8)
@@ -334,6 +339,8 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
     tl = e.tlIntern(c, binds)
   }
   val fi = instFor(c, e, decl, tl)
+  e.callFrom.push(e.regs[X_CURFI].truncU32())
+  e.callTo.push(fi)
   // the arguments, in order
   var nontrivial = 0u64
   for (i in 0u64 until np) {
@@ -801,6 +808,8 @@ partial fun xCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut 
       return if (s == S_Bytes) TY_BYTES else TY_STRING
     }
   }
+  val cr = xConcCall(c, e, d - 1u64, n, s, args, targs, want, out)
+  if (cr != NONE) { return cr }
   return xIntrinsic(c, e, d - 1u64, n, s, args, want, out)
 }
 

@@ -19,8 +19,10 @@ fi
 nexp="${src%.clvr}.native.expect"
 [ -f "$nexp" ] || nexp=""
 awk -v dir="$work" '
-  /^>>> / { n++; sub(/^>>> /, ""); print > (dir "/call" n); close(dir "/call" n); printf "" > (dir "/exp" n); next }
-  { print >> (dir "/exp" n) }
+  FNR == 1 { body = 0 }
+  /^>>> / { body = 1; n++; sub(/^>>> /, ""); print > (dir "/call" n); close(dir "/call" n); printf "" > (dir "/exp" n); next }
+  # the text before a file'"'"'s first call (native.expect starts with a comment) is no output
+  body { print >> (dir "/exp" n) }
 ' "$exp" $nexp
 total=0; bad=0
 for c in "$work"/call*; do

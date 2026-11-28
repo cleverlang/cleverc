@@ -21,8 +21,28 @@ data Ck(
   val par: Buf<U32>,
   val own: Buf<U32>,
   val decls: Buf<U32>,
-  val kids: Buf<U32>
+  val kids: Buf<U32>,
+  val eFrom: Buf<U32>,
+  val eTo: Buf<U32>,
+  val eNode: Buf<U32>,
+  val eCtx: Buf<U8>,
+  val dix: Buf<U32>,
+  val callee: Buf<U32>,
+  val fx: Buf<U8>
 )
+
+// facts of a function (fx, by declaration index), direct or through calls
+const FX_HEAP: U8 = 1u8      // allocates, moves, shares or drops a heap value (SPEC-v3 §2.3)
+const FX_EXTERN: U8 = 2u8    // calls an extern function
+const FX_GPU: U8 = 4u8       // contains a `par(gpu) for` (direct only)
+const FX_SHARED: U8 = 8u8    // uses `Atomic` / `Locked` shared state
+
+// the contexts of a call edge
+const EC_BODY: U8 = 0u8      // a function's body (lambdas given to templates included)
+const EC_REQ: U8 = 1u8       // a `requires` clause
+const EC_LAW: U8 = 2u8       // a law's claim
+const EC_STORED: U8 = 3u8    // the body of a stored lambda (it runs as `Fn<..>$apply`)
+const EC_CONST: U8 = 4u8     // a constant's initializer
 
 const K_PROG: U64 = 0u64
 const K_FUN: U64 = 1u64      // the function of the typed walk
@@ -31,7 +51,7 @@ const K_COUNT: U64 = 4u64
 partial fun newCk(): Ck {
   var regs = Buf<U64>()
   for (i in 0u64 until K_COUNT) { regs.push(0u64) }
-  Ck(regs, Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>())
+  Ck(regs, Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U8>())
 }
 
 partial fun pushList(c: &Ctx, l: U32, out: &mut Buf<U32>) {
@@ -182,6 +202,10 @@ partial fun Ck.indexTree(&mut this, c: &Ctx, root: U32, owner: U32) {
 
 partial fun Ck.build(&mut this, c: &Ctx, prog: U32) {
   this.grow(c.nk.len.truncU32())
+  for (i in 0u64 until c.nk.len + 1u64) {
+    this.dix.push(NONE)
+    this.callee.push(NONE)
+  }
   for (i in 0u64 until c.listLen(prog)) {
     val dn = c.listAt(prog, i)
     if (dn != NONE && !c.isPreludeDecl(dn)) {
@@ -197,6 +221,17 @@ partial fun Ck.build(&mut this, c: &Ctx, prog: U32) {
       }
     }
   }
+  for (i in 0u64 until this.decls.len) {
+    this.dix[this.decls[i].toU64()] = i.truncU32()
+    this.fx.push(0u8)
+  }
+}
+
+// the facts of function `f` (0 when not a program function)
+partial fun Ck.factsOf(&this, f: U32): U8 {
+  if (f == NONE || f.toU64() >= this.dix.len) { return 0u8 }
+  val i = this.dix[f.toU64()]
+  if (i == NONE) { 0u8 } else { this.fx[i.toU64()] }
 }
 
 partial fun Ck.parentOf(&this, n: U32): U32 = if (n.toU64() < this.par.len) this.par[n.toU64()] else NONE
@@ -570,6 +605,53 @@ partial fun ckWalkExpr(c: &mut Ctx, e: &mut Em, k: &mut Ck, d: U64, n: U32) decr
     e.popScope()
     return
   }
+  // smart casts, as the emitter makes them
+  if (nk == E_IF) {
+    ckWalkExpr(c, e, k, d - 1u64, c.a0(n))
+    val m0 = e.castSym.len
+    condCasts(c, e, d - 1u64, c.a0(n), true)
+    ckWalkExpr(c, e, k, d - 1u64, c.a1(n))
+    e.popCastsTo(m0)
+    condCasts(c, e, d - 1u64, c.a0(n), false)
+    ckWalkExpr(c, e, k, d - 1u64, c.a2(n))
+    e.popCastsTo(m0)
+    return
+  }
+  if (nk == E_WHEN) {
+    val arms = c.a0(n)
+    for (i in 0u64 until c.listLen(arms)) {
+      val arm = c.listAt(arms, i)
+      ckHook(c, e, k, arm)
+      ckWalkExpr(c, e, k, d - 1u64, c.a0(arm))
+      val m0 = e.castSym.len
+      condCasts(c, e, d - 1u64, c.a0(arm), true)
+      ckWalkExpr(c, e, k, d - 1u64, c.a1(arm))
+      e.popCastsTo(m0)
+    }
+    ckWalkExpr(c, e, k, d - 1u64, c.a1(n))
+    return
+  }
+  if (nk == E_WHENS) {
+    val subj = c.a0(n)
+    ckWalkExpr(c, e, k, d - 1u64, subj)
+    val arms = c.a1(n)
+    for (i in 0u64 until c.listLen(arms)) {
+      val arm = c.listAt(arms, i)
+      ckHook(c, e, k, arm)
+      val pats = c.a0(arm)
+      for (j in 0u64 until c.listLen(pats)) { ckWalkExpr(c, e, k, d - 1u64, c.listAt(pats, j)) }
+      val m0 = e.castSym.len
+      if (c.kindOf(subj) == E_IDENT && c.listLen(pats) == 1u64) {
+        val p = c.listAt(pats, 0u64)
+        val pk = c.kindOf(p)
+        if (pk == PAT_IS || pk == PAT_NAME) { castIs(c, e, d - 1u64, c.a0(subj), c.a0(p), c.a1(p)) }
+      }
+      ckWalkExpr(c, e, k, d - 1u64, c.a1(arm))
+      e.popCastsTo(m0)
+    }
+    ckWalkExpr(c, e, k, d - 1u64, c.a2(n))
+    return
+  }
   var ks = Buf<U32>()
   ckKids(c, n, ks)
   for (i in 0u64 until ks.len) { ckWalkExpr(c, e, k, d - 1u64, ks[i]) }
@@ -578,27 +660,244 @@ partial fun ckWalkExpr(c: &mut Ctx, e: &mut Em, k: &mut Ck, d: U64, n: U32) decr
 // the hooks of the passes
 partial fun ckHook(c: &mut Ctx, e: &mut Em, k: &mut Ck, n: U32) {
   adtHook(c, e, k, n)
+  effHook(c, e, k, n)
 }
 
 partial fun ckBound(c: &mut Ctx, e: &mut Em, k: &mut Ck, s: U32, t: U32) {
   adtBound(c, e, k, s, t)
+  // a local holding heap memory is dropped: heap work of its function
+  if (t != TY_ERR && t != TY_NEVER && !e.isCap(t) && isHeap(c, e, 100u64, t) && !isHandleInit(c, c.a2(s)) && !isHandleType(c, c.a1(s))) {
+    val f = k.regs[K_FUN].truncU32()
+    if (f != NONE && f.toU64() < k.dix.len && k.dix[f.toU64()] != NONE && !insideLambda(c, k, s)) {
+      val i = k.dix[f.toU64()].toU64()
+      k.fx[i] = k.fx[i] | FX_HEAP
+    }
+  }
+}
+
+// ---- calls ----------------------------------------------------------------------------------
+
+partial fun Ck.addEdge(&mut this, from: U32, to: U32, n: U32, cx: U8) {
+  if (n.toU64() < this.callee.len) { this.callee[n.toU64()] = to }
+  this.eFrom.push(from)
+  this.eTo.push(to)
+  this.eNode.push(n)
+  this.eCtx.push(cx)
+}
+
+// a lambda that is stored (bound, assigned, returned, a function's body) rather than given to
+// a template's function parameter
+partial fun isStoredLambda(c: &Ctx, k: &Ck, lam: U32): Bool {
+  val p = k.parentOf(lam)
+  if (p == NONE) { return true }
+  val pk = c.kindOf(p)
+  pk == S_VAL || pk == S_VAR || pk == S_ASSIGN || pk == S_RET || pk == D_FUN || pk == E_ARRAY || pk == F_FIELD
+}
+
+// the context of a call node inside declaration `dn`
+partial fun callCtx(c: &Ctx, k: &Ck, dn: U32, n: U32): U8 {
+  var p = k.parentOf(n)
+  var x = n
+  while (p != NONE) {
+    if (c.kindOf(p) == E_LAMBDA && isStoredLambda(c, k, p)) { return EC_STORED }
+    if (c.kindOf(p) == D_FUN) {
+      if (c.decOf(p) == x) { return 255u8 }
+      if (c.a4(p) == x) { return EC_BODY }
+      return EC_REQ
+    }
+    if (c.kindOf(p) == D_LAW) { return EC_LAW }
+    if (c.kindOf(p) == D_CONST) { return EC_CONST }
+    x = p
+    p = k.parentOf(p)
+  }
+  EC_BODY
+}
+
+// the function a plain call `f(..)` names (not a local), or NONE
+partial fun callDecl(c: &Ctx, e: &Em, n: U32): U32 {
+  val s = c.a0(n)
+  val f = tabGet(e.symFun, s)
+  if (f == NONE || c.kindOf(f) != D_FUN || c.isPreludeDecl(f)) { return NONE }
+  f
+}
+
+// the plain calls of every declaration (member calls are added by the typed walk)
+partial fun collectCalls(c: &mut Ctx, e: &mut Em, k: &mut Ck) {
+  for (i in 0u64 until k.decls.len) {
+    val dn = k.decls[i]
+    var ns = Buf<U32>()
+    subtree(c, dn, ns)
+    for (j in 0u64 until ns.len) {
+      val n = ns[j]
+      if (c.kindOf(n) == E_CALL && !callIsLocal(c, k, n)) {
+        val f = callDecl(c, e, n)
+        if (f != NONE) {
+          val cx = callCtx(c, k, dn, n)
+          if (cx != 255u8) { k.addEdge(dn, f, n, cx) }
+        }
+      }
+    }
+  }
+}
+
+// does the call `f(..)` name a local or parameter (a function value) rather than a function?
+partial fun callIsLocal(c: &Ctx, k: &Ck, n: U32): Bool = bindsName(c, k, n, c.a0(n))
+
+// is `s` bound as a local, loop variable, lambda or function parameter around node `n`?
+partial fun bindsName(c: &Ctx, k: &Ck, n: U32, s: U32): Bool = bindingNode(c, k, n, s) != NONE
+
+// the node binding `s` around node `n`: an S_VAL / S_VAR / S_VALTUP statement, a loop or
+// lambda (its own variables), a P_PARAM; NONE when `s` is not a local there
+partial fun bindingNode(c: &Ctx, k: &Ck, n: U32, s: U32): U32 {
+  var x = n
+  var p = k.parentOf(n)
+  while (p != NONE) {
+    val pk = c.kindOf(p)
+    if (pk == E_BLOCK || pk == E_LAMBDA || pk == S_FOR || pk == S_WHILE || pk == S_FORIN || pk == S_CHUNKS) {
+      val l = if (pk == E_BLOCK) c.a0(p) else if (pk == E_LAMBDA) c.a1(p) else if (pk == S_FOR) c.a3(p) else if (pk == S_WHILE) c.a1(p) else c.a2(p)
+      var found = NONE
+      for (i in 0u64 until c.listLen(l)) {
+        val st = c.listAt(l, i)
+        if (st == x) { break }
+        val sk = c.kindOf(st)
+        if ((sk == S_VAL || sk == S_VAR) && c.a0(st) == s) { found = st }
+        if (sk == S_VALTUP) {
+          for (q in 0u64 until c.listLen(c.a0(st))) {
+            if (c.listAt(c.a0(st), q) == s) { found = st }
+          }
+        }
+      }
+      if (found != NONE) { return found }
+      if (pk == E_LAMBDA) {
+        if (c.a0(p) == NONE && s == S_it) { return p }
+        for (q in 0u64 until c.listLen(c.a0(p))) {
+          if (c.listAt(c.a0(p), q) == s) { return p }
+        }
+      }
+      if (pk == S_FOR && c.a0(p) == s) { return p }
+      if (pk == S_FORIN) {
+        for (q in 0u64 until c.listLen(c.a0(p))) {
+          if (c.listAt(c.a0(p), q) == s) { return p }
+        }
+      }
+      if (pk == S_CHUNKS) {
+        if (c.a0(p) == s) { return p }
+        for (q in 0u64 until c.listLen(c.a1(p))) {
+          if (c.a0(c.listAt(c.a1(p), q)) == s) { return p }
+        }
+      }
+    }
+    if (pk == D_FUN || pk == D_LAW) {
+      val ps = if (pk == D_FUN) c.a2(p) else c.a1(p)
+      for (q in 0u64 until c.listLen(ps)) {
+        if (c.a0(c.listAt(ps, q)) == s) { return c.listAt(ps, q) }
+      }
+      return NONE
+    }
+    x = p
+    p = k.parentOf(p)
+  }
+  NONE
+}
+
+// is `a` an ancestor of `n` (or `n` itself)?
+partial fun Ck.isWithin(&this, n: U32, a: U32): Bool {
+  var x = n
+  while (x != NONE) {
+    if (x == a) { return true }
+    x = this.parentOf(x)
+  }
+  false
+}
+
+// the function a member call `r.m(..)` names (the receiver's type gives it), or NONE
+partial fun methodDecl(c: &mut Ctx, e: &mut Em, n: U32): U32 {
+  val recv = c.a0(n)
+  val m = c.a1(n)
+  var h = NONE
+  if (c.kindOf(recv) == E_IDENT && e.findLocal(c.a0(recv)) == NONE.toU64()) {
+    // `T.m(..)`: a static call
+    h = c.a0(recv)
+  } else {
+    val t = quietType(c, e, 1000u64, recv, NONE)
+    if (t == TY_ERR || t == TY_NEVER) { return NONE }
+    h = e.headSym(c, t)
+  }
+  if (h == NONE) { return NONE }
+  val f = tabGet(e.symFun, c.memberSym(h, m))
+  if (f == NONE || c.kindOf(f) != D_FUN || c.isPreludeDecl(f)) { return NONE }
+  f
 }
 
 // ---- the orchestrator -------------------------------------------------------------------------
 
 partial fun runFullChecks(c: &mut Ctx, e: &mut Em): Bool {
   if (c.regs[R_NERR] != 0u64) { return false }
+  val snap = e.snapshot()
+  var done = Buf<U8>()
+  for (i in 0u64 until e.tyDone.len) { done.push(e.tyDone[i]) }
+  var help = Buf<U8>()
+  for (i in 0u64 until e.tyHelp.len) { help.push(e.tyHelp[i]) }
   var k = newCk()
   val prog = c.regs[R_PROG].truncU32()
   k.regs[K_PROG] = prog.toU64()
   k.build(c, prog)
+  collectCalls(c, e, k)
+  if (c.regs[R_NERR] == 0u64) { ckTypedWalk(c, e, k) }
+  computeFacts(c, e, k)
   checkAdt(c, e, k)
   checkConc(c, e, k)
   checkEff(c, e, k)
+  checkContracts(c, e, k)
   checkTraits(c, e, k)
   checkGpuSec(c, e, k)
-  if (c.regs[R_NERR] == 0u64) { ckTypedWalk(c, e, k) }
-  // instances the checks' type queries found are emitted like the others
-  drainWorklist(c, e)
+  e.restoreFrom(snap, done, help)
   c.regs[R_NERR] == 0u64
+}
+
+// The checks look at types with the emitter's own functions (quietType, resolveType), which
+// create instances and C declarations as a side effect. Code generation is finished when the
+// checks run, so that output is dropped again: the C buffers, the instances and the call edges
+// return to their state before the checks, and types first completed during the checks are
+// marked not done (a later emission declares them again).
+partial fun Em.snapshot(&this): Buf<U64> {
+  var s = Buf<U64>()
+  s.push(this.cTypes.len)
+  s.push(this.cHelpP.len)
+  s.push(this.cHelp.len)
+  s.push(this.cProtos.len)
+  s.push(this.cFuns.len)
+  s.push(this.fiNode.len)
+  s.push(this.callFrom.len)
+  s.push(this.tyK.len)
+  s.push(this.measFi.len)
+  s
+}
+
+partial fun Em.restoreFrom(&mut this, s: &Buf<U64>, done: &Buf<U8>, help: &Buf<U8>) {
+  this.cTypes.truncate(s[0u64])
+  this.cHelpP.truncate(s[1u64])
+  this.cHelp.truncate(s[2u64])
+  this.cProtos.truncate(s[3u64])
+  this.cFuns.truncate(s[4u64])
+  val nfi = s[5u64]
+  if (this.fiNode.len > nfi) {
+    this.fiNode.truncate(nfi)
+    this.fiTargs.truncate(nfi)
+    this.fiStart.truncate(nfi)
+    this.fiEnd.truncate(nfi)
+    this.fiKey.truncate(nfi)
+    this.unitFile.truncate(nfi)
+    this.fiSelf.truncate(nfi)
+    for (i in 0u64 until this.symFi.len) {
+      if (this.symFi[i] != NONE && this.symFi[i].toU64() >= nfi) { this.symFi[i] = NONE }
+    }
+  }
+  if (this.regs[X_NEXTFI] > nfi) { this.regs[X_NEXTFI] = nfi }
+  this.callFrom.truncate(s[6u64])
+  this.callTo.truncate(s[6u64])
+  this.measFi.truncate(s[8u64])
+  for (i in 0u64 until this.tyDone.len) { this.tyDone[i] = if (i < done.len) done[i] else 0u8 }
+  for (i in 0u64 until this.tyHelp.len) { this.tyHelp[i] = if (i < help.len) help[i] else 0u8 }
+  this.tyPend.clear()
 }

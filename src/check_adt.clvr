@@ -453,7 +453,9 @@ partial fun boundaryType(c: &mut Ctx, e: &mut Em, tn: U32, isExtern: Bool, isRes
   if (tk == K_FN) {
     var m = Bytes()
     m.append(b"a stored function (")
-    typeName(c, e, 100u64, m, t)
+    if (c.kindOf(tn) == T_FN) { m.append(b"Fn<") }
+    appendTypeNode(c, m, tn, 8u64)
+    if (c.kindOf(tn) == T_FN) { m.append(b">") }
     m.append(b") cannot cross an export or extern boundary: its values are the lambdas and functions of this program (SPEC-v3 §3.5 P6)")
     c.errorNode(tn, m)
     return
@@ -522,6 +524,15 @@ partial fun appendTypeNode(c: &Ctx, m: &mut Buf<U8>, tn: U32, depth: U64) decrea
       appendTypeNode(c, m, c.listAt(l, i), depth - 1u64)
     }
     m.append(b")")
+  } else if (k == T_FN) {
+    m.append(b"(")
+    val l = c.a0(tn)
+    for (i in 0u64 until c.listLen(l)) {
+      if (i > 0u64) { m.append(b", ") }
+      appendTypeNode(c, m, c.listAt(l, i), depth - 1u64)
+    }
+    m.append(b") -> ")
+    appendTypeNode(c, m, c.a1(tn), depth - 1u64)
   }
 }
 

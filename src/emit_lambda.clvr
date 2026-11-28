@@ -320,7 +320,13 @@ partial fun Em.markLambdas(&mut this, c: &Ctx) {
     }
   }
   for (n in 0u64 until c.nk.len) {
-    // assigned, or the receiver of a method (which may update it: `b.push(x)`)
+    // a name a lambda passes to a call (perhaps as `&mut`: `f(row)`) is shared too; names it
+    // only reads are copies (captured when the lambda is made)
+    if (c.nk[n] == A_ARG && inLam[c.ntok[n].toU64()] == 1u8 && c.n1[n] != NONE && c.kindOf(c.n1[n]) == E_IDENT) {
+      val s = c.a0(c.n1[n]).toU64()
+      while (this.lamAsg.len <= s) { this.lamAsg.push(0u8) }
+      this.lamAsg[s] = 1u8
+    }
     if ((c.nk[n] == S_ASSIGN || c.nk[n] == E_METHOD) && inLam[c.ntok[n].toU64()] == 1u8) {
       var x = c.n0[n]
       var guard = 0u64

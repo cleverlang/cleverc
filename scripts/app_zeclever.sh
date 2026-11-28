@@ -33,3 +33,17 @@ while IFS= read -r line; do
   fi
 done < "$OUT/cmds.txt"
 echo "zeclever tests: $same / $n identical (stdout and exit code), $diff differ"
+# the CLI (main.clvr) on the README's fixture commands, and its usage text
+cs=0; cn=0
+grep -o '^out/zeclever/zeclever [^|]*< fixtures/[^ ]*' "$Z/README.md" | sort -u > "$OUT/cli.txt"
+echo "out/zeclever/zeclever" >> "$OUT/cli.txt"
+while IFS= read -r line; do
+  args=$(printf '%s' "$line" | sed 's|^out/zeclever/zeclever||; s|<.*||')
+  inp=$(printf '%s' "$line" | sed -n 's|.*< *||p'); [ -n "$inp" ] || inp=/dev/null
+  for w in a b; do rm -rf "$OUT/run$w"; mkdir -p "$OUT/run$w/out/zeclever"; cp -R "$Z/fixtures" "$OUT/run$w/fixtures"; done
+  (cd "$OUT/runa" && timeout 1200 "$OUT/zeclever" $args < "$inp" > ../a.out 2>&1); ea=$?
+  (cd "$OUT/runb" && timeout 1200 "$OUT/lean/zeclever" $args < "$inp" > ../b.out 2>&1); eb=$?
+  cn=$((cn + 1))
+  if [ $ea = $eb ] && cmp -s "$OUT/a.out" "$OUT/b.out"; then cs=$((cs + 1)); echo "SAME (exit $ea) $line"; else echo "DIFF (exit $ea vs $eb) $line"; fi
+done < "$OUT/cli.txt"
+echo "zeclever CLI: $cs / $cn identical"

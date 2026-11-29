@@ -709,13 +709,47 @@ partial fun dzUserCall(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, fi: U32, re
     first = 1u64
   }
   matchArgs(c, n, params, args, first, slots)
-  var argv = Buf<U64>()
+  val np = c.listLen(params)
   var wbSlot = Buf<U64>()
   var wbPlace = Buf<U32>()
   var wbTy = Buf<U32>()
-  // a default argument may name earlier parameters (`dy: U64 = dx`): bound while it is lowered
+  // evaluation follows the source order of the arguments (named ones may come in any order);
+  // defaults last, in parameter order (as the C backend)
+  var ord = Buf<U64>()
+  var key = Buf<U64>()
+  for (i in 0u64 until np) {
+    var kk = np + i + (c.listLen(args) + 1u64)
+    for (j in 0u64 until c.listLen(args)) {
+      if (i < slots.len && slots[i] != NONE && c.a1(c.listAt(args, j)) == slots[i]) { kk = j }
+    }
+    if (recv != NONE && i == 0u64) { kk = 0u64 }
+    else if (recv != NONE && kk < np + c.listLen(args) + 1u64) { kk = kk + 1u64 }
+    ord.push(i)
+    key.push(kk)
+  }
+  for (a in 0u64 until np) {
+    for (b in a + 1u64 until np) {
+      if (key[ord[b]] < key[ord[a]]) {
+        val tq = ord[a]
+        ord[a] = ord[b]
+        ord[b] = tq
+      }
+    }
+  }
+  // two range views borrowed, one `&mut`: their overlap is checked after the arguments
+  val checkViews = needsViewChecks(c, params, slots)
+  var vps = Buf<U64>()
+  var vns = Buf<U64>()
+  var vws = Buf<U8>()
+  // the parameters' values (NONE64: none), by parameter
   var pvals = Buf<U64>()
-  for (i in 0u64 until c.listLen(params)) {
+  var pargs = Buf<U64>()
+  for (i in 0u64 until np) {
+    pvals.push(NONE64)
+    pargs.push(NONE64)
+  }
+  for (oi in 0u64 until np) {
+    val i = ord[oi]
     val p = c.listAt(params, i)
     val mode = c.a1(p)
     val pt = paramTy(c, e, LD, decl, tl, i)
@@ -728,6 +762,7 @@ partial fun dzUserCall(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, fi: U32, re
       return 0u64
     }
     if (isDefault) {
+      // a default argument may name earlier parameters (`dy: U64 = dx`): bound while lowered
       e.pushScope()
       for (j in 0u64 until i) {
         val pj = c.listAt(params, j)
@@ -741,39 +776,85 @@ partial fun dzUserCall(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, fi: U32, re
         }
       }
     }
-    val na0 = argv.len
-    if (nt == VT_NONE) {
+    var av = NONE64
+    var isView = checkViews && mode != 0u32 && isSubView(c, a)
+    if (isView) {
+      val xt0 = quietType(c, e, LD, c.a0(a), NONE)
+      isView = dzIsBuf(e, xt0)
+    }
+    if (isView) {
+      // a range view X.sub(o, n): a copy of the range (copied back for `&mut`), its range kept
+      val xt = quietType(c, e, LD, c.a0(a), NONE)
+      val el = if (xt == TY_BYTES || xt == TY_STRING) TY_U8 else e.ta(xt)
+      val esz = dzElSz(c, e, el)
+      val hx = dx(c, e, dz, c.a0(a), NONE)
+      val o0 = dx(c, e, dz, dzArg(c, c.a2(a), 0u64), TY_U64)
+      val o = dz.wide(o0, dz.regs[DZ_TY].truncU32())
+      val n0 = dx(c, e, dz, dzArg(c, c.a2(a), 1u64), TY_U64)
+      val nn = dz.wide(n0, dz.regs[DZ_TY].truncU32())
+      val ln = dz.x.load(NR_I64, hx, 8u64)
+      dz.trapIf(dz.x.op2(b"or", NT_I1, dz.x.icmp(b"ugt", o, ln), dz.x.icmp(b"ugt", nn, dz.x.op2(b"sub", VT_I64, ln, o))), 4u64)
+      val ptr = dz.x.op2(b"add", VT_I64, dz.x.load(NR_I64, hx, 0u64), dz.x.op2(b"mul", VT_I64, o, dz.k64(esz)))
+      val nb = dz.x.op2(b"mul", VT_I64, nn, dz.k64(esz))
+      vps.push(ptr)
+      vns.push(nb)
+      vws.push(if (mode == 2u32) 1u8 else 0u8)
+      val cp = dzBufNew(dz, nn, esz)
+      var ma = Buf<U64>()
+      ma.push(dz.x.load(NR_I64, cp, 0u64))
+      ma.push(ptr)
+      ma.push(nb)
+      val r0 = dz.x.callNamed(b"__rt_memcpy", VT_I64, ma)
+      if (mode == 2u32) {
+        val sp = dz.slot(8u64)
+        dz.x.store(cp, sp, 0u64)
+        av = sp
+        wbSlot.push(sp)
+        wbPlace.push(a)
+        wbTy.push(pt)
+      } else { av = cp }
+      pvals[i] = cp
+    } else if (nt == VT_NONE) {
       val v0 = dx(c, e, dz, a, pt)
     } else if (dzIsAgg(c, e, pt) || e.isCap(pt)) {
       // an aggregate / a capability: its address (a `&mut` one is changed in place)
       val v = dx(c, e, dz, a, pt)
-      argv.push(dzCoerce(c, e, dz, v, dz.regs[DZ_TY].truncU32(), pt))
+      av = dzCoerce(c, e, dz, v, dz.regs[DZ_TY].truncU32(), pt)
+      pvals[i] = av
     } else if (mode == 2u32) {
-      // `&mut` scalar: a slot of the caller, written back after the call
+      // `&mut` scalar / buffer: a slot of the caller, written back after the call
       val v = dx(c, e, dz, a, pt)
-      val sl = dz.x.regs[NX_SLOT]
-      dz.x.regs[NX_SLOT] = sl + 1u64
-      dz.x.decls.append(b"  slot #")
-      appendU64(dz.x.decls, sl)
-      dz.x.decls.append(b" size 8 align 8\n")
-      val sp = dz.x.def()
-      dz.x.body.append(b"slotaddr i64 #")
-      appendU64(dz.x.body, sl)
-      dz.x.body.push(10u8)
+      val sp = dz.slot(8u64)
       dz.x.store(v, sp, 0u64)
-      argv.push(sp)
+      av = sp
       wbSlot.push(sp)
       wbPlace.push(a)
       wbTy.push(pt)
     } else if (mode == 0u32) {
-      argv.push(dxOwned(c, e, dz, a, pt))
+      av = dxOwned(c, e, dz, a, pt)
+      pvals[i] = av
     } else {
-      argv.push(dx(c, e, dz, a, pt))
+      av = dx(c, e, dz, a, pt)
+      pvals[i] = av
     }
+    pargs[i] = av
     if (isDefault) { e.popScope() }
-    // the parameter's value (a `&mut` scalar's: its slot's contents are not rebound)
-    pvals.push(if (argv.len > na0 && mode != 2u32) argv[argv.len - 1u64] else NONE64)
   }
+  // the overlap checks, pairs in argument order (`&` with `&` never; empty views never overlap)
+  for (i in 0u64 until vps.len) {
+    for (j in i + 1u64 until vps.len) {
+      if (vws[i] != 0u8 || vws[j] != 0u8) {
+        val ne1 = dz.x.icmp(b"ne", vns[i], dz.k64(0u64))
+        val ne2 = dz.x.icmp(b"ne", vns[j], dz.k64(0u64))
+        val lt1 = dz.x.icmp(b"ult", vps[i], dz.x.op2(b"add", VT_I64, vps[j], vns[j]))
+        val lt2 = dz.x.icmp(b"ult", vps[j], dz.x.op2(b"add", VT_I64, vps[i], vns[i]))
+        val ov = dz.x.op2(b"and", NT_I1, dz.x.op2(b"and", NT_I1, ne1, ne2), dz.x.op2(b"and", NT_I1, lt1, lt2))
+        dzTrapText(dz, ov, b"overlapping borrows")
+      }
+    }
+  }
+  var argv = Buf<U64>()
+  for (i in 0u64 until np) { if (pargs[i] != NONE64) { argv.push(pargs[i]) } }
   dzQueue(dz, fi)
   val rt = retTy(c, e, LD, fi)
   val rnt = dzTy(e, rt)
@@ -1023,6 +1104,10 @@ partial fun dxMethod(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, t: U32, c0: U
     val f64 = c.symIs(m, b"toF64")
     return dz.x.op1(if (isSignedTy(rt)) b"sitofp" else b"uitofp", if (f64) VT_F64 else VT_F32, v)
   }
+  if (rt == TY_BOOL && na == 0u64 && (t == TY_U128 || t == TY_I128)) {
+    val v = dx(c, e, dz, recv, NONE)
+    return dzW128(dz, dz.x.op1(b"zext", VT_I64, v), dz.k64(0u64))
+  }
   if (isIntTy(rt) && na == 0u64 && (intBits(rt) == 128u64 || t == TY_U128 || t == TY_I128)) {
     var ck = Buf<U8>()
     ck.push(0u8)
@@ -1088,6 +1173,28 @@ partial fun dzStorePlace(c: &mut Ctx, e: &mut Em, dz: &mut Dz, p0: U32, v: U64) 
         val hz0 = dzCoerce(c, e, dz, v, NONE, pt)
         dzStoreAtOwned(c, e, dz, va, hz0, pt)
       }
+      return
+    }
+  }
+  if (pk == E_METHOD && v != 0u64 && c.a1(p) == S_sub && c.listLen(c.a2(p)) == 2u64) {
+    // X.sub(o, n) written back (a `&mut` argument's copy): its elements into X from o
+    val bt = quietType(c, e, LD, c.a0(p), NONE)
+    if (dzIsBuf(e, bt)) {
+      val el = if (bt == TY_BYTES || bt == TY_STRING) TY_U8 else e.ta(bt)
+      val esz = dzElSz(c, e, el)
+      val o0 = dx(c, e, dz, dzArg(c, c.a2(p), 0u64), TY_U64)
+      val o = dz.wide(o0, dz.regs[DZ_TY].truncU32())
+      val n0 = dx(c, e, dz, dzArg(c, c.a2(p), 1u64), TY_U64)
+      val nn = dz.wide(n0, dz.regs[DZ_TY].truncU32())
+      val h = dzMutBufT(c, e, dz, c.a0(p), el)
+      if (h == 0u64) { return }
+      val vl = dz.x.load(NR_I64, v, 8u64)
+      val cnt = dzSel(dz, dz.x.icmp(b"ult", vl, nn), vl, nn)
+      var ma = Buf<U64>()
+      ma.push(dz.x.op2(b"add", VT_I64, dz.x.load(NR_I64, h, 0u64), dz.x.op2(b"mul", VT_I64, o, dz.k64(esz))))
+      ma.push(dz.x.load(NR_I64, v, 0u64))
+      ma.push(dz.x.op2(b"mul", VT_I64, cnt, dz.k64(esz)))
+      val r0 = dz.x.callNamed(b"__rt_memcpy", VT_I64, ma)
       return
     }
   }
@@ -1261,9 +1368,17 @@ partial fun dzStmt(c: &mut Ctx, e: &mut Em, dz: &mut Dz, s: U32) {
     return
   }
   if (k == S_ASSIGN) {
-    val tgt = c.a0(s)
+    var tgt = c.a0(s)
     val op = c.a1(s).truncU8()
     val tt = quietType(c, e, LD, tgt, NONE)
+    var hidden = false
+    if (op == 0u8 && c.kindOf(tgt) == E_INDEX) {
+      // `a[i][j] = v`: the indices are checked (outermost first) before v is evaluated (as the
+      // C backend); each held by a hidden local
+      e.pushScope()
+      hidden = true
+      tgt = dzHoistIdx(c, e, dz, tgt, 0u64)
+    }
     var v = 0u64
     if (op == 0u8) {
       v = dxOwned(c, e, dz, c.a2(s), tt)
@@ -1281,6 +1396,7 @@ partial fun dzStmt(c: &mut Ctx, e: &mut Em, dz: &mut Dz, s: U32) {
       v = dx(c, e, dz, bn, tt)
     }
     dzStorePlace(c, e, dz, tgt, v)
+    if (hidden) { e.popScope() }
     return
   }
   if (k == S_EXPR) {
@@ -1310,6 +1426,19 @@ partial fun dzStmt(c: &mut Ctx, e: &mut Em, dz: &mut Dz, s: U32) {
     return
   }
   if (k == S_WHILE) {
+    // `decreases (m)`: checked when an iteration starts after another one (trap 9)
+    val meas = c.a2(s)
+    var mt = NONE
+    if (meas != NONE) { mt = quietType(c, e, LD, meas, NONE) }
+    val hasM = meas != NONE && isIntTy(mt) && intBits(mt) <= 64u64
+    var mf = 0u64
+    var mv = 0u64
+    if (hasM) {
+      mf = dz.newVar(NT_I1)
+      mv = dz.newVar(VT_I64)
+      dz.x.vset(mf, dz.x.konst(NT_I1, 0u64))
+      dz.x.vset(mv, dz.k64(0u64))
+    }
     val head = dz.x.newBlk()
     val body = dz.x.newBlk()
     val exit = dz.x.newBlk()
@@ -1320,6 +1449,14 @@ partial fun dzStmt(c: &mut Ctx, e: &mut Em, dz: &mut Dz, s: U32) {
     dz.x.cbr(cv, body, exit)
     dz.x.label(body)
     condCasts(c, e, LD, c.a0(s), true)
+    if (hasM) {
+      val m0 = dx(c, e, dz, meas, mt)
+      val m = dz.wide(m0, dz.regs[DZ_TY].truncU32())
+      val notLess = dz.x.icmp(b"uge", m, dz.x.vget(VT_I64, mv))
+      dz.trapIf(dz.x.op2(b"and", NT_I1, dz.x.vget(NT_I1, mf), notLess), 9u64)
+      dz.x.vset(mv, m)
+      dz.x.vset(mf, dz.x.konst(NT_I1, 1u64))
+    }
     dz.brk.push(exit)
     dzStmts(c, e, dz, c.a1(s))
     dz.brk.pop()
@@ -1961,6 +2098,8 @@ partial fun dxBufLit(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, t: U32): U64 
     val d = dz.x.load(NR_I64, h, 0u64)
     val a = dz.x.op2(b"add", VT_I64, d, dz.x.op2(b"mul", VT_I64, dz.x.vget(VT_I64, iv), dz.k64(esz)))
     dzStoreAt(c, e, dz, a, x, el)
+    // every copy of a buffer / boxed value is one more owner (copy on write keeps them apart)
+    if (!dzIsAgg(c, e, el)) { dzRetainIn(c, e, dz, a, el, 8u64) }
     dz.x.vset(iv, dz.x.op2(b"add", VT_I64, dz.x.vget(VT_I64, iv), dz.k64(1u64)))
     dz.x.br(head)
     dz.x.label(exit)
@@ -2412,19 +2551,60 @@ partial fun dxRecord(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, t: U32, args:
   val fl = e.fieldsOf(c, t, variant)
   var slots = Buf<U32>()
   matchArgs(c, n, fl, args, 0u64, slots)
+  val nf = c.listLen(fl)
   var vals = Buf<U64>()
   var tys = Buf<U32>()
-  for (i in 0u64 until c.listLen(fl)) {
-    val ft = fieldTy(c, e, LD, t, variant, i)
+  for (i in 0u64 until nf) {
+    vals.push(NONE64)
+    tys.push(fieldTy(c, e, LD, t, variant, i))
+  }
+  // the source order of the arguments (named ones in any order), defaults last in field order;
+  // a default may name earlier fields (`nonce: U64 = free % 10u64`)
+  var ord = Buf<U64>()
+  var key = Buf<U64>()
+  val nargs = if (args == NONE) 0u64 else c.listLen(args)
+  for (i in 0u64 until nf) {
+    var kk = nf + i + nargs + 1u64
+    for (j in 0u64 until nargs) {
+      if (i < slots.len && slots[i] != NONE && c.a1(c.listAt(args, j)) == slots[i]) { kk = j }
+    }
+    ord.push(i)
+    key.push(kk)
+  }
+  for (a in 0u64 until nf) {
+    for (b in a + 1u64 until nf) {
+      if (key[ord[b]] < key[ord[a]]) {
+        val tq = ord[a]
+        ord[a] = ord[b]
+        ord[b] = tq
+      }
+    }
+  }
+  for (oi in 0u64 until nf) {
+    val i = ord[oi]
+    val ft = tys[i]
     var a = if (i < slots.len) slots[i] else NONE
+    val isDefault = a == NONE
     if (a == NONE) { a = c.a2(c.listAt(fl, i)) }
     if (a == NONE) {
       dz.bad(c, n, b"a missing field")
       return 0u64
     }
+    if (isDefault) {
+      e.pushScope()
+      for (j in 0u64 until i) {
+        val ntj = dzTy(e, tys[j])
+        val cid = e.declLocal(c.a0(c.listAt(fl, j)), tys[j], LM_VAL)
+        if (ntj != VT_NONE && ntj != NT_BAD && vals[j] != NONE64) {
+          val vr = dz.newVar(ntj)
+          dz.setCid(cid, vr, 0u8)
+          dz.x.vset(vr, vals[j])
+        }
+      }
+    }
     val v = dxOwned(c, e, dz, a, ft)
-    vals.push(dzCoerce(c, e, dz, v, dz.regs[DZ_TY].truncU32(), ft))
-    tys.push(ft)
+    vals[i] = dzCoerce(c, e, dz, v, dz.regs[DZ_TY].truncU32(), ft)
+    if (isDefault) { e.popScope() }
   }
   val r = dzNewAgg(c, e, dz, n, t)
   if (r == 0u64) { return 0u64 }
@@ -7446,4 +7626,55 @@ partial fun dzChunks(c: &mut Ctx, e: &mut Em, dz: &mut Dz, s: U32) {
   dz.x.br(head)
   dz.x.label(exit)
   e.popScope()
+}
+
+// `trap: <text>` (no natrt code) when cnd holds: printed, exit 3
+partial fun dzTrapText(dz: &mut Dz, cnd: U64, text: &Bytes) {
+  val bbad = dz.x.newBlk()
+  val bok = dz.x.newBlk()
+  dz.x.cbr(cnd, bbad, bok)
+  dz.x.label(bbad)
+  val sink = dz.x.regs[NX_SINK]
+  dz.x.regs[NX_SINK] = 0u64
+  var m = Bytes()
+  m.append(b"trap: ")
+  m.append(text)
+  m.push(10u8)
+  dzLit(dz, m)
+  dz.x.regs[NX_SINK] = sink
+  var ea = Buf<U64>()
+  ea.push(dz.k64(3u64))
+  val r = dz.x.callNamed(b"__rt_exit", VT_NONE, ea)
+  dz.x.body.append(b"    trap #5\n")
+  dz.x.label(bok)
+}
+
+// the place p with each buffer index evaluated and bounds checked now (outer levels first) and
+// replaced by a hidden local holding it (the caller pushed a scope for them)
+partial fun dzHoistIdx(c: &mut Ctx, e: &mut Em, dz: &mut Dz, p: U32, k: U64): U32 {
+  if (k > 16u64) { return p }
+  val pk = c.kindOf(p)
+  if (pk == E_FIELD || pk == E_TUPFIELD) {
+    val b2 = dzHoistIdx(c, e, dz, c.a0(p), k + 1u64)
+    if (b2 == c.a0(p)) { return p }
+    return c.node(pk, c.tokOf(p), b2, c.a1(p), c.a2(p))
+  }
+  if (pk != E_INDEX || dzViewCid(c, e, dz, c.a0(p)) != NONE) { return p }
+  val bt = quietType(c, e, LD, c.a0(p), NONE)
+  if (!dzIsBuf(e, bt)) { return p }
+  val b2 = dzHoistIdx(c, e, dz, c.a0(p), k + 1u64)
+  val i0 = dx(c, e, dz, c.a1(p), TY_U64)
+  val i = dz.wide(i0, dz.regs[DZ_TY].truncU32())
+  val h = dx(c, e, dz, b2, NONE)
+  if (h != 0u64) { dz.trapIf(dz.x.icmp(b"uge", i, dz.x.load(NR_I64, h, 8u64)), 4u64) }
+  var nm = Bytes()
+  nm.append(b"clv idx ")
+  appendU64(nm, k)
+  val hs = c.internLit(nm)
+  val cid = e.declLocal(hs, TY_U64, LM_VAL)
+  val vr = dz.newVar(VT_I64)
+  dz.setCid(cid, vr, 0u8)
+  dz.x.vset(vr, i)
+  val hn = c.node(E_IDENT, c.tokOf(p), hs, NONE, NONE)
+  c.node(E_INDEX, c.tokOf(p), b2, hn, NONE)
 }

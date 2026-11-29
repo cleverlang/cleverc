@@ -72,7 +72,7 @@ partial fun dzTy(e: &Em, t: U32): U8 {
   if (t == TY_BYTES || t == TY_STRING) { return VT_I64 }
   if (t < TY_ERR || t.toU64() >= e.tyK.len) { return NT_BAD }
   val k = e.tk(t)
-  if (k == K_BUF || k == K_ARRAY) { return VT_I64 }
+  if (k == K_BUF || k == K_ARRAY || k == K_MAP || k == K_SET) { return VT_I64 }
   // aggregates (records, tuples, enums with payloads, T?, Result): the address of their bytes;
   // an enum without payloads: its variant index. Their components are checked by dzLayout.
   if (k == K_DATA || k == K_TUPLE || k == K_ENUM || k == K_OPT || k == K_RESULT) { return VT_I64 }
@@ -82,6 +82,12 @@ partial fun dzTy(e: &Em, t: U32): U8 {
 partial fun dzScalar(t: U32): Bool = t == TY_BOOL || (isIntTy(t) && intBits(t) <= 64u64) || t == TY_F32 || t == TY_F64
 
 partial fun dzIsBuf(e: &Em, t: U32): Bool = t == TY_BYTES || t == TY_STRING || (t.toU64() < e.tyK.len && t != TY_ERR && (e.tk(t) == K_BUF || e.tk(t) == K_ARRAY))
+
+// an ordered Map<K, V> / Set<K>: a reference-counted buffer of entries (K, V) / keys, sorted by key
+partial fun dzIsMap(e: &Em, t: U32): Bool = t >= TY_ERR && t != TY_ERR && t.toU64() < e.tyK.len && (e.tk(t) == K_MAP || e.tk(t) == K_SET)
+
+// a value held by a reference-counted natrt buffer (buffers, maps, sets)
+partial fun dzIsRcBuf(e: &Em, t: U32): Bool = dzIsBuf(e, t) || dzIsMap(e, t)
 
 // the element size of a buffer's scalar element type
 partial fun dzEsz(t: U32): U64 {
@@ -317,7 +323,7 @@ partial fun dx1(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, want: U32, t: U32,
   }
   if (k == E_FIELD && c.a1(n) == S_len) {
     val bt = quietType(c, e, LD, c.a0(n), NONE)
-    if (dzIsBuf(e, bt)) {
+    if (dzIsRcBuf(e, bt)) {
       val h = dx(c, e, dz, c.a0(n), NONE)
       return dz.x.load(NR_I64, h, 8u64)
     }
@@ -441,7 +447,7 @@ partial fun dxBin(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, t: U32): U64 {
     }
     val ot = operandTy(c, e, l, r)
     val nt = dzTy(e, ot)
-    if ((op == TK_EQEQ || op == TK_NE) && nt == VT_I64 && (dzIsAgg(c, e, ot) || dzIsBuf(e, ot) || dzBoxed(c, e, ot))) {
+    if ((op == TK_EQEQ || op == TK_NE) && nt == VT_I64 && (dzIsAgg(c, e, ot) || dzIsRcBuf(e, ot) || dzBoxed(c, e, ot))) {
       val a0 = dx(c, e, dz, l, ot)
       val a = dzCoerce(c, e, dz, a0, dz.regs[DZ_TY].truncU32(), ot)
       val b0 = dx(c, e, dz, r, ot)
@@ -747,6 +753,10 @@ partial fun dxMethod(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, t: U32, c0: U
     }
   }
   val rt = quietType(c, e, LD, recv, NONE)
+  if (dzIsMap(e, rt)) {
+    val mv = dxMapMethod(c, e, dz, n, recv, m, args, rt, t)
+    if (mv != NONE64) { return mv }
+  }
   if (rt == TY_BYTES || rt == TY_STRING || (dzIsBuf(e, rt) && e.ta(rt) == TY_U8)) {
     var wk = 0u64
     var wb = 0u64
@@ -1135,6 +1145,10 @@ partial fun dzForIn(c: &mut Ctx, e: &mut Em, dz: &mut Dz, s: U32) {
   val vs = c.a0(s)
   val src = c.a1(s)
   val st = quietType(c, e, LD, src, NONE)
+  if (dzIsMap(e, st)) {
+    dzForInMap(c, e, dz, s, st)
+    return
+  }
   if (!dzIsBuf(e, st) || c.listLen(vs) < 1u64 || c.listLen(vs) > 2u64) {
     dz.bad(c, s, b"a for-in loop over this value")
     return
@@ -1749,7 +1763,7 @@ partial fun dzIsPlace(c: &Ctx, n: U32): Bool {
 partial fun dxOwned(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, want: U32): U64 {
   val v = dx(c, e, dz, n, want)
   val t = dz.regs[DZ_TY].truncU32()
-  if (v != 0u64 && dzIsBuf(e, t) && dzIsPlace(c, n)) {
+  if (v != 0u64 && dzIsRcBuf(e, t) && dzIsPlace(c, n)) {
     var a = Buf<U64>()
     a.push(v)
     val r = dz.x.callNamed(b"__rt_buf_retain", VT_NONE, a)
@@ -1959,7 +1973,7 @@ partial fun dzCopy(c: &mut Ctx, e: &mut Em, dz: &mut Dz, dst: U64, src: U64, t: 
 // one reference more on every buffer inside the value of type t at address a
 partial fun dzRetainIn(c: &mut Ctx, e: &mut Em, dz: &mut Dz, a: U64, t: U32, depth: U64) {
   if (depth == 0u64 || !dzHasHeap(c, e, t, 8u64)) { return }
-  if (dzIsBuf(e, t)) {
+  if (dzIsRcBuf(e, t)) {
     var ra = Buf<U64>()
     ra.push(dz.x.load(NR_I64, a, 0u64))
     val r = dz.x.callNamed(b"__rt_buf_retain", VT_NONE, ra)
@@ -2029,7 +2043,7 @@ partial fun dzRetainIn(c: &mut Ctx, e: &mut Em, dz: &mut Dz, a: U64, t: U32, dep
 // does a value of type t hold a buffer?
 partial fun dzHasHeap(c: &mut Ctx, e: &mut Em, t: U32, depth: U64): Bool {
   if (depth == 0u64) { return false }
-  if (dzIsBuf(e, t)) { return true }
+  if (dzIsRcBuf(e, t)) { return true }
   val ag = dzAgg(c, e, t)
   if (ag == AG_NONE || ag == AG_TAG || ag == AG_W128) { return false }
   if (ag == AG_ENUM && dzBoxed(c, e, t)) { return true }
@@ -2140,7 +2154,7 @@ partial fun dzEq(c: &mut Ctx, e: &mut Em, dz: &mut Dz, a: U64, b: U64, t: U32, d
   if (dzScalar(t) && (t == TY_F32 || t == TY_F64)) { return dz.x.fcmp(b"eq", a, b) }
   if (dzScalar(t) || dzAgg(c, e, t) == AG_TAG) { return dz.x.icmp(b"eq", a, b) }
   if (t == TY_UNIT) { return dz.x.konst(NT_I1, 1u64) }
-  if (dzIsBuf(e, t)) {
+  if (dzIsRcBuf(e, t)) {
     // same length and the same elements
     val el = if (t == TY_BYTES || t == TY_STRING) TY_U8 else e.ta(t)
     val la = dz.x.load(NR_I64, a, 8u64)
@@ -2156,7 +2170,34 @@ partial fun dzEq(c: &mut Ctx, e: &mut Em, dz: &mut Dz, a: U64, b: U64, t: U32, d
     ma.push(dz.x.load(NR_I64, b, 0u64))
     ma.push(dz.x.op2(b"mul", VT_I64, la, dz.k64(if (dzScalar(el)) dzEsz(el) else 8u64)))
     val r = dz.x.callNamed(b"__rt_memcmp", VT_I64, ma)
-    if (el == TY_F32 || el == TY_F64 || !dzScalar(el)) { dz.bad(c, NONE, b"an equality of buffers of floats or aggregates") }
+    if (el == TY_F32 || el == TY_F64 || !dzScalar(el)) {
+      // element by element (the lengths are equal here)
+      val esz = dzElSz(c, e, el)
+      dz.x.vset(res, dz.x.konst(NT_I1, 1u64))
+      val iv = dz.newVar(VT_I64)
+      dz.x.vset(iv, dz.k64(0u64))
+      val head = dz.x.newBlk()
+      val body = dz.x.newBlk()
+      val ne = dz.x.newBlk()
+      dz.x.br(head)
+      dz.x.label(head)
+      dz.x.cbr(dz.x.icmp(b"ult", dz.x.vget(VT_I64, iv), la), body, bj)
+      dz.x.label(body)
+      val off = dz.x.op2(b"mul", VT_I64, dz.x.vget(VT_I64, iv), dz.k64(esz))
+      val xa = dzLoadAt(c, e, dz, dz.x.op2(b"add", VT_I64, dz.x.load(NR_I64, a, 0u64), off), el)
+      val ya = dzLoadAt(c, e, dz, dz.x.op2(b"add", VT_I64, dz.x.load(NR_I64, b, 0u64), off), el)
+      val eqv = dzEq(c, e, dz, xa, ya, el, depth - 1u64)
+      val bnext = dz.x.newBlk()
+      dz.x.cbr(eqv, bnext, ne)
+      dz.x.label(bnext)
+      dz.x.vset(iv, dz.x.op2(b"add", VT_I64, dz.x.vget(VT_I64, iv), dz.k64(1u64)))
+      dz.x.br(head)
+      dz.x.label(ne)
+      dz.x.vset(res, dz.x.konst(NT_I1, 0u64))
+      dz.x.br(bj)
+      dz.x.label(bj)
+      return dz.x.vget(NT_I1, res)
+    }
     dz.x.vset(res, dz.x.icmp(b"eq", r, dz.k64(0u64)))
     dz.x.br(bj)
     dz.x.label(bj)
@@ -2276,6 +2317,14 @@ partial fun dx1Agg(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, want: U32, t: U
     if (e.findLocal(s) == NONE.toU64() && tabGet(e.symFun, s) == NONE) {
       val dd = tabGet(e.symData, s)
       if (dd != NONE && e.tk(t) == K_DATA) { return dxRecord(c, e, dz, n, t, args, 0u64, false) }
+      if ((c.symIs(s, b"Map") || c.symIs(s, b"Set")) && na == 0u64 && dzIsMap(e, t)) {
+        val esz = dzElSz(c, e, e.ta(t))
+        if (esz == NONE64) {
+          dz.bad(c, n, b"a map of entries of a later slice")
+          return 0u64
+        }
+        return dzBufNew(dz, dz.k64(0u64), esz)
+      }
       if (s == S_Some && na == 1u64 && dzAgg(c, e, t) == AG_OPT) {
         val v = dxOwned(c, e, dz, c.a1(c.listAt(args, 0u64)), e.ta(t))
         val v2 = dzCoerce(c, e, dz, v, dz.regs[DZ_TY].truncU32(), e.ta(t))
@@ -2297,6 +2346,11 @@ partial fun dx1Agg(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, want: U32, t: U
       }
     }
     return NONE64
+  }
+  if (k == E_FIELD && c.kindOf(c.a0(n)) == E_IDENT && e.findLocal(c.a0(c.a0(n))) == NONE.toU64()) {
+    // `X.N` of a module instance: the constant `X$N`
+    val cd = tabGet(e.symConst, c.memberSym(c.a0(c.a0(n)), c.a1(n)))
+    if (cd != NONE) { return dx(c, e, dz, c.a2(cd), t) }
   }
   if (k == E_METHOD || k == E_FIELD) {
     // `Enum.Variant(..)` / `Enum.Variant`
@@ -3117,7 +3171,7 @@ partial fun dzOk(c: &mut Ctx, e: &mut Em, t: U32): Bool {
   val nt = dzTy(e, t)
   if (nt == NT_BAD) { return false }
   if (nt == VT_NONE || dzScalar(t)) { return true }
-  if (dzIsBuf(e, t)) {
+  if (dzIsBuf(e, t) || dzIsMap(e, t)) {
     if (t == TY_BYTES || t == TY_STRING) { return true }
     return dzElSz(c, e, e.ta(t)) != NONE64
   }
@@ -4247,4 +4301,423 @@ partial fun dzEmitHelpers(c: &mut Ctx, e: &mut Em, dz: &mut Dz, out: &mut Buf<U8
       }
     }
   }
+}
+
+// ---- ordered maps and sets ----
+
+// the sign (-1 / 0 / 1 as i64) of comparing a and b of type t: the structural order of the C
+// backend (fields in order, variants by declaration order, None before Some, bytes
+// lexicographically then by length)
+partial fun dzCmp(c: &mut Ctx, e: &mut Em, dz: &mut Dz, a: U64, b: U64, t: U32, depth: U64): U64 {
+  if (depth == 0u64) {
+    dz.bad(c, NONE, b"an ordering of deeply nested values")
+    return dz.k64(0u64)
+  }
+  if (t == TY_UNIT) { return dz.k64(0u64) }
+  if (dzScalar(t) || dzAgg(c, e, t) == AG_TAG) {
+    var lt = 0u64
+    var gt = 0u64
+    if (t == TY_F32 || t == TY_F64) {
+      lt = dz.x.fcmp(b"ult", a, b)
+      gt = dz.x.fcmp(b"ugt", a, b)
+    } else {
+      val sg = isSignedTy(t)
+      lt = dz.x.icmp(if (sg) b"slt" else b"ult", a, b)
+      gt = dz.x.icmp(if (sg) b"sgt" else b"ugt", a, b)
+    }
+    return dzSign(dz, lt, gt)
+  }
+  if (t == TY_BYTES || t == TY_STRING) {
+    val la = dz.x.load(NR_I64, a, 8u64)
+    val lb = dz.x.load(NR_I64, b, 8u64)
+    val lsh = dz.x.icmp(b"ult", la, lb)
+    val mn = dz.x.def()
+    dz.x.body.append(b"select i64 ")
+    dz.x.ref(lsh)
+    dz.x.body.append(b", ")
+    dz.x.ref(la)
+    dz.x.body.append(b", ")
+    dz.x.ref(lb)
+    dz.x.body.push(10u8)
+    var ma = Buf<U64>()
+    ma.push(dz.x.load(NR_I64, a, 0u64))
+    ma.push(dz.x.load(NR_I64, b, 0u64))
+    ma.push(mn)
+    val r = dz.x.callNamed(b"__rt_memcmp", VT_I64, ma)
+    val bylen = dzSign(dz, dz.x.icmp(b"ult", la, lb), dz.x.icmp(b"ugt", la, lb))
+    val z = dz.x.icmp(b"eq", r, dz.k64(0u64))
+    val res = dz.x.def()
+    dz.x.body.append(b"select i64 ")
+    dz.x.ref(z)
+    dz.x.body.append(b", ")
+    dz.x.ref(bylen)
+    dz.x.body.append(b", ")
+    dz.x.ref(r)
+    dz.x.body.push(10u8)
+    return res
+  }
+  val ag = dzAgg(c, e, t)
+  if (ag == AG_W128) {
+    val lt = dzCmp128(dz, TK_LT, a, b, t == TY_I128)
+    val gt = dzCmp128(dz, TK_GT, a, b, t == TY_I128)
+    return dzSign(dz, lt, gt)
+  }
+  if (ag == AG_REC || ag == AG_OPT || ag == AG_RES || (ag == AG_ENUM && !dzBoxed(c, e, t))) {
+    // components in order, the first difference decides (a tag first for tagged values)
+    val res = dz.newVar(VT_I64)
+    dz.x.vset(res, dz.k64(0u64))
+    val bj = dz.x.newBlk()
+    if (ag != AG_REC) {
+      val ta = dz.x.load(NR_I64, a, 0u64)
+      val tb = dz.x.load(NR_I64, b, 0u64)
+      val st = dzSign(dz, dz.x.icmp(b"ult", ta, tb), dz.x.icmp(b"ugt", ta, tb))
+      dz.x.vset(res, st)
+      val bsame = dz.x.newBlk()
+      dz.x.cbr(dz.x.icmp(b"eq", st, dz.k64(0u64)), bsame, bj)
+      dz.x.label(bsame)
+      val nv = if (ag == AG_ENUM) c.listLen(c.a1(e.ta(t))) else 2u64
+      for (v in 0u64 until nv) {
+        var cts = Buf<U32>()
+        var offs = Buf<U64>()
+        if (ag == AG_OPT) {
+          if (v == 1u64) {
+            cts.push(e.ta(t))
+            offs.push(8u64)
+          }
+        } else if (ag == AG_RES) {
+          cts.push(if (v == 0u64) e.ta(t) else e.tb(t))
+          offs.push(8u64)
+        } else {
+          compTypes(c, e, t, v, cts)
+          for (i in 0u64 until cts.len) {
+            val oi = dzOff(c, e, t, v, i)
+            offs.push(oi)
+          }
+        }
+        if (cts.len > 0u64) {
+          val bv = dz.x.newBlk()
+          val bn = dz.x.newBlk()
+          dz.x.cbr(dz.x.icmp(b"eq", ta, dz.k64(v)), bv, bn)
+          dz.x.label(bv)
+          dzCmpComps(c, e, dz, a, b, cts, offs, res, bj, depth)
+          dz.x.label(bn)
+        }
+      }
+      dz.x.br(bj)
+    } else {
+      var cts = Buf<U32>()
+      var offs = Buf<U64>()
+      compTypes(c, e, t, 0u64, cts)
+      for (i in 0u64 until cts.len) {
+        val oi = dzOff(c, e, t, 0u64, i)
+        offs.push(oi)
+      }
+      dzCmpComps(c, e, dz, a, b, cts, offs, res, bj, depth)
+    }
+    dz.x.label(bj)
+    return dz.x.vget(VT_I64, res)
+  }
+  dz.bad(c, NONE, b"an ordering of values of a later slice")
+  dz.k64(0u64)
+}
+
+// compare components in order into variable res; then branch to bj
+partial fun dzCmpComps(c: &mut Ctx, e: &mut Em, dz: &mut Dz, a: U64, b: U64, cts: &Buf<U32>, offs: &Buf<U64>, res: U64, bj: U64, depth: U64) {
+  for (i in 0u64 until cts.len) {
+    val x = dzLoadAt(c, e, dz, dz.addOff(a, offs[i]), cts[i])
+    val y = dzLoadAt(c, e, dz, dz.addOff(b, offs[i]), cts[i])
+    val ci = dzCmp(c, e, dz, x, y, cts[i], depth - 1u64)
+    dz.x.vset(res, ci)
+    val bnext = dz.x.newBlk()
+    dz.x.cbr(dz.x.icmp(b"eq", ci, dz.k64(0u64)), bnext, bj)
+    dz.x.label(bnext)
+  }
+  dz.x.br(bj)
+}
+
+// -1 / 0 / 1 from (less, greater)
+partial fun dzSign(dz: &mut Dz, lt: U64, gt: U64): U64 {
+  val g = dz.x.op1(b"zext", VT_I64, gt)
+  val l = dz.x.op1(b"zext", VT_I64, lt)
+  dz.x.op2(b"sub", VT_I64, g, l)
+}
+
+// binary search of key k in the sorted map / set h (entries of esz bytes, the key first): the
+// variables (found: i1, pos: i64 — the index, or where k goes)
+partial fun dzMapFind(c: &mut Ctx, e: &mut Em, dz: &mut Dz, h: U64, k: U64, kt: U32, esz: U64): (U64, U64) {
+  val found = dz.newVar(NT_I1)
+  val lo = dz.newVar(VT_I64)
+  val hi = dz.newVar(VT_I64)
+  dz.x.vset(found, dz.x.konst(NT_I1, 0u64))
+  dz.x.vset(lo, dz.k64(0u64))
+  dz.x.vset(hi, dz.x.load(NR_I64, h, 8u64))
+  val head = dz.x.newBlk()
+  val body = dz.x.newBlk()
+  val exit = dz.x.newBlk()
+  dz.x.br(head)
+  dz.x.label(head)
+  dz.x.cbr(dz.x.icmp(b"ult", dz.x.vget(VT_I64, lo), dz.x.vget(VT_I64, hi)), body, exit)
+  dz.x.label(body)
+  val mid = dz.x.op2(b"lshr", VT_I64, dz.x.op2(b"add", VT_I64, dz.x.vget(VT_I64, lo), dz.x.vget(VT_I64, hi)), dz.k64(1u64))
+  val ea = dz.x.op2(b"add", VT_I64, dz.x.load(NR_I64, h, 0u64), dz.x.op2(b"mul", VT_I64, mid, dz.k64(esz)))
+  val ek = dzLoadAt(c, e, dz, ea, kt)
+  val cmp = dzCmp(c, e, dz, ek, k, kt, 8u64)
+  val blt = dz.x.newBlk()
+  val bge = dz.x.newBlk()
+  val bgt = dz.x.newBlk()
+  val beq = dz.x.newBlk()
+  dz.x.cbr(dz.x.icmp(b"slt", cmp, dz.k64(0u64)), blt, bge)
+  dz.x.label(blt)
+  dz.x.vset(lo, dz.x.op2(b"add", VT_I64, mid, dz.k64(1u64)))
+  dz.x.br(head)
+  dz.x.label(bge)
+  dz.x.cbr(dz.x.icmp(b"sgt", cmp, dz.k64(0u64)), bgt, beq)
+  dz.x.label(bgt)
+  dz.x.vset(hi, mid)
+  dz.x.br(head)
+  dz.x.label(beq)
+  dz.x.vset(found, dz.x.konst(NT_I1, 1u64))
+  dz.x.vset(lo, mid)
+  dz.x.br(exit)
+  dz.x.label(exit)
+  (found, lo)
+}
+
+partial fun dxMapMethod(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, recv: U32, m: U32, args: U32, mt: U32, t: U32): U64 {
+  val na = c.listLen(args)
+  val isSet = e.tk(mt) == K_SET
+  val kt = e.mapKey(mt)
+  val et = e.ta(mt)
+  val esz = dzElSz(c, e, et)
+  if (esz == NONE64) { return NONE64 }
+  val vt = if (isSet) TY_UNIT else e.mapVal(mt)
+  val voff = if (isSet) 0u64 else dzOff(c, e, et, 0u64, 1u64)
+  if ((m == S_len || c.symIs(m, b"isEmpty")) && na == 0u64) {
+    val h = dx(c, e, dz, recv, NONE)
+    val ln = dz.x.load(NR_I64, h, 8u64)
+    if (m == S_len) { return ln }
+    return dz.x.icmp(b"eq", ln, dz.k64(0u64))
+  }
+  if (c.symIs(m, b"share") && na == 0u64) {
+    val h = dx(c, e, dz, recv, NONE)
+    var ra = Buf<U64>()
+    ra.push(h)
+    val r = dz.x.callNamed(b"__rt_buf_retain", VT_NONE, ra)
+    return h
+  }
+  if (m == S_clear && na == 0u64) {
+    val h = dzMutBufT(c, e, dz, recv, et)
+    if (h != 0u64) { dz.x.store(dz.k64(0u64), h, 8u64) }
+    return 0u64
+  }
+  if ((m == S_get || c.symIs(m, b"contains")) && na == 1u64) {
+    val k = dx(c, e, dz, dzArg(c, args, 0u64), kt)
+    val h = dx(c, e, dz, recv, NONE)
+    val (fv, pv) = dzMapFind(c, e, dz, h, k, kt, esz)
+    if (c.symIs(m, b"contains")) { return dz.x.vget(NT_I1, fv) }
+    // V?: the value (one reference more) or null
+    val r = dzNewAgg(c, e, dz, n, t)
+    if (r == 0u64) { return 0u64 }
+    dz.x.store(dz.k64(0u64), r, 0u64)
+    val bt = dz.x.newBlk()
+    val bj = dz.x.newBlk()
+    dz.x.cbr(dz.x.vget(NT_I1, fv), bt, bj)
+    dz.x.label(bt)
+    val ea = dz.x.op2(b"add", VT_I64, dz.x.load(NR_I64, h, 0u64), dz.x.op2(b"mul", VT_I64, dz.x.vget(VT_I64, pv), dz.k64(esz)))
+    dz.x.store(dz.k64(1u64), r, 0u64)
+    val va = dz.addOff(ea, voff)
+    val ra = dz.addOff(r, 8u64)
+    if (dzIsAgg(c, e, vt)) { dzCopy(c, e, dz, ra, va, vt) }
+    else {
+      val vv = dzLoadAt(c, e, dz, va, vt)
+      dzStoreAt(c, e, dz, ra, vv, vt)
+      dzRetainIn(c, e, dz, ra, vt, 8u64)
+    }
+    dz.x.br(bj)
+    dz.x.label(bj)
+    return r
+  }
+  if ((m == S_set && na == 2u64 && !isSet) || (c.symIs(m, b"add") && na == 1u64 && isSet)) {
+    val k0 = dxOwned(c, e, dz, dzArg(c, args, 0u64), kt)
+    val k = dzCoerce(c, e, dz, k0, dz.regs[DZ_TY].truncU32(), kt)
+    var v = 0u64
+    if (!isSet) {
+      val v0 = dxOwned(c, e, dz, dzArg(c, args, 1u64), vt)
+      v = dzCoerce(c, e, dz, v0, dz.regs[DZ_TY].truncU32(), vt)
+    }
+    val h = dzMutBufT(c, e, dz, recv, et)
+    if (h == 0u64) { return 0u64 }
+    val (fv, pv) = dzMapFind(c, e, dz, h, k, kt, esz)
+    val bfound = dz.x.newBlk()
+    val bnew = dz.x.newBlk()
+    val bj = dz.x.newBlk()
+    val res = dz.newVar(NT_I1)
+    dz.x.cbr(dz.x.vget(NT_I1, fv), bfound, bnew)
+    dz.x.label(bfound)
+    // the key is there: a map replaces the value; a set keeps it
+    if (!isSet) {
+      val ea = dz.x.op2(b"add", VT_I64, dz.x.load(NR_I64, h, 0u64), dz.x.op2(b"mul", VT_I64, dz.x.vget(VT_I64, pv), dz.k64(esz)))
+      val va = dz.addOff(ea, voff)
+      dzStoreAtOwned(c, e, dz, va, v, vt)
+    }
+    dz.x.vset(res, dz.x.konst(NT_I1, 0u64))
+    dz.x.br(bj)
+    dz.x.label(bnew)
+    // a new entry at pos: grow by one, move the tail up
+    val old = dz.x.load(NR_I64, h, 8u64)
+    val p0 = dzCall2(dz, b"__rt_buf_push", VT_I64, h, dz.k64(esz))
+    val d = dz.x.load(NR_I64, h, 0u64)
+    val pos = dz.x.vget(VT_I64, pv)
+    val at = dz.x.op2(b"add", VT_I64, d, dz.x.op2(b"mul", VT_I64, pos, dz.k64(esz)))
+    var ma = Buf<U64>()
+    ma.push(dz.x.op2(b"add", VT_I64, at, dz.k64(esz)))
+    ma.push(at)
+    ma.push(dz.x.op2(b"mul", VT_I64, dz.x.op2(b"sub", VT_I64, old, pos), dz.k64(esz)))
+    val r0 = dz.x.callNamed(b"__rt_memmove", VT_I64, ma)
+    dzStoreAtOwned(c, e, dz, at, k, kt)
+    if (!isSet) {
+      val va = dz.addOff(at, voff)
+      dzStoreAtOwned(c, e, dz, va, v, vt)
+    }
+    dz.x.vset(res, dz.x.konst(NT_I1, 1u64))
+    dz.x.br(bj)
+    dz.x.label(bj)
+    if (isSet) { return dz.x.vget(NT_I1, res) }
+    return 0u64
+  }
+  if (m == S_remove && na == 1u64) {
+    val k = dx(c, e, dz, dzArg(c, args, 0u64), kt)
+    val h = dzMutBufT(c, e, dz, recv, et)
+    if (h == 0u64) { return 0u64 }
+    val (fv, pv) = dzMapFind(c, e, dz, h, k, kt, esz)
+    var r = 0u64
+    val resB = dz.newVar(NT_I1)
+    dz.x.vset(resB, dz.x.konst(NT_I1, 0u64))
+    if (!isSet) {
+      r = dzNewAgg(c, e, dz, n, t)
+      if (r == 0u64) { return 0u64 }
+      dz.x.store(dz.k64(0u64), r, 0u64)
+    }
+    val bt = dz.x.newBlk()
+    val bj = dz.x.newBlk()
+    dz.x.cbr(dz.x.vget(NT_I1, fv), bt, bj)
+    dz.x.label(bt)
+    val d = dz.x.load(NR_I64, h, 0u64)
+    val pos = dz.x.vget(VT_I64, pv)
+    val at = dz.x.op2(b"add", VT_I64, d, dz.x.op2(b"mul", VT_I64, pos, dz.k64(esz)))
+    if (!isSet) {
+      // the value moves out of the entry
+      dz.x.store(dz.k64(1u64), r, 0u64)
+      val va = dz.addOff(at, voff)
+      val ra = dz.addOff(r, 8u64)
+      val hz4607_0 = dzLoadAt(c, e, dz, va, vt)
+      dzStoreAtOwned(c, e, dz, ra, hz4607_0, vt)
+    }
+    dz.x.vset(resB, dz.x.konst(NT_I1, 1u64))
+    val ln = dz.x.load(NR_I64, h, 8u64)
+    var ma = Buf<U64>()
+    ma.push(at)
+    ma.push(dz.x.op2(b"add", VT_I64, at, dz.k64(esz)))
+    ma.push(dz.x.op2(b"mul", VT_I64, dz.x.op2(b"sub", VT_I64, dz.x.op2(b"sub", VT_I64, ln, pos), dz.k64(1u64)), dz.k64(esz)))
+    val r0 = dz.x.callNamed(b"__rt_memmove", VT_I64, ma)
+    dz.x.store(dz.x.op2(b"sub", VT_I64, ln, dz.k64(1u64)), h, 8u64)
+    dz.x.br(bj)
+    dz.x.label(bj)
+    if (isSet) { return dz.x.vget(NT_I1, resB) }
+    return r
+  }
+  if ((m == S_first || m == S_last) && na == 0u64 && dzAgg(c, e, t) == AG_OPT) {
+    val h = dx(c, e, dz, recv, NONE)
+    val ln = dz.x.load(NR_I64, h, 8u64)
+    val r = dzNewAgg(c, e, dz, n, t)
+    if (r == 0u64) { return 0u64 }
+    dz.x.store(dz.k64(0u64), r, 0u64)
+    val bt = dz.x.newBlk()
+    val bj = dz.x.newBlk()
+    dz.x.cbr(dz.x.icmp(b"ne", ln, dz.k64(0u64)), bt, bj)
+    dz.x.label(bt)
+    val idx = if (m == S_first) dz.k64(0u64) else dz.x.op2(b"sub", VT_I64, ln, dz.k64(1u64))
+    val ea = dz.x.op2(b"add", VT_I64, dz.x.load(NR_I64, h, 0u64), dz.x.op2(b"mul", VT_I64, idx, dz.k64(esz)))
+    dz.x.store(dz.k64(1u64), r, 0u64)
+    val ra = dz.addOff(r, 8u64)
+    if (dzIsAgg(c, e, kt)) { dzCopy(c, e, dz, ra, ea, kt) }
+    else {
+      val hz4639_0 = dzLoadAt(c, e, dz, ea, kt)
+      dzStoreAt(c, e, dz, ra, hz4639_0, kt)
+      dzRetainIn(c, e, dz, ra, kt, 8u64)
+    }
+    dz.x.br(bj)
+    dz.x.label(bj)
+    return r
+  }
+  NONE64
+}
+
+// for (k in set) / for ((k, v) in map): the entries in key order
+partial fun dzForInMap(c: &mut Ctx, e: &mut Em, dz: &mut Dz, s: U32, mt: U32) {
+  val vs = c.a0(s)
+  val isSet = e.tk(mt) == K_SET
+  val kt = e.mapKey(mt)
+  val et = e.ta(mt)
+  val esz = dzElSz(c, e, et)
+  if (esz == NONE64 || c.listLen(vs) < 1u64 || c.listLen(vs) > 2u64) {
+    dz.bad(c, s, b"a for-in loop over this map")
+    return
+  }
+  val h0 = dx(c, e, dz, c.a1(s), NONE)
+  if (h0 == 0u64) { return }
+  val hv = dz.newVar(VT_I64)
+  dz.x.vset(hv, h0)
+  val iv = dz.newVar(VT_I64)
+  dz.x.vset(iv, dz.k64(0u64))
+  val head = dz.x.newBlk()
+  val body = dz.x.newBlk()
+  val step = dz.x.newBlk()
+  val exit = dz.x.newBlk()
+  dz.x.br(head)
+  dz.x.label(head)
+  val h = dz.x.vget(VT_I64, hv)
+  dz.x.cbr(dz.x.icmp(b"ult", dz.x.vget(VT_I64, iv), dz.x.load(NR_I64, h, 8u64)), body, exit)
+  dz.x.label(body)
+  e.pushScope()
+  val h2 = dz.x.vget(VT_I64, hv)
+  val ea = dz.x.op2(b"add", VT_I64, dz.x.load(NR_I64, h2, 0u64), dz.x.op2(b"mul", VT_I64, dz.x.vget(VT_I64, iv), dz.k64(esz)))
+  // one name: the key (a set) or the entry (k, v) of a map; two names: the key and the value
+  var tys = Buf<U32>()
+  var offs = Buf<U64>()
+  if (c.listLen(vs) == 1u64) {
+    tys.push(if (isSet) kt else et)
+    offs.push(0u64)
+  } else {
+    tys.push(kt)
+    offs.push(0u64)
+    tys.push(e.mapVal(mt))
+    val vo = dzOff(c, e, et, 0u64, 1u64)
+    offs.push(vo)
+  }
+  for (q in 0u64 until tys.len) {
+    val ty = tys[q]
+    val cid = e.declLocal(c.listAt(vs, q), ty, LM_VAL)
+    val nt = dzTy(e, ty)
+    if (nt != VT_NONE && nt != NT_BAD) {
+      val a = dz.addOff(ea, offs[q])
+      var xv = 0u64
+      if (dzIsAgg(c, e, ty)) {
+        xv = dzNewAgg(c, e, dz, s, ty)
+        dzCopy(c, e, dz, xv, a, ty)
+      } else { xv = dzLoadAt(c, e, dz, a, ty) }
+      val xr = dz.newVar(nt)
+      dz.setCid(cid, xr, 0u8)
+      dz.x.vset(xr, xv)
+    }
+  }
+  dz.brk.push(exit)
+  dzStmts(c, e, dz, c.a2(s))
+  dz.brk.pop()
+  if (dz.x.regs[NX_DEAD] == 0u64) { dz.x.br(step) }
+  e.popScope()
+  dz.x.label(step)
+  dz.x.vset(iv, dz.x.op2(b"add", VT_I64, dz.x.vget(VT_I64, iv), dz.k64(1u64)))
+  dz.x.br(head)
+  dz.x.label(exit)
 }

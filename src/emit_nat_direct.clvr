@@ -443,7 +443,7 @@ partial fun dxUnary(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, t: U32): U64 {
     val v = dx(c, e, dz, a, t)
     if (v == 0u64) { return 0u64 }
     val ones = dzVecSplat(c, e, dz, t, dz.k64(0xFFFFFFFFFFFFFFFFu64))
-    return dzVecOp(c, e, dz, VO_XOR, t, v, ones, 0u64)
+    return dzVecOp(c, e, dz, NV_XOR, t, v, ones, 0u64)
   }
   if (op == TK_MINUS && c.kindOf(a) == E_INT && isIntTy(t)) {
     val lo = c.intLo[c.a0(a).toU64()]
@@ -7799,24 +7799,24 @@ partial fun dzRetainElems(c: &mut Ctx, e: &mut Em, dz: &mut Dz, h: U64, el: U32,
 // on whole 16-byte chunks with clever-nat's vector ops (v16i8 v8i16 v4i32 v2i64), lane by lane
 // otherwise ----
 
-const VO_ADD: U64 = 1u64
-const VO_SUB: U64 = 2u64
-const VO_MUL: U64 = 3u64
-const VO_AND: U64 = 4u64
-const VO_OR: U64 = 5u64
-const VO_XOR: U64 = 6u64
-const VO_SHL: U64 = 7u64
-const VO_LSHR: U64 = 8u64
-const VO_ASHR: U64 = 9u64
-const VO_ROTL: U64 = 10u64
-const VO_ROTR: U64 = 11u64
-const VO_UMIN: U64 = 12u64
-const VO_UMAX: U64 = 13u64
-const VO_SMIN: U64 = 14u64
-const VO_SMAX: U64 = 15u64
-const VO_EQ: U64 = 16u64
-const VO_ULT: U64 = 17u64
-const VO_SLT: U64 = 18u64
+const NV_ADD: U64 = 1u64
+const NV_SUB: U64 = 2u64
+const NV_MUL: U64 = 3u64
+const NV_AND: U64 = 4u64
+const NV_OR: U64 = 5u64
+const NV_XOR: U64 = 6u64
+const NV_SHL: U64 = 7u64
+const NV_LSHR: U64 = 8u64
+const NV_ASHR: U64 = 9u64
+const NV_ROTL: U64 = 10u64
+const NV_ROTR: U64 = 11u64
+const NV_UMIN: U64 = 12u64
+const NV_UMAX: U64 = 13u64
+const NV_SMIN: U64 = 14u64
+const NV_SMAX: U64 = 15u64
+const NV_EQ: U64 = 16u64
+const NV_ULT: U64 = 17u64
+const NV_SLT: U64 = 18u64
 
 partial fun dzVecBytes(e: &Em, t: U32): U64 = e.vN(t) * dzEsz(e.vLane(t))
 
@@ -7855,10 +7855,10 @@ partial fun dzVecOp(c: &mut Ctx, e: &mut Em, dz: &mut Dz, op: U64, t: U32, a: U6
   val cnt = e.vN(t)
   val bytes = cnt * esz
   val r = dzVecNew(c, e, dz, t)
-  val vecOk = bytes % 16u64 == 0u64 && (op == VO_ADD || op == VO_SUB || op == VO_AND || op == VO_OR || op == VO_XOR || op == VO_EQ || op == VO_ULT || op == VO_SLT || (op == VO_MUL && esz < 8u64) || ((op == VO_UMIN || op == VO_UMAX) && esz < 8u64))
+  val vecOk = bytes % 16u64 == 0u64 && (op == NV_ADD || op == NV_SUB || op == NV_AND || op == NV_OR || op == NV_XOR || op == NV_EQ || op == NV_ULT || op == NV_SLT || (op == NV_MUL && esz < 8u64) || ((op == NV_UMIN || op == NV_UMAX) && esz < 8u64))
   if (vecOk) {
     // bitwise operations do not depend on the lane width: as bytes (every lane size selects)
-    val vsz = if (op == VO_AND || op == VO_OR || op == VO_XOR) 1u64 else esz
+    val vsz = if (op == NV_AND || op == NV_OR || op == NV_XOR) 1u64 else esz
     var off = 0u64
     while (off < bytes) {
       val va = dz.x.def()
@@ -7880,11 +7880,11 @@ partial fun dzVecOp(c: &mut Ctx, e: &mut Em, dz: &mut Dz, op: U64, t: U32, a: U6
       val vr = dz.x.def()
       var o1 = va
       var o2 = vb
-      if (op == VO_ULT || op == VO_SLT) {
+      if (op == NV_ULT || op == NV_SLT) {
         o1 = vb
         o2 = va
       }
-      dz.x.body.append(if (op == VO_ADD) b"add " else if (op == VO_SUB) b"sub " else if (op == VO_MUL) b"mul " else if (op == VO_AND) b"and " else if (op == VO_OR) b"or " else if (op == VO_XOR) b"xor " else if (op == VO_EQ) b"vcmpeq " else if (op == VO_ULT) b"vcmhi " else if (op == VO_SLT) b"vcmgt " else if (op == VO_UMIN) b"umin " else b"umax ")
+      dz.x.body.append(if (op == NV_ADD) b"add " else if (op == NV_SUB) b"sub " else if (op == NV_MUL) b"mul " else if (op == NV_AND) b"and " else if (op == NV_OR) b"or " else if (op == NV_XOR) b"xor " else if (op == NV_EQ) b"vcmpeq " else if (op == NV_ULT) b"vcmhi " else if (op == NV_SLT) b"vcmgt " else if (op == NV_UMIN) b"umin " else b"umax ")
       dzVTyName(dz.x.body, vsz)
       dz.x.body.push(32u8)
       dz.x.ref(o1)
@@ -7898,35 +7898,35 @@ partial fun dzVecOp(c: &mut Ctx, e: &mut Em, dz: &mut Dz, op: U64, t: U32, a: U6
   }
   val bits = esz * 8u64
   val mask = if (bits == 64u64) 0xFFFFFFFFFFFFFFFFu64 else (1u64 << bits) - 1u64
-  val sgOp = op == VO_ASHR || op == VO_SMIN || op == VO_SMAX || op == VO_SLT
+  val sgOp = op == NV_ASHR || op == NV_SMIN || op == NV_SMAX || op == NV_SLT
   for (i in 0u64 until cnt) {
     val x = dzLaneGet(dz, a, i, esz, sgOp)
     var y = 0u64
     if (b != NONE64) { y = dzLaneGet(dz, b, i, esz, sgOp) }
     var res = 0u64
-    if (op == VO_ADD) { res = dz.x.op2(b"add", VT_I64, x, y) }
-    else if (op == VO_SUB) { res = dz.x.op2(b"sub", VT_I64, x, y) }
-    else if (op == VO_MUL) { res = dz.x.op2(b"mul", VT_I64, x, y) }
-    else if (op == VO_AND) { res = dz.x.op2(b"and", VT_I64, x, y) }
-    else if (op == VO_OR) { res = dz.x.op2(b"or", VT_I64, x, y) }
-    else if (op == VO_XOR) { res = dz.x.op2(b"xor", VT_I64, x, y) }
-    else if (op == VO_SHL) { res = dz.x.op2(b"shl", VT_I64, x, k) }
-    else if (op == VO_LSHR) { res = dz.x.op2(b"lshr", VT_I64, x, k) }
-    else if (op == VO_ASHR) { res = dz.x.op2(b"ashr", VT_I64, x, k) }
-    else if (op == VO_ROTL || op == VO_ROTR) {
+    if (op == NV_ADD) { res = dz.x.op2(b"add", VT_I64, x, y) }
+    else if (op == NV_SUB) { res = dz.x.op2(b"sub", VT_I64, x, y) }
+    else if (op == NV_MUL) { res = dz.x.op2(b"mul", VT_I64, x, y) }
+    else if (op == NV_AND) { res = dz.x.op2(b"and", VT_I64, x, y) }
+    else if (op == NV_OR) { res = dz.x.op2(b"or", VT_I64, x, y) }
+    else if (op == NV_XOR) { res = dz.x.op2(b"xor", VT_I64, x, y) }
+    else if (op == NV_SHL) { res = dz.x.op2(b"shl", VT_I64, x, k) }
+    else if (op == NV_LSHR) { res = dz.x.op2(b"lshr", VT_I64, x, k) }
+    else if (op == NV_ASHR) { res = dz.x.op2(b"ashr", VT_I64, x, k) }
+    else if (op == NV_ROTL || op == NV_ROTR) {
       // (x << k) | (x >> (bits - k)) for k in 1 ..< bits (k mod bits; 0: x)
       val kk = dz.x.op2(b"and", VT_I64, k, dz.k64(bits - 1u64))
-      val lk = if (op == VO_ROTL) kk else dz.x.op2(b"and", VT_I64, dz.x.op2(b"sub", VT_I64, dz.k64(bits), kk), dz.k64(bits - 1u64))
+      val lk = if (op == NV_ROTL) kk else dz.x.op2(b"and", VT_I64, dz.x.op2(b"sub", VT_I64, dz.k64(bits), kk), dz.k64(bits - 1u64))
       val rk = dz.x.op2(b"and", VT_I64, dz.x.op2(b"sub", VT_I64, dz.k64(bits), lk), dz.k64(bits - 1u64))
       val hi = dz.x.op2(b"shl", VT_I64, x, lk)
       val lo = dz.x.op2(b"lshr", VT_I64, x, rk)
       val rot = dz.x.op2(b"and", VT_I64, dz.x.op2(b"or", VT_I64, hi, lo), dz.k64(mask))
       res = dzSel(dz, dz.x.icmp(b"eq", lk, dz.k64(0u64)), x, rot)
     }
-    else if (op == VO_UMIN || op == VO_UMAX) { res = dzSel(dz, dz.x.icmp(if (op == VO_UMIN) b"ult" else b"ugt", x, y), x, y) }
-    else if (op == VO_SMIN || op == VO_SMAX) { res = dzSel(dz, dz.x.icmp(if (op == VO_SMIN) b"slt" else b"sgt", x, y), x, y) }
+    else if (op == NV_UMIN || op == NV_UMAX) { res = dzSel(dz, dz.x.icmp(if (op == NV_UMIN) b"ult" else b"ugt", x, y), x, y) }
+    else if (op == NV_SMIN || op == NV_SMAX) { res = dzSel(dz, dz.x.icmp(if (op == NV_SMIN) b"slt" else b"sgt", x, y), x, y) }
     else {
-      val cc = if (op == VO_EQ) dz.x.icmp(b"eq", x, y) else if (op == VO_ULT) dz.x.icmp(b"ult", x, y) else dz.x.icmp(b"slt", x, y)
+      val cc = if (op == NV_EQ) dz.x.icmp(b"eq", x, y) else if (op == NV_ULT) dz.x.icmp(b"ult", x, y) else dz.x.icmp(b"slt", x, y)
       res = dzSel(dz, cc, dz.k64(mask), dz.k64(0u64))
     }
     dzLaneSet(dz, r, i, esz, res)
@@ -8060,7 +8060,7 @@ partial fun dxVecMethod(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, recv: U32,
     val a = dx(c, e, dz, recv, vt)
     val b = dx(c, e, dz, dzArg(c, args, 0u64), vt)
     if (a == 0u64 || b == 0u64) { return 0u64 }
-    val op = if (c.symIs(m, b"eq")) VO_EQ else if (c.symIs(m, b"lt")) VO_ULT else VO_SLT
+    val op = if (c.symIs(m, b"eq")) NV_EQ else if (c.symIs(m, b"lt")) NV_ULT else NV_SLT
     return dzVecOp(c, e, dz, op, vt, a, b, 0u64)
   }
   if ((c.symIs(m, b"storeLe") || c.symIs(m, b"storeBe")) && na == 2u64) {
@@ -8104,11 +8104,11 @@ partial fun dxVecBin(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, op: U8, l: U3
     val k = dzArgU64(c, e, dz, r)
     val bits = dzEsz(e.vLane(t)) * 8u64
     dz.trapIf(dz.x.icmp(b"uge", k, dz.k64(bits)), 3u64)
-    return dzVecOp(c, e, dz, if (op == TK_SHL) VO_SHL else VO_LSHR, t, a, NONE64, k)
+    return dzVecOp(c, e, dz, if (op == TK_SHL) NV_SHL else NV_LSHR, t, a, NONE64, k)
   }
   val b = dx(c, e, dz, r, t)
   if (b == 0u64) { return 0u64 }
-  val vo = if (op == TK_PLUSW || op == TK_PLUS) VO_ADD else if (op == TK_MINUSW || op == TK_MINUS) VO_SUB else if (op == TK_STARW || op == TK_STAR) VO_MUL else if (op == TK_AMP) VO_AND else if (op == TK_PIPE) VO_OR else if (op == TK_CARET) VO_XOR else 0u64
+  val vo = if (op == TK_PLUSW || op == TK_PLUS) NV_ADD else if (op == TK_MINUSW || op == TK_MINUS) NV_SUB else if (op == TK_STARW || op == TK_STAR) NV_MUL else if (op == TK_AMP) NV_AND else if (op == TK_PIPE) NV_OR else if (op == TK_CARET) NV_XOR else 0u64
   if (vo == 0u64) {
     dz.bad(c, n, b"a vector operator of a later slice")
     return 0u64
@@ -8128,7 +8128,7 @@ partial fun dxVecIntrinsic(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, s: U32,
     val a = dx(c, e, dz, dzArg(c, args, 0u64), at0)
     val b = dx(c, e, dz, dzArg(c, args, 1u64), at0)
     if (a == 0u64 || b == 0u64) { return 0u64 }
-    val op = if (c.symIs(s, b"min")) VO_UMIN else if (c.symIs(s, b"max")) VO_UMAX else if (c.symIs(s, b"minS")) VO_SMIN else VO_SMAX
+    val op = if (c.symIs(s, b"min")) NV_UMIN else if (c.symIs(s, b"max")) NV_UMAX else if (c.symIs(s, b"minS")) NV_SMIN else NV_SMAX
     return dzVecOp(c, e, dz, op, at0, a, b, 0u64)
   }
   if ((c.symIs(s, b"rotl") || c.symIs(s, b"rotr") || c.symIs(s, b"sar")) && na == 2u64) {
@@ -8137,9 +8137,9 @@ partial fun dxVecIntrinsic(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, s: U32,
     val k = dzArgU64(c, e, dz, dzArg(c, args, 1u64))
     if (c.symIs(s, b"sar")) {
       dz.trapIf(dz.x.icmp(b"uge", k, dz.k64(bits)), 3u64)
-      return dzVecOp(c, e, dz, VO_ASHR, at0, a, NONE64, k)
+      return dzVecOp(c, e, dz, NV_ASHR, at0, a, NONE64, k)
     }
-    return dzVecOp(c, e, dz, if (c.symIs(s, b"rotl")) VO_ROTL else VO_ROTR, at0, a, NONE64, k)
+    return dzVecOp(c, e, dz, if (c.symIs(s, b"rotl")) NV_ROTL else NV_ROTR, at0, a, NONE64, k)
   }
   // lane-wise with three operands / saturation / high halves (lane by lane)
   var lk = 0u64
@@ -8169,11 +8169,11 @@ partial fun dxVecIntrinsic(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, s: U32,
     if (lk == 9u64 || lk == 10u64) {
       // xar(a, b, k) = rotr(a ^ b, k); rax1(a, b) = a ^ rotl(b, 1)
       if (lk == 9u64) {
-        val x = dzVecOp(c, e, dz, VO_XOR, at0, a, b, 0u64)
-        return dzVecOp(c, e, dz, VO_ROTR, at0, x, NONE64, kk)
+        val x = dzVecOp(c, e, dz, NV_XOR, at0, a, b, 0u64)
+        return dzVecOp(c, e, dz, NV_ROTR, at0, x, NONE64, kk)
       }
-      val rb = dzVecOp(c, e, dz, VO_ROTL, at0, b, NONE64, dz.k64(1u64))
-      return dzVecOp(c, e, dz, VO_XOR, at0, a, rb, 0u64)
+      val rb = dzVecOp(c, e, dz, NV_ROTL, at0, b, NONE64, dz.k64(1u64))
+      return dzVecOp(c, e, dz, NV_XOR, at0, a, rb, 0u64)
     }
     val r = dzVecNew(c, e, dz, at0)
     val mask = if (bits == 64u64) 0xFFFFFFFFFFFFFFFFu64 else (1u64 << bits) - 1u64

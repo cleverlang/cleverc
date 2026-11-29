@@ -14,19 +14,20 @@ Nothing else is on the path:
 `src/` has 0 `unsafe` and 0 `extern`.
 
 This is an honest snapshot, not a "done" claim. The headline gates below pass, but the case
-sweep is at **157 / 255**, and two of the five flagship apps build and run natively.
+sweep is at **187 / 255**, and two of the five flagship apps build and run natively.
 
 ## Gates
 
 | gate | result | receipt |
 |---|---|---|
-| zero-clang direct self-host | **PASS**: stage2 == stage3 (SHA-256 `e96258e0…`), c1 == c2 == c3 NatIR, under a PATH guard of failing `clang cc gcc ld ld64 lld` stubs; 11 s end to end | `scripts/selfhost_nat_direct.sh`, `receipts/nat_direct_selfhost.txt` |
+| zero-clang direct self-host | **PASS**: stage2 == stage3 (SHA-256 `6456f27d…`, at 7e3f16d), c1 == c2 == c3 NatIR, under a PATH guard of failing `clang cc gcc ld ld64 lld` stubs; 14 s end to end | `scripts/selfhost_nat_direct.sh`, `receipts/nat_direct_selfhost.txt` |
 | natively built cleverc is a working cleverc | its `split` C output for all of `src/` equals the C-built core's (69 files); its NatIR of itself is byte-identical | same |
-| tests/cases via `--backend=nat` | **157 pass, 97 fail, 1 compile failure** of 255 | `receipts/nat_direct_cases.txt` (+ per-case lines) |
-| C backend regressions | **255 / 255** cases, **648 / 648** `err_*` rejections | `scripts/run_cases.sh`, `scripts/run_errs.sh` (out/c_cases.log, out/c_errs.log) |
+| tests/cases via `--backend=nat` | **187 pass, 68 fail, 0 compile failures** of 255 (7e3f16d) | `receipts/nat_direct_cases.txt` (+ per-case lines) |
+| C backend regressions | **255 / 255** cases, **648 / 648** `err_*` rejections (7e3f16d) | `scripts/run_cases.sh`, `scripts/run_errs.sh` (out/c_cases.log, out/c_errs.log) |
 | clever-sat, native | 42/42 CNFs identical to the clang build; 0.29 s build | `receipts/nat_direct_apps.txt` |
 | clever-sqlite, native | interop 9/9 byte-identical with `/usr/bin/sqlite3` both ways; difftest 200 sessions, same single divergence as the clang build | `receipts/nat_direct_apps.txt` |
-| clever-redis / clever-browser / zeclever | build natively, but functions using SIMD `Vec`, `unsafe` blocks and `Net` compile as traps: not usable yet | see "Not done" |
+| clever-redis | builds natively; only 4 functions (the `Net` capability: TCP, pollers, signals) compile as traps: not usable yet | see "Not done" |
+| clever-browser / zeclever | not re-checked after the SIMD slice (before it, `Vec` was their main blocker) | see "Not done" |
 
 ## Performance (honest)
 
@@ -44,16 +45,24 @@ Native code is currently **2–3.2× slower** than clang -O2. It builds about 8�
 
 Known contributors:
 - scope-exit RC releases are not emitted yet, so memory is reclaimed only at exit
-- clever-nat's `factsElim` pass is off; see below
+- clever-nat's `factsElim` and SLP passes are off; see below
 - aggregates go through stack slots, word by word
 
-## clever-nat bug found (Track A)
+## clever-nat bugs found (Track A)
 
 `factsElim` removes a needed bounds check after a `requires b <= a.len && 9u64 <= a.len - b`
 fact, at the index exactly on the bound. Correct at -O0, wrong at -O2; turning off `simplify`,
 `gvn` or `factsElim` each hides it. Minimal reproducer:
 `receipts/clever-nat-factselim-repro/`. Until it is fixed, `bin/cleverc` and the self-host script
-pass `--passes 4294965247` (everything but `factsElim`); `CLEVERC_NAT_PASSES` overrides that.
+pass a pass mask without `factsElim`.
+
+Second: the SLP vectorizer (mask bit 1024) builds vector shifts its own AArch64 instruction selection cannot select (`instruction selection failed (code 4)`), from lane-by-lane 64-bit rotations. Reproducer: `receipts/clever-nat-slp-repro/`.
+
+`bin/cleverc` and the self-host script now pass `--passes 4294964223` (everything but `factsElim` and SLP); `CLEVERC_NAT_PASSES` overrides it.
+
+## cleverc front-end gap found
+
+cleverc accepts one top-level constant defined twice in a package (in two files) and silently uses one value. The native SIMD op codes collided with `emit_vec.clvr`'s `VO_*` this way (now renamed `NV_*`).
 
 ## What Step 2 delivered
 
@@ -83,6 +92,10 @@ Language:
 - Indices are checked before the stored value is evaluated.
 
 Capabilities on natrt:
+- SIMD `Vec<T, N>`: packed lanes in a slot. Whole 16-byte chunks go through clever-nat vector ops (`add sub mul and or xor umin umax vcmpeq vcmhi vcmgt`), the rest lane by lane. Covered: constructors and loads/stores (incl. partial and big-endian), `lane`/`withLane`, masks, operators, min/max, rotates, `blend`, saturating ops, high multiplies, `eor3`/`bcax`/`xar`/`rax1`, reductions, `laneMask`/`maskBits`, `tbl16`/`lookup*`, `shuffle`/`shuffle2`, `concat`/halves, `mulWide*`, (de)interleave.
+- `copyFrom` and `fill` on views, `unsafe { }` blocks, diverging (`Never`) operands.
+
+Capabilities on natrt:
 - `Io`, `Out`, `In`, `Args`, `Fs` (including sorted `Fs.entry` through `getdirentries64` /
   `getdents64`), `Clock`, `Rng`.
 - Executables of `main(io)`.
@@ -97,11 +110,9 @@ Check helpers for Track C: bounds checks go through `dzElemAddr` (`trap #4`) and
 checks through `Dz.checked` / `Dz.rangeCheck`. Canonical `for (i in 0 until n)` induction loops
 are kept for clever-nat's loop BCE.
 
-## Not done (the remaining 98 cases and the three apps)
+## Not done (the remaining 68 cases and three apps)
 
-- **SIMD `Vec`**: no `v16i8 … v2f64` lowering yet. This blocks about 20 cases (`vec_*`,
-  `hw_aes`, `sec_tbl16`, `sec_hw`, `par_vec`, some `gpu_*`) and most of clever-browser,
-  clever-redis and zeclever.
+- **SIMD `Vec`, the rest**: `compressLanes`, the AES / crypto intrinsics, some memory forms (`vec_mem`, `vec_split`, `vec_compress`, `hw_aes`, `sec_hw`, `par_vec`, some `gpu_*`).
 - **Concurrency**: `par`, `scope`, `Channel`, actors, `Locked`, `Atomic` (`conc_*`,
   `shared_*`), and reduce loops (`gpu_reduce`).
 - **`Net`** (TCP / poll) and `Process` capabilities.

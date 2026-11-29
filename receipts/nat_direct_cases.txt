@@ -1,4 +1,4 @@
-# tests/cases through the direct native backend (scripts/run_cases_nat.sh), core at 126ce09
-PASS 157 / FAIL 97 / CFAIL 1 of 255
-history: 55 (998d86e) -> 74 (b2e06b7) -> 111 (21d5653) -> 151 (13c898c) -> 157 (126ce09)
-per-case lines: receipts/nat_direct_cases_126ce09.txt
+# tests/cases through the direct native backend (scripts/run_cases_nat.sh), core at 7e3f16d
+PASS 187 / FAIL 68 / CFAIL 0 of 255
+history: 55 (998d86e) -> 74 (b2e06b7) -> 111 (21d5653) -> 151 (13c898c) -> 157 (126ce09) -> 165 (c091e74) -> 175 (aecba4c) -> 187 (7e3f16d)
+per-case lines: receipts/nat_direct_cases_7e3f16d.txt

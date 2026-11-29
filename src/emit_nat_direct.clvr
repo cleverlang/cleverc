@@ -3894,6 +3894,10 @@ partial fun dxIntrinsic(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, s: U32, ar
     dz.trapIf(dz.x.op2(b"xor", NT_I1, ok, dz.x.konst(NT_I1, 1u64)), 8u64)
     return b
   }
+  if (s == S_unsafe && na == 1u64 && c.kindOf(dzArg(c, args, 0u64)) == E_BLOCK) {
+    // unsafe { .. }: its block
+    return dzBlockVal(c, e, dz, c.a0(dzArg(c, args, 0u64)), t)
+  }
   if ((c.symIs(s, b"eor3") || c.symIs(s, b"bcax")) && na == 3u64 && isIntTy(t) && intBits(t) <= 64u64) {
     // eor3(a, b, c) = a ^ b ^ c; bcax(a, b, c) = a ^ (b & ~c) on integers
     val nt = dzTyI(t)

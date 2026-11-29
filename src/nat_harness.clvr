@@ -1,0 +1,100 @@
+package cleverc
+
+// The argument readers of the native test harness (`cleverc nat-harness`), as Clever source added
+// to the program (a prelude file): the cursor-based readers of the C harness's runtime
+// (clv_rd_lit / clv_rd_u / clv_rd_i / clv_rd_bool / clv_rd_name / clv_rd_bytes / clv_rd_str,
+// src/rt.clvr), over the argument's bytes `s` and a position `p`. emit_nat_direct.clvr generates
+// one reader per argument type (nat_rd_<t>) that calls these. In the text, `@` stands for a
+// double quote (byte literals cannot hold one).
+fun natHarnessSource(): Bytes {
+  var s = Bytes()
+  s.append(b"partial fun __nh_at(s: &Bytes, p: U64): U8 = if (p < s.len) s[p] else 0u8\n")
+  s.append(b"partial fun __nh_ch(s: &Bytes, p: &mut U64, c: U8): Bool {\n")
+  s.append(b"  if (p < s.len && s[p] == c) {\n    p = p + 1u64\n    return true\n  }\n  false\n}\n")
+  s.append(b"partial fun __nh_lit(s: &Bytes, p: &mut U64, lit: &Bytes): Bool {\n")
+  s.append(b"  if (p > s.len || lit.len > s.len - p) { return false }\n")
+  s.append(b"  for (i in 0u64 until lit.len) { if (s[p + i] != lit[i]) { return false } }\n")
+  s.append(b"  p = p + lit.len\n  true\n}\n")
+  // a hex digit's value (99: not one); the loose digit of \u / \x escapes
+  s.append(b"partial fun __nh_hexd(c: U8): U64 = if (c >= 48u8 && c <= 57u8) (c - 48u8).toU64() else if (c >= 97u8 && c <= 102u8) (c - 87u8).toU64() else if (c >= 65u8 && c <= 70u8) (c - 55u8).toU64() else 99u64\n")
+  s.append(b"partial fun __nh_hexv(h: U8): U64 = if (h >= 97u8) h.toU64() -% 87u64 else if (h >= 65u8) h.toU64() -% 55u64 else h.toU64() -% 48u64\n")
+  // an unsigned number (decimal or 0x hex, `_` separators), wrapping like the C reader's
+  s.append(b"partial fun __nh_isdec(c: U8): Bool = (c >= 48u8 && c <= 57u8) || c == 95u8\n")
+  s.append(b"partial fun __nh_u(s: &Bytes, p: &mut U64): U64 {\n  var v = 0u64\n")
+  s.append(b"  if (__nh_at(s, p) == 48u8 && (__nh_at(s, p + 1u64) == 120u8 || __nh_at(s, p + 1u64) == 88u8)) {\n")
+  s.append(b"    p = p + 2u64\n    var go = true\n    while (go) {\n      val c = __nh_at(s, p)\n")
+  s.append(b"      if (c == 95u8) { p = p + 1u64 } else {\n        val d = __nh_hexd(c)\n")
+  s.append(b"        if (d == 99u64) { go = false } else {\n          v = v *% 16u64 +% d\n          p = p + 1u64\n        }\n      }\n    }\n")
+  s.append(b"  } else {\n    while (__nh_isdec(__nh_at(s, p))) {\n      val c = __nh_at(s, p)\n")
+  s.append(b"      if (c != 95u8) { v = v *% 10u64 +% (c - 48u8).toU64() }\n      p = p + 1u64\n    }\n  }\n  v\n}\n")
+  // the same as two words (U128 / I128 arguments)
+  s.append(b"partial fun __nh_u128(s: &Bytes, p: &mut U64): U128 {\n  var v = 0u128\n")
+  s.append(b"  if (__nh_at(s, p) == 48u8 && (__nh_at(s, p + 1u64) == 120u8 || __nh_at(s, p + 1u64) == 88u8)) {\n")
+  s.append(b"    p = p + 2u64\n    var go = true\n    while (go) {\n      val c = __nh_at(s, p)\n")
+  s.append(b"      if (c == 95u8) { p = p + 1u64 } else {\n        val d = __nh_hexd(c)\n")
+  s.append(b"        if (d == 99u64) { go = false } else {\n          v = v *% 16u128 +% d.toU128()\n          p = p + 1u64\n        }\n      }\n    }\n")
+  s.append(b"  } else {\n    while (__nh_isdec(__nh_at(s, p))) {\n      val c = __nh_at(s, p)\n")
+  s.append(b"      if (c != 95u8) { v = v *% 10u128 +% (c - 48u8).toU64().toU128() }\n      p = p + 1u64\n    }\n  }\n  v\n}\n")
+  s.append(b"partial fun __nh_bool(s: &Bytes, p: &mut U64): Bool {\n")
+  s.append(b"  if (__nh_lit(s, p, b@true@)) { return true }\n  val q = __nh_lit(s, p, b@false@)\n  false\n}\n")
+  s.append(b"partial fun __nh_isname(c: U8): Bool = (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8) || c == 95u8 || c == 36u8\n")
+  s.append(b"partial fun __nh_name(s: &Bytes, p: &mut U64): Bytes {\n  var r = Bytes()\n")
+  s.append(b"  while (__nh_isname(__nh_at(s, p))) {\n    r.push(__nh_at(s, p))\n    p = p + 1u64\n  }\n  r\n}\n")
+  s.append(b"partial fun __nh_is(a: &Bytes, b: &Bytes): Bool = a == b\n")
+  // Bytes: x"0a1b", b"text" or [1, 2]
+  s.append(b"partial fun __nh_bytes(s: &Bytes, p: &mut U64): Bytes {\n  var b = Bytes()\n")
+  s.append(b"  if (__nh_at(s, p) == 120u8 && __nh_at(s, p + 1u64) == 34u8) {\n    p = p + 2u64\n    var go = true\n")
+  s.append(b"    while (go && __nh_at(s, p) != 0u8 && __nh_at(s, p) != 34u8) {\n")
+  s.append(b"      val a = __nh_hexd(__nh_at(s, p))\n      val c = __nh_hexd(__nh_at(s, p + 1u64))\n")
+  s.append(b"      if (a == 99u64 || c == 99u64) { go = false } else {\n        b.push((a * 16u64 + c).truncU8())\n        p = p + 2u64\n      }\n    }\n")
+  s.append(b"    val q = __nh_ch(s, p, 34u8)\n")
+  s.append(b"  } else if (__nh_at(s, p) == 98u8 && __nh_at(s, p + 1u64) == 34u8) {\n    p = p + 2u64\n")
+  s.append(b"    while (__nh_at(s, p) != 0u8 && __nh_at(s, p) != 34u8) {\n      b.push(__nh_at(s, p))\n      p = p + 1u64\n    }\n")
+  s.append(b"    val q = __nh_ch(s, p, 34u8)\n")
+  s.append(b"  } else if (__nh_ch(s, p, 91u8)) {\n")
+  s.append(b"    while (__nh_at(s, p) != 0u8 && __nh_at(s, p) != 93u8) {\n      b.push(__nh_u(s, p).truncU8())\n      val q = __nh_ch(s, p, 44u8)\n    }\n")
+  s.append(b"    val q2 = __nh_ch(s, p, 93u8)\n  }\n  b\n}\n")
+  // String: quoted with escapes (\n \t \r \0 \xHH \uXXXX, a surrogate pair as two), else bare
+  s.append(b"partial fun __nh_hexn(s: &Bytes, p: &mut U64, k: U64): U64 {\n  var cp = 0u64\n  var i = 0u64\n")
+  s.append(b"  while (i < k && __nh_at(s, p + 1u64) != 0u8) {\n    p = p + 1u64\n    cp = cp *% 16u64 +% __nh_hexv(__nh_at(s, p))\n    i = i + 1u64\n  }\n  cp\n}\n")
+  s.append(b"partial fun __nh_utf8(b: &mut Bytes, cp: U64) {\n")
+  s.append(b"  if (cp < 128u64) { b.push(cp.truncU8()) }\n")
+  s.append(b"  else if (cp < 2048u64) {\n    b.push((192u64 | (cp >> 6u64)).truncU8())\n    b.push((128u64 | (cp & 63u64)).truncU8())\n  }\n")
+  s.append(b"  else if (cp < 65536u64) {\n    b.push((224u64 | (cp >> 12u64)).truncU8())\n    b.push((128u64 | ((cp >> 6u64) & 63u64)).truncU8())\n    b.push((128u64 | (cp & 63u64)).truncU8())\n  }\n")
+  s.append(b"  else {\n    b.push((240u64 | ((cp >> 18u64) & 7u64)).truncU8())\n    b.push((128u64 | ((cp >> 12u64) & 63u64)).truncU8())\n    b.push((128u64 | ((cp >> 6u64) & 63u64)).truncU8())\n    b.push((128u64 | (cp & 63u64)).truncU8())\n  }\n}\n")
+  s.append(b"partial fun __nh_str(s: &Bytes, p: &mut U64): Bytes {\n  var b = Bytes()\n")
+  s.append(b"  if (!__nh_ch(s, p, 34u8)) {\n")
+  s.append(b"    while (__nh_at(s, p) != 0u8 && __nh_at(s, p) != 44u8 && __nh_at(s, p) != 41u8 && __nh_at(s, p) != 93u8) {\n")
+  s.append(b"      b.push(__nh_at(s, p))\n      p = p + 1u64\n    }\n    return b\n  }\n")
+  s.append(b"  while (__nh_at(s, p) != 0u8 && __nh_at(s, p) != 34u8) {\n    val v = __nh_at(s, p)\n")
+  s.append(b"    if (v == 92u8) {\n      p = p + 1u64\n      val e = __nh_at(s, p)\n")
+  s.append(b"      if (e == 117u8) {\n        var cp = __nh_hexn(s, p, 4u64)\n")
+  s.append(b"        if (cp >= 55296u64 && cp < 56320u64 && __nh_at(s, p + 1u64) == 92u8 && __nh_at(s, p + 2u64) == 117u8) {\n")
+  s.append(b"          p = p + 2u64\n          val lo = __nh_hexn(s, p, 4u64)\n")
+  s.append(b"          cp = 65536u64 +% ((cp -% 55296u64) << 10u64) +% (lo -% 56320u64)\n        }\n")
+  s.append(b"        __nh_utf8(b, cp)\n        p = p + 1u64\n")
+  s.append(b"      } else if (e == 120u8) {\n        val x = __nh_hexn(s, p, 2u64)\n        b.push((x & 255u64).truncU8())\n        p = p + 1u64\n")
+  s.append(b"      } else {\n")
+  s.append(b"        b.push(if (e == 110u8) 10u8 else if (e == 116u8) 9u8 else if (e == 114u8) 13u8 else if (e == 48u8) 0u8 else e)\n")
+  s.append(b"        p = p + 1u64\n      }\n")
+  s.append(b"    } else {\n      b.push(v)\n      p = p + 1u64\n    }\n  }\n")
+  s.append(b"  val q = __nh_ch(s, p, 34u8)\n  b\n}\n")
+  for (i in 0u64 until s.len) { if (s[i] == 64u8) { s[i] = 34u8 } }
+  s
+}
+
+// the helpers the generated readers call
+fun natHarnessNames(): Buf<Bytes> {
+  var r = Buf<Bytes>()
+  r.push(b"__nh_ch")
+  r.push(b"__nh_lit")
+  r.push(b"__nh_u")
+  r.push(b"__nh_u128")
+  r.push(b"__nh_bool")
+  r.push(b"__nh_name")
+  r.push(b"__nh_is")
+  r.push(b"__nh_bytes")
+  r.push(b"__nh_str")
+  r.push(b"__nh_at")
+  r
+}

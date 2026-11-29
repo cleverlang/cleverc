@@ -8222,6 +8222,33 @@ partial fun dxVecIntrinsic(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, s: U32,
     }
     return dzVecOp(c, e, dz, if (c.symIs(s, b"rotl")) NV_ROTL else NV_ROTR, at0, a, NONE64, k)
   }
+  val isDi = c.symIs(s, b"deinterleave3") || c.symIs(s, b"deinterleave4")
+  if (isDi && na == 1u64 && esz == 1u64 && dzAgg(c, e, t) == AG_REC) {
+    // (x0, .., x{m-1}) with x_k[i] = v[m i + k]
+    val m = if (c.symIs(s, b"deinterleave3")) 3u64 else 4u64
+    val v = dx(c, e, dz, dzArg(c, args, 0u64), at0)
+    if (v == 0u64) { return 0u64 }
+    val r = dzNewAgg(c, e, dz, n, t)
+    if (r == 0u64) { return 0u64 }
+    val per = cnt / m
+    for (k in 0u64 until m) {
+      val ok = dzOff(c, e, t, 0u64, k)
+      for (i in 0u64 until per) { dz.x.store(dz.x.load(NR_I8, v, m * i + k), r, ok + i) }
+    }
+    return r
+  }
+  val isIn = c.symIs(s, b"interleave3") || c.symIs(s, b"interleave4")
+  if (isIn && (na == 3u64 || na == 4u64) && esz == 1u64 && e.isVec(t)) {
+    // r[m i + k] = x_k[i]
+    val m = na
+    val r = dzVecNew(c, e, dz, t)
+    for (k in 0u64 until m) {
+      val xk = dx(c, e, dz, dzArg(c, args, k), at0)
+      if (xk == 0u64) { return 0u64 }
+      for (i in 0u64 until cnt) { dz.x.store(dz.x.load(NR_I8, xk, i), r, m * i + k) }
+    }
+    return r
+  }
   if (c.symIs(s, b"concat") && na == 2u64 && e.isVec(t)) {
     val a = dx(c, e, dz, dzArg(c, args, 0u64), at0)
     val b = dx(c, e, dz, dzArg(c, args, 1u64), at0)

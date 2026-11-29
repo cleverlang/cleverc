@@ -455,6 +455,11 @@ partial fun dxUnary(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, t: U32): U64 {
   if (op == TK_MINUS) {
     if (nt == VT_F64 || nt == VT_F32) { return dz.x.op1(b"fneg", nt, v) }
     if (isSignedTy(t)) { return dz.checked(TK_MINUS, t, dz.x.konst(nt, 0u64), v) }
+    // an unsigned -e is 0 - e: it traps unless e is 0
+    if (isIntTy(t) && intBits(t) <= 64u64) {
+      dz.trapIf(dz.x.icmp(b"ne", v, dz.x.konst(nt, 0u64)), 1u64)
+      return dz.x.konst(nt, 0u64)
+    }
   }
   dz.bad(c, n, b"this unary operator")
   0u64

@@ -269,8 +269,13 @@ partial fun dx(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, want: U32): U64 {
     // unreachable; a placeholder value keeps the text well formed
     val b = dz.x.newBlk()
     dz.x.label(b)
-    val nt = dzTy(e, t)
-    v = if (nt == VT_NONE || nt == NT_BAD) 0u64 else dz.x.konst(nt, 0u64)
+    // (a Never-typed operand stands for the type its context wants)
+    var pt = t
+    if ((t == TY_NEVER || dzTy(e, t) == VT_NONE) && want != NONE) { pt = want }
+    if (pt == TY_NEVER) { pt = TY_U64 }
+    val nt = dzTy(e, pt)
+    v = if (nt == VT_NONE || nt == NT_BAD) 0u64 else if (dzIsAgg(c, e, pt)) dzNewAgg(c, e, dz, n, pt) else dz.x.konst(nt, 0u64)
+    dz.regs[DZ_TY] = pt.toU64()
   }
   v
 }
@@ -672,6 +677,12 @@ partial fun dxIf(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, want: U32, t: U32
   } else { dz.x.br(bj) }
   dz.x.label(bj)
   dz.regs[DZ_TY] = t.toU64()
+  if (t == TY_NEVER) {
+    // both branches left (return / break / trap): the join is unreachable
+    dz.x.body.append(b"    trap #5\n")
+    dz.x.regs[NX_DEAD] = 1u64
+    return 0u64
+  }
   if (res == 0xFFFFFFFFFFFFFFFFu64) { return 0u64 }
   dz.x.vget(nt, res)
 }
@@ -4016,8 +4027,9 @@ partial fun dxIntrinsic(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, s: U32, ar
   if ((c.symIs(s, b"rotl") || c.symIs(s, b"rotr")) && na == 2u64 && isIntTy(t) && intBits(t) <= 64u64) {
     val nt = dzTyI(t)
     val x = dx(c, e, dz, dzArg(c, args, 0u64), t)
-    val kv = dx(c, e, dz, dzArg(c, args, 1u64), NONE)
-    val kt = dz.regs[DZ_TY].truncU32()
+    val kv = dx(c, e, dz, dzArg(c, args, 1u64), TY_U64)
+    var kt = dz.regs[DZ_TY].truncU32()
+    if (kt == TY_NEVER) { kt = TY_U64 }
     val k64 = dz.x.op2(b"and", VT_I64, dz.wide(kv, kt), dz.k64(intBits(t) - 1u64))
     if (intBits(t) == 64u64) { return dz.x.op2(if (c.symIs(s, b"rotl")) b"rotl" else b"rotr", VT_I64, x, k64) }
     if (intBits(t) == 32u64) { return dz.x.op2(if (c.symIs(s, b"rotl")) b"rotl" else b"rotr", VT_I32, x, dz.x.op1(b"trunc", VT_I32, k64)) }

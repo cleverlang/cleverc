@@ -3894,6 +3894,16 @@ partial fun dxIntrinsic(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, s: U32, ar
     dz.trapIf(dz.x.op2(b"xor", NT_I1, ok, dz.x.konst(NT_I1, 1u64)), 8u64)
     return b
   }
+  if ((c.symIs(s, b"eor3") || c.symIs(s, b"bcax")) && na == 3u64 && isIntTy(t) && intBits(t) <= 64u64) {
+    // eor3(a, b, c) = a ^ b ^ c; bcax(a, b, c) = a ^ (b & ~c) on integers
+    val nt = dzTyI(t)
+    val a = dx(c, e, dz, dzArg(c, args, 0u64), t)
+    val b = dx(c, e, dz, dzArg(c, args, 1u64), t)
+    val cc = dx(c, e, dz, dzArg(c, args, 2u64), t)
+    if (c.symIs(s, b"eor3")) { return dz.x.op2(b"xor", nt, dz.x.op2(b"xor", nt, a, b), cc) }
+    val nc = dz.x.op2(b"xor", nt, cc, dz.x.konst(nt, tyMaskBits(t)))
+    return dz.x.op2(b"xor", nt, a, dz.x.op2(b"and", nt, b, nc))
+  }
   if (s == S_mulWide && na == 2u64) {
     // the full product in the next wider type
     val at = quietType(c, e, LD, dzArg(c, args, 0u64), NONE)
@@ -8122,6 +8132,18 @@ partial fun dxVecMethod(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, recv: U32,
     val op = if (c.symIs(m, b"eq")) NV_EQ else if (c.symIs(m, b"lt")) NV_ULT else NV_SLT
     return dzVecOp(c, e, dz, op, vt, a, b, 0u64)
   }
+  if (c.symIs(m, b"shuffle") && na == cnt) {
+    // lane j = a[i_j] (constant indices)
+    val v = dx(c, e, dz, recv, vt)
+    if (v == 0u64) { return 0u64 }
+    val r = dzVecNew(c, e, dz, vt)
+    for (j in 0u64 until cnt) {
+      val ij = constInt(c, e, LD, dzArg(c, args, j))
+      if (ij >= cnt) { return NONE64 }
+      dz.x.store(dz.x.load(dzLaneRaw(esz), v, ij * esz), r, j * esz)
+    }
+    return r
+  }
   if ((c.symIs(m, b"storeLe") || c.symIs(m, b"storeBe")) && na == 2u64) {
     val v0 = dx(c, e, dz, recv, vt)
     if (v0 == 0u64) { return 0u64 }
@@ -8199,6 +8221,53 @@ partial fun dxVecIntrinsic(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, s: U32,
       return dzVecOp(c, e, dz, NV_ASHR, at0, a, NONE64, k)
     }
     return dzVecOp(c, e, dz, if (c.symIs(s, b"rotl")) NV_ROTL else NV_ROTR, at0, a, NONE64, k)
+  }
+  if (c.symIs(s, b"concat") && na == 2u64 && e.isVec(t)) {
+    val a = dx(c, e, dz, dzArg(c, args, 0u64), at0)
+    val b = dx(c, e, dz, dzArg(c, args, 1u64), at0)
+    if (a == 0u64 || b == 0u64) { return 0u64 }
+    val r = dzVecNew(c, e, dz, t)
+    dzCopyBytes(dz, r, a, dz.k64(cnt * esz))
+    dzCopyBytes(dz, dz.addOff(r, cnt * esz), b, dz.k64(cnt * esz))
+    return r
+  }
+  if ((c.symIs(s, b"lowHalf") || c.symIs(s, b"highHalf")) && na == 1u64 && e.isVec(t)) {
+    val a = dx(c, e, dz, dzArg(c, args, 0u64), at0)
+    if (a == 0u64) { return 0u64 }
+    val r = dzVecNew(c, e, dz, t)
+    val half = cnt / 2u64 * esz
+    dzCopyBytes(dz, r, dz.addOff(a, if (c.symIs(s, b"highHalf")) half else 0u64), dz.k64(half))
+    return r
+  }
+  if ((c.symIs(s, b"mulWideLo") || c.symIs(s, b"mulWideHi")) && na == 2u64 && e.isVec(t) && esz <= 4u64) {
+    // the full products of the low (high) half's lanes, in lanes twice as wide
+    val a = dx(c, e, dz, dzArg(c, args, 0u64), at0)
+    val b = dx(c, e, dz, dzArg(c, args, 1u64), at0)
+    if (a == 0u64 || b == 0u64) { return 0u64 }
+    val r = dzVecNew(c, e, dz, t)
+    val half = cnt / 2u64
+    val off = if (c.symIs(s, b"mulWideHi")) half else 0u64
+    for (i in 0u64 until half) {
+      val x = dzLaneGet(dz, a, i + off, esz, false)
+      val y = dzLaneGet(dz, b, i + off, esz, false)
+      dzLaneSet(dz, r, i, esz * 2u64, dz.x.op2(b"mul", VT_I64, x, y))
+    }
+    return r
+  }
+  if (c.symIs(s, b"shuffle2") && na == cnt + 2u64) {
+    // lane j = (a ++ b)[i_j]
+    val a = dx(c, e, dz, dzArg(c, args, 0u64), at0)
+    val b = dx(c, e, dz, dzArg(c, args, 1u64), at0)
+    if (a == 0u64 || b == 0u64) { return 0u64 }
+    val r = dzVecNew(c, e, dz, at0)
+    for (j in 0u64 until cnt) {
+      val ij = constInt(c, e, LD, dzArg(c, args, j + 2u64))
+      if (ij >= 2u64 * cnt) { return NONE64 }
+      val src = if (ij < cnt) a else b
+      val li = if (ij < cnt) ij else ij - cnt
+      dz.x.store(dz.x.load(dzLaneRaw(esz), src, li * esz), r, j * esz)
+    }
+    return r
   }
   // lane-wise with three operands / saturation / high halves (lane by lane)
   var lk = 0u64

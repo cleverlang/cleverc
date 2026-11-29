@@ -9,3 +9,10 @@ wall clock (one run each, Apple M-series, same input):
   bv-8a64587e58700982.cnf: native 5.92 s  | cleverc C clang -O2 2.89 s | Lean clever 2.29 s
   bv-664edb372dd9ac27.cnf: native 20.10 s | cleverc C clang -O2 10.20 s
   (native about 2.0x the clang build; clever-nat runs with factsElim off, see receipts/clever-nat-factselim-repro)
+
+## clever-sqlite (src/main.clvr)
+build: native 0.59 s (no unsupported construct; 3.5 MB NatIR)
+interop (tools/interop.sh): 9/9 scenarios byte-identical both ways with /usr/bin/sqlite3, integrity_check ok
+difftest (tools/diff.sh 200 30 1) vs sqlite3 3.54.0: 200 sessions, 6861 statements: 1 divergence, the same list as the clang build (an application issue)
+workload (60000 indexed inserts in a transaction, 200 range aggregates, one GROUP BY; identical output md5 9d290a68):
+  native 6.65 s | cleverc C clang -O2 2.07 s | Lean clever 2.04 s  (native 3.2x)

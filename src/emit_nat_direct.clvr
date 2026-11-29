@@ -491,6 +491,25 @@ partial fun dxBin(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, t: U32): U64 {
     }
     val ot = operandTy(c, e, l, r)
     val nt = dzTy(e, ot)
+    val ueq = if ((op == TK_EQEQ || op == TK_NE) && nt != NT_BAD) userEqDecl(c, e, ot) else NONE
+    if (ueq != NONE) {
+      // the program's `impl Eq`: a.eq(&b)
+      val fi = instFor(c, e, ueq, e.tb(ot))
+      val a0 = dx(c, e, dz, l, ot)
+      val a = dzCoerce(c, e, dz, a0, dz.regs[DZ_TY].truncU32(), ot)
+      val b0 = dx(c, e, dz, r, ot)
+      val b = dzCoerce(c, e, dz, b0, dz.regs[DZ_TY].truncU32(), ot)
+      if (a == 0u64 || b == 0u64) { return 0u64 }
+      dzQueue(dz, fi)
+      var fnm = Bytes()
+      dzFnName(c, e, fi.toU64(), fnm)
+      var ea = Buf<U64>()
+      ea.push(a)
+      ea.push(b)
+      val eq = dz.x.callNamed(fnm, NT_I1, ea)
+      if (op == TK_EQEQ) { return eq }
+      return dz.x.op2(b"xor", NT_I1, eq, dz.x.konst(NT_I1, 1u64))
+    }
     if ((op == TK_EQEQ || op == TK_NE) && nt == VT_I64 && (dzIsAgg(c, e, ot) || dzIsRcBuf(e, ot) || dzBoxed(c, e, ot))) {
       val a0 = dx(c, e, dz, l, ot)
       val a = dzCoerce(c, e, dz, a0, dz.regs[DZ_TY].truncU32(), ot)
@@ -506,7 +525,7 @@ partial fun dxBin(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, t: U32): U64 {
       val b = dx(c, e, dz, r, ot)
       return dzCmp128(dz, op, a, b, ot == TY_I128)
     }
-    if (nt == VT_I64 && (dzIsAgg(c, e, ot) || ot == TY_BYTES || ot == TY_STRING || dzBoxed(c, e, ot))) {
+    if (nt == VT_I64 && (dzIsAgg(c, e, ot) || dzIsBuf(e, ot) || dzBoxed(c, e, ot))) {
       // < <= > >= on structured values: the structural order's sign against 0
       val a0 = dx(c, e, dz, l, ot)
       val a = dzCoerce(c, e, dz, a0, dz.regs[DZ_TY].truncU32(), ot)
@@ -953,6 +972,18 @@ partial fun dxMethod(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, t: U32, c0: U
       if (fi != NONE) { return dzUserCall(c, e, dz, n, fi, NONE, args) }
     }
   }
+  // a user (or std) member function of the receiver's type comes first (as the C backend);
+  // `Bytes` is `Buf<U8>`: the extension functions of `Buf<T>` apply
+  val rtm = quietType(c, e, LD, recv, NONE)
+  val hm = e.headSym(c, rtm)
+  if (hm != NONE) {
+    var f = e.memberFun(c, hm, m)
+    if (f == NONE && hm == S_Bytes) { f = e.memberFun(c, S_Buf, m) }
+    if (f != NONE) {
+      val fi = pickCall(c, e, f, t, c0, e.callTo.len)
+      if (fi != NONE) { return dzUserCall(c, e, dz, n, fi, recv, args) }
+    }
+  }
   if (c.symIs(m, b"share") && na == 0u64) { return dzShare(c, e, dz, n, recv) }
   if (c.symIs(m, b"compareTo") && na == 1u64) {
     // the structural order's sign (-1 / 0 / 1) as I32
@@ -1040,14 +1071,6 @@ partial fun dxMethod(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, t: U32, c0: U
     }
   }
   val rt0 = rt
-  val h = e.headSym(c, rt)
-  if (h != NONE) {
-    val f = tabGet(e.symFun, c.memberSym(h, m))
-    if (f != NONE) {
-      val fi = pickCall(c, e, f, t, c0, e.callTo.len)
-      if (fi != NONE) { return dzUserCall(c, e, dz, n, fi, recv, args) }
-    }
-  }
   if ((rt == TY_F64 || rt == TY_F32) && na == 0u64) {
     val nt = dzTy(e, rt)
     if (c.symIs(m, b"toBits")) {
@@ -5126,6 +5149,43 @@ partial fun dzCmp(c: &mut Ctx, e: &mut Em, dz: &mut Dz, a: U64, b: U64, t: U32, 
     dz.x.ref(r)
     dz.x.body.push(10u8)
     return res
+  }
+  if (dzIsBuf(e, t)) {
+    // elements in order (the first difference decides), then the shorter first
+    val el = e.ta(t)
+    val esz = dzElSz(c, e, el)
+    val la = dz.x.load(NR_I64, a, 8u64)
+    val lb = dz.x.load(NR_I64, b, 8u64)
+    val mn = dzSel(dz, dz.x.icmp(b"ult", la, lb), la, lb)
+    val res = dz.newVar(VT_I64)
+    dz.x.vset(res, dzSign(dz, dz.x.icmp(b"ult", la, lb), dz.x.icmp(b"ugt", la, lb)))
+    val iv = dz.newVar(VT_I64)
+    dz.x.vset(iv, dz.k64(0u64))
+    val head = dz.x.newBlk()
+    val body = dz.x.newBlk()
+    val diff = dz.x.newBlk()
+    val next = dz.x.newBlk()
+    val exit = dz.x.newBlk()
+    dz.x.br(head)
+    dz.x.label(head)
+    val i = dz.x.vget(VT_I64, iv)
+    dz.x.cbr(dz.x.icmp(b"ult", i, mn), body, exit)
+    dz.x.label(body)
+    val off = dz.x.op2(b"mul", VT_I64, i, dz.k64(esz))
+    val pa = dz.x.op2(b"add", VT_I64, dz.x.load(NR_I64, a, 0u64), off)
+    val pb = dz.x.op2(b"add", VT_I64, dz.x.load(NR_I64, b, 0u64), off)
+    val xa = if (dzIsAgg(c, e, el)) pa else dzLoadAt(c, e, dz, pa, el)
+    val xb = if (dzIsAgg(c, e, el)) pb else dzLoadAt(c, e, dz, pb, el)
+    val ci = dzCmp(c, e, dz, xa, xb, el, depth - 1u64)
+    dz.x.cbr(dz.x.icmp(b"ne", ci, dz.k64(0u64)), diff, next)
+    dz.x.label(diff)
+    dz.x.vset(res, ci)
+    dz.x.br(exit)
+    dz.x.label(next)
+    dz.x.vset(iv, dz.x.op2(b"add", VT_I64, dz.x.vget(VT_I64, iv), dz.k64(1u64)))
+    dz.x.br(head)
+    dz.x.label(exit)
+    return dz.x.vget(VT_I64, res)
   }
   if (dzBoxed(c, e, t) && dz.regs[DZ_INLINE] == t.toU64()) {
     // the helper's own value: inline once; values inside it call the helper again

@@ -39,7 +39,9 @@ data Dz(
   val lamText: Bytes,      // the functions of lambdas and function references
   val helpQ: Buf<U64>,     // out-of-line helpers wanted: kind << 32 | type (1 eq, 2 show, 3 append)
   val helpDone: Buf<U64>,
-  val regs: Buf<U64>
+  val regs: Buf<U64>,
+  val rel: Buf<U64>,       // owned plain-buffer locals released at their scope's end: variable
+  val relEsz: Buf<U64>     //   (NONE64: no longer released) and element size
 )
 
 const DZ_TY: U64 = 0u64      // the type of the last lowered expression
@@ -56,7 +58,7 @@ const DZ_X64: U64 = 9u64     // 1: the target is x86-64 Linux (its system call n
 partial fun newDz(): Dz {
   var r = Buf<U64>()
   for (i in 0u64 until 12u64) { r.push(0u64) }
-  Dz(newNx(), Buf<U8>(), Buf<U32>(), Buf<U8>(), Buf<U64>(), Buf<U8>(), Buf<U32>(), Bytes(), Bytes(), Bytes(), Buf<U64>(), Buf<U64>(), r)
+  Dz(newNx(), Buf<U8>(), Buf<U32>(), Buf<U8>(), Buf<U64>(), Buf<U8>(), Buf<U32>(), Bytes(), Bytes(), Bytes(), Buf<U64>(), Buf<U64>(), r, Buf<U64>(), Buf<U64>())
 }
 
 // the native type of a Clever type (VT_NONE: no value; NT_BAD: not in this slice)
@@ -695,6 +697,7 @@ partial fun dzBranch(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, t: U32): U64 
 // a block's statements; its last expression statement is its value
 partial fun dzBlockVal(c: &mut Ctx, e: &mut Em, dz: &mut Dz, l: U32, want: U32): U64 {
   e.pushScope()
+  val rm = dz.rel.len
   var v = 0u64
   val n = c.listLen(l)
   for (i in 0u64 until n) {
@@ -705,9 +708,13 @@ partial fun dzBlockVal(c: &mut Ctx, e: &mut Em, dz: &mut Dz, l: U32, want: U32):
       dz.x.label(b)
     }
     if (i + 1u64 == n && c.kindOf(s) == S_EXPR) {
-      v = dx(c, e, dz, c.a0(s), want)
+      // owned: the value may be a local released below, or the function's result
+      v = dxOwned(c, e, dz, c.a0(s), want)
     } else { dzStmt(c, e, dz, s) }
   }
+  val vt = dz.regs[DZ_TY]
+  dzReleaseTo(dz, rm)
+  dz.regs[DZ_TY] = vt
   e.popScope()
   v
 }
@@ -1414,7 +1421,15 @@ partial fun dzStmt(c: &mut Ctx, e: &mut Em, dz: &mut Dz, s: U32) {
       val vr = dz.newVar(nt)
       dz.setCid(cid, vr, 0u8)
       val v2 = dzCoerce(c, e, dz, v, dz.regs[DZ_TY].truncU32(), t)
-      if (v2 != 0u64) { dz.x.vset(vr, v2) }
+      if (v2 != 0u64) {
+        dz.x.vset(vr, v2)
+        // an owned plain buffer: released when its scope ends
+        val pe = dzPlainEsz(e, t)
+        if (pe != 0u64 && dzOwnedInit(c, e, c.a2(s))) {
+          dz.rel.push(vr)
+          dz.relEsz.push(pe)
+        }
+      }
     }
     return
   }
@@ -1505,6 +1520,7 @@ partial fun dzStmt(c: &mut Ctx, e: &mut Em, dz: &mut Dz, s: U32) {
       val bn = c.node(E_BIN, c.tokOf(s), op.toU32(), tgt, c.a2(s))
       v = dx(c, e, dz, bn, tt)
     }
+    if (op == 0u8 && v != 0u64) { dzReleaseOld(c, e, dz, tgt) }
     dzStorePlace(c, e, dz, tgt, v)
     if (hidden) { e.popScope() }
     return
@@ -1517,10 +1533,12 @@ partial fun dzStmt(c: &mut Ctx, e: &mut Em, dz: &mut Dz, s: U32) {
     val rt = dz.regs[DZ_RET].truncU32()
     if (c.a0(s) == NONE || dzTy(e, rt) == VT_NONE) {
       if (c.a0(s) != NONE) { val v0 = dx(c, e, dz, c.a0(s), rt) }
+      dzReleaseAll(dz)
       dz.x.body.append(b"    ret\n")
     } else {
       val v = dxOwned(c, e, dz, c.a0(s), rt)
       val hz983_0 = dzCoerce(c, e, dz, v, dz.regs[DZ_TY].truncU32(), rt)
+      dzReleaseAll(dz)
       dzReturnValue(c, e, dz, hz983_0, rt)
       return
     }
@@ -1701,6 +1719,7 @@ partial fun dzForIn(c: &mut Ctx, e: &mut Em, dz: &mut Dz, s: U32) {
 
 partial fun dzStmts(c: &mut Ctx, e: &mut Em, dz: &mut Dz, l: U32) {
   e.pushScope()
+  val rm = dz.rel.len
   for (i in 0u64 until c.listLen(l)) {
     if (dz.x.regs[NX_DEAD] != 0u64) {
       val b = dz.x.newBlk()
@@ -1708,6 +1727,7 @@ partial fun dzStmts(c: &mut Ctx, e: &mut Em, dz: &mut Dz, l: U32) {
     }
     dzStmt(c, e, dz, c.listAt(l, i))
   }
+  dzReleaseTo(dz, rm)
   e.popScope()
 }
 
@@ -1732,6 +1752,8 @@ partial fun dzInstance(c: &mut Ctx, e: &mut Em, dz: &mut Dz, fi: U32, out: &mut 
   dz.x = newNx()
   dz.vars.clear()
   dz.cidVar.clear()
+  dz.rel.clear()
+  dz.relEsz.clear()
   dz.cidSlot.clear()
   dz.brk.clear()
   e.pushScope()
@@ -1785,7 +1807,7 @@ partial fun dzInstance(c: &mut Ctx, e: &mut Em, dz: &mut Dz, fi: U32, out: &mut 
   val b = c.a4(decl)
   if (b == NONE) { dz.bad(c, decl, b"an extern function") }
   else if (dz.regs[DZ_BAD] == 0u64) {
-    val v0 = if (c.kindOf(b) == E_BLOCK) dzBlockVal(c, e, dz, c.a0(b), rt) else dx(c, e, dz, b, rt)
+    val v0 = if (c.kindOf(b) == E_BLOCK) dzBlockVal(c, e, dz, c.a0(b), rt) else dxOwned(c, e, dz, b, rt)
     if (dz.x.regs[NX_DEAD] == 0u64) {
       val v = dzCoerce(c, e, dz, v0, dz.regs[DZ_TY].truncU32(), rt)
       if (rnt0 == VT_NONE) { dz.x.body.append(b"    ret\n") }
@@ -2283,7 +2305,7 @@ partial fun dzIsPlace(c: &Ctx, n: U32): Bool {
 partial fun dxOwned(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, want: U32): U64 {
   val v = dx(c, e, dz, n, want)
   val t = dz.regs[DZ_TY].truncU32()
-  if (v != 0u64 && dzIsRcBuf(e, t) && dzIsPlace(c, n)) {
+  if (v != 0u64 && dzIsRcBuf(e, t) && (dzIsPlace(c, n) || dzMayForward(c, e, n))) {
     var a = Buf<U64>()
     a.push(v)
     val r = dz.x.callNamed(b"__rt_buf_retain", VT_NONE, a)
@@ -5764,6 +5786,8 @@ partial fun dzCaptures(c: &mut Ctx, e: &mut Em, body: U32, out: &mut Buf<U64>) {
 }
 
 partial fun dxLambda(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, ft: U32): U64 {
+  // a closure may capture the locals in scope uncounted: they are not released any more
+  for (i in 0u64 until dz.rel.len) { dz.rel[i] = NONE64 }
   val np = e.fnArity(ft)
   val rt = e.tb(ft)
   val ps = c.a0(n)
@@ -8539,4 +8563,85 @@ partial fun dzLitBytes(c: &Ctx, n: U32, out: &mut Buf<U8>): Bool {
     for (q in 0u64 until c.litLen[lid].toU64()) { out.push(c.lit[c.litOff[lid].toU64() + q]) }
   }
   true
+}
+
+// ---- scope-exit release of owned plain buffers (Bytes, String, Buf / Array of scalars) ----
+
+// the element size of a plain buffer type, else 0
+partial fun dzPlainEsz(e: &Em, t: U32): U64 {
+  if (t == TY_BYTES || t == TY_STRING) { return 1u64 }
+  if (t < TY_ERR || t == TY_ERR || t.toU64() >= e.tyK.len) { return 0u64 }
+  val k = e.tk(t)
+  if ((k == K_BUF || k == K_ARRAY) && dzScalar(e.ta(t))) { return dzEsz(e.ta(t)) }
+  0u64
+}
+
+partial fun dzRelOne(dz: &mut Dz, i: U64) {
+  if (dz.rel[i] == NONE64) { return }
+  val r = dzCall2(dz, b"__rt_buf_release", VT_I64, dz.x.vget(VT_I64, dz.rel[i]), dz.k64(dz.relEsz[i]))
+}
+
+// release (when reachable) and forget the locals tracked since mark
+partial fun dzReleaseTo(dz: &mut Dz, mark: U64) {
+  if (dz.x.regs[NX_DEAD] == 0u64) {
+    var i = dz.rel.len
+    while (i > mark) {
+      i = i - 1u64
+      dzRelOne(dz, i)
+    }
+  }
+  dz.rel.truncate(mark)
+  dz.relEsz.truncate(mark)
+}
+
+// release every tracked local (a return; they stay tracked for the other paths)
+partial fun dzReleaseAll(dz: &mut Dz) {
+  var i = dz.rel.len
+  while (i > 0u64) {
+    i = i - 1u64
+    dzRelOne(dz, i)
+  }
+}
+
+// `x = v` of a tracked local: its old buffer released (v is owned and already evaluated)
+partial fun dzReleaseOld(c: &mut Ctx, e: &mut Em, dz: &mut Dz, tgt: U32) {
+  if (c.kindOf(tgt) != E_IDENT) { return }
+  val li = e.findLocal(c.a0(tgt))
+  if (li == NONE.toU64()) { return }
+  val v = dz.cidOf(e.lCid[li])
+  if (v == NONE) { return }
+  for (i in 0u64 until dz.rel.len) {
+    if (dz.rel[i] == v.toU64()) { dzRelOne(dz, i) }
+  }
+}
+
+// is the value of initializer n its local's own reference? A place (dxOwned counts it), a
+// literal or constructor, or a call of a program / std function (results are owned); other
+// expressions (if, when, ?:, intrinsics) may pass a place's buffer through uncounted
+partial fun dzOwnedInit(c: &mut Ctx, e: &mut Em, n: U32): Bool {
+  val k = c.kindOf(n)
+  if (dzIsPlace(c, n) || k == E_STR || k == E_BYTES || k == E_ARRAY || k == E_REPEAT || k == E_BUFCONS) { return true }
+  if (k == E_CALL) {
+    val s = c.a0(n)
+    if (s == S_Bytes || s == S_String) { return c.listLen(c.a1(n)) == 0u64 }
+    return e.findLocal(s) == NONE.toU64() && tabGet(e.symFun, s) != NONE
+  }
+  if (k == E_METHOD && c.kindOf(c.a0(n)) == E_IDENT && e.findLocal(c.a0(c.a0(n))) == NONE.toU64()) {
+    // Bytes.zeros(n), Buf<T>.withCapacity(n), ..: a new buffer
+    val m = c.a1(n)
+    return m == S_zeros || m == S_withCapacity
+  }
+  false
+}
+
+// may expression n hand over a place's buffer uncounted? (if / when / ?: / !! choosing
+// between places; the pass-through intrinsics likely / unlikely / declassify / classify)
+partial fun dzMayForward(c: &mut Ctx, e: &mut Em, n: U32): Bool {
+  val k = c.kindOf(n)
+  if (k == E_IF || k == E_WHEN || k == E_WHENS || k == E_ELVIS || k == E_UNWRAP || k == E_BLOCK) { return true }
+  if (k == E_CALL && e.findLocal(c.a0(n)) == NONE.toU64() && tabGet(e.symFun, c.a0(n)) == NONE) {
+    val s = c.a0(n)
+    return s == S_likely || s == S_unlikely || c.symIs(s, b"declassify") || c.symIs(s, b"classify")
+  }
+  false
 }

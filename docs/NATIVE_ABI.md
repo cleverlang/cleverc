@@ -65,5 +65,4 @@ and exit 3). Checked `+ - *` compute narrow types in
 - Executables of `main(io: Io)`: the Io record (out 0, err 24, inp 48, fs 64, clock 96, rng 112,
   net 128, args 144) over natrt's file / process / clock / entropy functions; `Fs` handles are
   descriptors + 1, failures all ones.
-- clever-nat is run with `--passes 4294965247` (`factsElim` off: see
-  receipts/clever-nat-factselim-repro).
+- clever-nat runs its full pipeline (-O2 by default).

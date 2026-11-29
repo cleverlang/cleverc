@@ -253,13 +253,7 @@ case " $flags " in *" --backend=nat "*)
   NRT=${NAT_RT:-$(dirname "$CNAT")/../rt/natrt.clvr}
   relv "$out.natir"; nir=$R
   (cd / && "$CORE" $natsub $stdopt $files -o "$nir") || exit $?
-  # clever-nat passes off by default (Track A bugs, reproducers under receipts/): factsElim (bit
-  # 2048) removes a needed bounds check after a
-  # `requires lo <= len && k <= len - lo` fact (receipts/clever-nat-factselim-repro); the SLP
-  # vectorizer (bit 1024) makes vector shifts its instruction selection lacks
-  # (receipts/clever-nat-slp-repro). CLEVERC_NAT_PASSES overrides the mask
-  npass=${CLEVERC_NAT_PASSES:-4294964223}
-  NAT_RT=$NRT "$CNAT" compile-ir "/$nir" -o "$out" $ntgt $nopt --passes "$npass" || exit $?
+  NAT_RT=$NRT "$CNAT" compile-ir "/$nir" -o "$out" $ntgt $nopt || exit $?
   chmod +x "$out"
   [ -n "$CLEVERC_KEEP_NATIR" ] || rm -f "$out.natir"
   exit 0;;

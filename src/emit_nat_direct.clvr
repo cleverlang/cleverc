@@ -5968,6 +5968,22 @@ partial fun dzIoOff(c: &Ctx, f: U32): U64 {
 
 // the (data, length) of a Bytes argument
 partial fun dzDataLen(c: &mut Ctx, e: &mut Em, dz: &mut Dz, a: U32): (U64, U64) {
+  if (isSubView(c, a)) {
+    val xt = quietType(c, e, LD, c.a0(a), NONE)
+    if (xt == TY_BYTES || xt == TY_STRING || (dzIsBuf(e, xt) && e.ta(xt) == TY_U8)) {
+      // X.sub(o, n): X's own bytes from o (a read lands in X; X made unique when it is a
+      // mutable place), bounds checked
+      val o0 = dx(c, e, dz, dzArg(c, c.a2(a), 0u64), TY_U64)
+      val o = dz.wide(o0, dz.regs[DZ_TY].truncU32())
+      val n0 = dx(c, e, dz, dzArg(c, c.a2(a), 1u64), TY_U64)
+      val nn = dz.wide(n0, dz.regs[DZ_TY].truncU32())
+      var h = 0u64
+      if (mutablePlace(c, e, c.a0(a))) { h = dzMutBufT(c, e, dz, c.a0(a), TY_U8) } else { h = dx(c, e, dz, c.a0(a), NONE) }
+      val ln = dz.x.load(NR_I64, h, 8u64)
+      dz.trapIf(dz.x.op2(b"or", NT_I1, dz.x.icmp(b"ugt", o, ln), dz.x.icmp(b"ugt", nn, dz.x.op2(b"sub", VT_I64, ln, o))), 4u64)
+      return (dz.x.op2(b"add", VT_I64, dz.x.load(NR_I64, h, 0u64), o), nn)
+    }
+  }
   val h = dx(c, e, dz, a, TY_BYTES)
   (dz.x.load(NR_I64, h, 0u64), dz.x.load(NR_I64, h, 8u64))
 }

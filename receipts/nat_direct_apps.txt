@@ -1,0 +1,11 @@
+# flagship apps built with the direct native backend (bin/cleverc build --backend=nat, zero clang), 2026-11-29T04:29Z
+cleverc 126ce09, clever-nat baf98fd
+
+## clever-sat (sat/main.clvr)
+build: native 0.29 s (no unsupported construct; 818 kB NatIR) vs cleverc C + clang -O2 2.3 s
+differential: 42/42 CNFs of out/cnf, out/bench, out/suite identical (stdout + exit code) to the clang-built cleverc binary
+wall clock (one run each, Apple M-series, same input):
+  bv-4ed724996c363f66.cnf: native 15.27 s | cleverc C clang -O2 7.87 s | Lean clever 6.17 s
+  bv-8a64587e58700982.cnf: native 5.92 s  | cleverc C clang -O2 2.89 s | Lean clever 2.29 s
+  bv-664edb372dd9ac27.cnf: native 20.10 s | cleverc C clang -O2 10.20 s
+  (native about 2.0x the clang build; clever-nat runs with factsElim off, see receipts/clever-nat-factselim-repro)

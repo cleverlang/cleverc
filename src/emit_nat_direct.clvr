@@ -862,6 +862,21 @@ partial fun dxMethod(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, t: U32, c0: U
     }
   }
   if (c.symIs(m, b"share") && na == 0u64) { return dzShare(c, e, dz, n, recv) }
+  if (c.symIs(m, b"compareTo") && na == 1u64) {
+    // the structural order's sign (-1 / 0 / 1) as I32
+    val ot = quietType(c, e, LD, recv, NONE)
+    val a = dx(c, e, dz, recv, ot)
+    val b = dx(c, e, dz, dzArg(c, args, 0u64), ot)
+    if (a == 0u64 || b == 0u64) { return 0u64 }
+    val sg = dzCmp(c, e, dz, a, b, ot, 8u64)
+    if (isIntTy(t) && intBits(t) < 64u64) { return dz.x.op1(b"trunc", dzTyI(t), sg) }
+    return sg
+  }
+  if (c.symIs(m, b"isUtf8") && na == 0u64) {
+    val h = dx(c, e, dz, recv, NONE)
+    if (h == 0u64) { return 0u64 }
+    return dzUtf8Valid(dz, h)
+  }
   val rt = quietType(c, e, LD, recv, NONE)
   if (e.isCap(rt)) {
     val cv = dxCapCall(c, e, dz, n, recv, m, args, rt, t)
@@ -1320,6 +1335,10 @@ partial fun dzForIn(c: &mut Ctx, e: &mut Em, dz: &mut Dz, s: U32) {
   val st = quietType(c, e, LD, src, NONE)
   if (dzIsMap(e, st)) {
     dzForInMap(c, e, dz, s, st)
+    return
+  }
+  if (c.kindOf(src) == E_METHOD && c.symIs(c.a1(src), b"codepoints") && c.listLen(c.a2(src)) == 0u64 && c.listLen(vs) == 1u64) {
+    dzForCodepoints(c, e, dz, s)
     return
   }
   if (!dzIsBuf(e, st) || c.listLen(vs) < 1u64 || c.listLen(vs) > 2u64) {
@@ -7057,4 +7076,65 @@ partial fun dzCheckBoundary(c: &mut Ctx, e: &mut Em, dz: &mut Dz, t: U32, a: U64
     dz.x.br(bj)
     dz.x.label(bj)
   }
+}
+
+// for (c in s.codepoints()): the code points (U32) of a String decoded as UTF-8 (the reference's
+// desugaring: the width from the lead byte, continuation bytes read with bounds checks)
+partial fun dzForCodepoints(c: &mut Ctx, e: &mut Em, dz: &mut Dz, s: U32) {
+  val h0 = dx(c, e, dz, c.a0(c.a1(s)), NONE)
+  if (h0 == 0u64) { return }
+  val hv = dz.newVar(VT_I64)
+  dz.x.vset(hv, h0)
+  val iv = dz.newVar(VT_I64)
+  dz.x.vset(iv, dz.k64(0u64))
+  val cpv = dz.newVar(VT_I32)
+  val wv = dz.newVar(VT_I64)
+  val head = dz.x.newBlk()
+  val body = dz.x.newBlk()
+  val exit = dz.x.newBlk()
+  dz.x.br(head)
+  dz.x.label(head)
+  val h = dz.x.vget(VT_I64, hv)
+  dz.x.cbr(dz.x.icmp(b"ult", dz.x.vget(VT_I64, iv), dz.x.load(NR_I64, h, 8u64)), body, exit)
+  dz.x.label(body)
+  val i = dz.x.vget(VT_I64, iv)
+  val b0 = dz.x.op1(b"zext", VT_I64, dz.x.load(NR_I8, dzElemAddr(dz, h, i, 1u64), 0u64))
+  val w1 = dz.x.newBlk()
+  val w2 = dz.x.newBlk()
+  val w3 = dz.x.newBlk()
+  val w4 = dz.x.newBlk()
+  val n2 = dz.x.newBlk()
+  val n3 = dz.x.newBlk()
+  val bj = dz.x.newBlk()
+  dz.x.cbr(dz.x.icmp(b"ult", b0, dz.k64(0x80u64)), w1, n2)
+  dz.x.label(n2)
+  dz.x.cbr(dz.x.icmp(b"ult", b0, dz.k64(0xE0u64)), w2, n3)
+  dz.x.label(n3)
+  dz.x.cbr(dz.x.icmp(b"ult", b0, dz.k64(0xF0u64)), w3, w4)
+  for (w in 1u64 until 5u64) {
+    dz.x.label(if (w == 1u64) w1 else if (w == 2u64) w2 else if (w == 3u64) w3 else w4)
+    val lead = if (w == 1u64) 0x7Fu64 else if (w == 2u64) 0x1Fu64 else if (w == 3u64) 0x0Fu64 else 0x07u64
+    var cp = dz.x.op2(b"and", VT_I64, b0, dz.k64(lead))
+    for (j in 1u64 until w) {
+      val ij = dz.x.op2(b"add", VT_I64, i, dz.k64(j))
+      val bj0 = dz.x.op1(b"zext", VT_I64, dz.x.load(NR_I8, dzElemAddr(dz, h, ij, 1u64), 0u64))
+      cp = dz.x.op2(b"or", VT_I64, dz.x.op2(b"shl", VT_I64, cp, dz.k64(6u64)), dz.x.op2(b"and", VT_I64, bj0, dz.k64(0x3Fu64)))
+    }
+    dz.x.vset(cpv, dz.x.op1(b"trunc", VT_I32, cp))
+    dz.x.vset(wv, dz.k64(w))
+    dz.x.br(bj)
+  }
+  dz.x.label(bj)
+  dz.x.vset(iv, dz.x.op2(b"add", VT_I64, dz.x.vget(VT_I64, iv), dz.x.vget(VT_I64, wv)))
+  e.pushScope()
+  val cid = e.declLocal(c.listAt(c.a0(s), 0u64), TY_U32, LM_VAL)
+  val xr = dz.newVar(VT_I32)
+  dz.setCid(cid, xr, 0u8)
+  dz.x.vset(xr, dz.x.vget(VT_I32, cpv))
+  dz.brk.push(exit)
+  dzStmts(c, e, dz, c.a2(s))
+  dz.brk.pop()
+  if (dz.x.regs[NX_DEAD] == 0u64) { dz.x.br(head) }
+  e.popScope()
+  dz.x.label(exit)
 }

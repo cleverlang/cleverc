@@ -998,6 +998,60 @@ partial fun dxMethod(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, t: U32, c0: U
     val vm = dxVecMethod(c, e, dz, n, recv, m, args, rtm, t)
     if (vm != NONE64) { return vm }
   }
+  if (c.symIs(m, b"fill") && na == 1u64 && (isSubView(c, recv) || dzViewCid(c, e, dz, recv) != NONE)) {
+    // every element of a view
+    val (dp, dl, de) = dzElemPlace(c, e, dz, recv, true)
+    if (dp == 0u64 || de == TY_ERR) {
+      dz.bad(c, n, b"a fill of a later slice")
+      return 0u64
+    }
+    val v0 = dx(c, e, dz, dzArg(c, args, 0u64), de)
+    val v = dzCoerce(c, e, dz, v0, dz.regs[DZ_TY].truncU32(), de)
+    val esz = dzElSz(c, e, de)
+    val iv = dz.newVar(VT_I64)
+    dz.x.vset(iv, dz.k64(0u64))
+    val head = dz.x.newBlk()
+    val body = dz.x.newBlk()
+    val exit = dz.x.newBlk()
+    dz.x.br(head)
+    dz.x.label(head)
+    dz.x.cbr(dz.x.icmp(b"ult", dz.x.vget(VT_I64, iv), dl), body, exit)
+    dz.x.label(body)
+    val a = dz.x.op2(b"add", VT_I64, dp, dz.x.op2(b"mul", VT_I64, dz.x.vget(VT_I64, iv), dz.k64(esz)))
+    dzStoreAt(c, e, dz, a, v, de)
+    if (!dzIsAgg(c, e, de)) { dzRetainIn(c, e, dz, a, de, 8u64) }
+    dz.x.vset(iv, dz.x.op2(b"add", VT_I64, dz.x.vget(VT_I64, iv), dz.k64(1u64)))
+    dz.x.br(head)
+    dz.x.label(exit)
+    return 0u64
+  }
+  if (c.symIs(m, b"copyFrom") && na == 1u64 && (isSubView(c, recv) || dzViewCid(c, e, dz, recv) != NONE || dzIsBuf(e, rtm))) {
+    // the destination first (made unique), then the source; two views: overlap, then lengths
+    val (dp, dl, de) = dzElemPlace(c, e, dz, recv, true)
+    val src = dzArg(c, args, 0u64)
+    val (sp, sl, se) = dzElemPlace(c, e, dz, src, false)
+    if (dp == 0u64 || sp == 0u64 || de != se || de == TY_ERR) {
+      dz.bad(c, n, b"a copyFrom of a later slice")
+      return 0u64
+    }
+    val esz = dzElSz(c, e, de)
+    if (isSubView(c, recv) && isSubView(c, src)) {
+      val dn = dz.x.op2(b"mul", VT_I64, dl, dz.k64(esz))
+      val sn = dz.x.op2(b"mul", VT_I64, sl, dz.k64(esz))
+      val ne1 = dz.x.icmp(b"ne", dn, dz.k64(0u64))
+      val ne2 = dz.x.icmp(b"ne", sn, dz.k64(0u64))
+      val lt1 = dz.x.icmp(b"ult", dp, dz.x.op2(b"add", VT_I64, sp, sn))
+      val lt2 = dz.x.icmp(b"ult", sp, dz.x.op2(b"add", VT_I64, dp, dn))
+      dzTrapText(dz, dz.x.op2(b"and", NT_I1, dz.x.op2(b"and", NT_I1, ne1, ne2), dz.x.op2(b"and", NT_I1, lt1, lt2)), b"overlapping borrows")
+    }
+    dz.trapIf(dz.x.icmp(b"ne", sl, dl), 4u64)
+    var ma = Buf<U64>()
+    ma.push(dp)
+    ma.push(sp)
+    ma.push(dz.x.op2(b"mul", VT_I64, sl, dz.k64(esz)))
+    val r0 = dz.x.callNamed(b"__rt_memmove", VT_I64, ma)
+    return 0u64
+  }
   if (c.symIs(m, b"share") && na == 0u64) { return dzShare(c, e, dz, n, recv) }
   if (c.symIs(m, b"compareTo") && na == 1u64) {
     // the structural order's sign (-1 / 0 / 1) as I32
@@ -8292,4 +8346,41 @@ partial fun dxVecIntrinsic(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, s: U32,
     return r
   }
   NONE64
+}
+
+// the elements of place a as (data address, element count, element type): X.sub(o, n) (bounds
+// checked), a chunk view, a buffer (made unique when written); (0, 0, TY_ERR) otherwise
+partial fun dzElemPlace(c: &mut Ctx, e: &mut Em, dz: &mut Dz, a: U32, write: Bool): (U64, U64, U32) {
+  val cid = dzViewCid(c, e, dz, a)
+  if (cid != NONE && dz.cidSlot[cid.toU64()] == 2u8) {
+    val li = e.findLocal(c.a0(a))
+    val lt = e.lTy[li]
+    val el = if (lt == TY_BYTES || lt == TY_STRING) TY_U8 else e.ta(lt)
+    val vb = dz.cidOf(cid).toU64()
+    val h = dz.x.vget(VT_I64, vb)
+    val p = dz.x.op2(b"add", VT_I64, dz.x.load(NR_I64, h, 0u64), dz.x.op2(b"mul", VT_I64, dz.x.vget(VT_I64, vb + 1u64), dz.k64(dzElSz(c, e, el))))
+    return (p, dz.x.vget(VT_I64, vb + 2u64), el)
+  }
+  var x = a
+  var sub = false
+  if (isSubView(c, a)) {
+    x = c.a0(a)
+    sub = true
+  }
+  val bt = quietType(c, e, LD, x, NONE)
+  if (!dzIsBuf(e, bt)) { return (0u64, 0u64, TY_ERR) }
+  val el = if (bt == TY_BYTES || bt == TY_STRING) TY_U8 else e.ta(bt)
+  val esz = dzElSz(c, e, el)
+  var o = dz.k64(0u64)
+  var nn = 0u64
+  if (sub) {
+    o = dzArgU64(c, e, dz, dzArg(c, c.a2(a), 0u64))
+    nn = dzArgU64(c, e, dz, dzArg(c, c.a2(a), 1u64))
+  }
+  var h = 0u64
+  if (write && mutablePlace(c, e, x)) { h = dzMutBufT(c, e, dz, x, el) } else { h = dx(c, e, dz, x, NONE) }
+  if (h == 0u64) { return (0u64, 0u64, TY_ERR) }
+  val ln = dz.x.load(NR_I64, h, 8u64)
+  if (sub) { dzRangeTrap(dz, o, nn, ln) } else { nn = ln }
+  (dz.x.op2(b"add", VT_I64, dz.x.load(NR_I64, h, 0u64), dz.x.op2(b"mul", VT_I64, o, dz.k64(esz))), nn, el)
 }

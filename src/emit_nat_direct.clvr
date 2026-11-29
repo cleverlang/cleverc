@@ -351,6 +351,10 @@ partial fun dx1(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, want: U32, t: U32,
     val bt = quietType(c, e, LD, c.a0(n), NONE)
     if (bt == TY_BYTES || bt == TY_STRING) { return dx(c, e, dz, c.a0(n), NONE) }
   }
+  if (k == E_FIELD && c.a1(n) == S_len && dzViewCid(c, e, dz, c.a0(n)) != NONE) {
+    val cid = dzViewCid(c, e, dz, c.a0(n))
+    if (dz.cidSlot[cid.toU64()] == 2u8) { return dz.x.vget(VT_I64, dz.cidOf(cid).toU64() + 2u64) }
+  }
   if (k == E_FIELD && c.a1(n) == S_len) {
     val bt = quietType(c, e, LD, c.a0(n), NONE)
     if (dzIsRcBuf(e, bt)) {
@@ -359,6 +363,11 @@ partial fun dx1(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, want: U32, t: U32,
     }
   }
   if (k == E_INDEX) {
+    val va = dzViewElemAddr(c, e, dz, n)
+    if (va != NONE64) {
+      if (va == 0u64) { return 0u64 }
+      return dzLoadAt(c, e, dz, va, t)
+    }
     val bt = quietType(c, e, LD, c.a0(n), NONE)
     if (dzIsBuf(e, bt)) {
       val el = if (bt == TY_BYTES || bt == TY_STRING) TY_U8 else e.ta(bt)
@@ -389,6 +398,7 @@ partial fun dxIdent(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, t: U32): U64 {
     val lt = e.lTy[li]
     val nt = dzTy(e, lt)
     if (v == NONE || nt == VT_NONE) { return 0u64 }
+    if (dz.cidSlot[cid.toU64()] == 2u8 || dz.cidSlot[cid.toU64()] == 3u8) { return dzViewRead(c, e, dz, n, cid, lt) }
     if (dz.cidSlot[cid.toU64()] == 1u8) {
       val p = dz.x.vget(VT_I64, v.toU64())
       if (nt == NT_I1) { return dz.x.icmp(b"ne", dz.x.load(NR_I8, p, 0u64), dz.x.konst(NT_I8, 0u64)) }
@@ -1071,6 +1081,45 @@ partial fun dzStorePlace(c: &mut Ctx, e: &mut Em, dz: &mut Dz, p0: U32, v: U64) 
     return
   }
   if (c.kindOf(p) == E_INDEX && v != 0u64) {
+    val va = dzViewElemAddr(c, e, dz, p)
+    if (va != NONE64) {
+      if (va != 0u64) {
+        val hz0 = dzCoerce(c, e, dz, v, NONE, pt)
+        dzStoreAtOwned(c, e, dz, va, hz0, pt)
+      }
+      return
+    }
+  }
+  if (pk == E_IDENT && v != 0u64 && dzViewCid(c, e, dz, p) != NONE) {
+    // an element view (`elements()`): the buffer's element
+    val cid = dzViewCid(c, e, dz, p)
+    if (dz.cidSlot[cid.toU64()] == 2u8) {
+      // a chunk view written back from a buffer (a `&mut` argument's copy): its elements
+      val vb = dz.cidOf(cid).toU64()
+      val el = if (pt == TY_BYTES || pt == TY_STRING) TY_U8 else e.ta(pt)
+      val esz = dzElSz(c, e, el)
+      val h = dz.x.vget(VT_I64, vb)
+      val l = dz.x.vget(VT_I64, vb + 2u64)
+      val vl = dz.x.load(NR_I64, v, 8u64)
+      val cnt = dzSel(dz, dz.x.icmp(b"ult", vl, l), vl, l)
+      var ma = Buf<U64>()
+      ma.push(dz.x.op2(b"add", VT_I64, dz.x.load(NR_I64, h, 0u64), dz.x.op2(b"mul", VT_I64, dz.x.vget(VT_I64, vb + 1u64), dz.k64(esz))))
+      ma.push(dz.x.load(NR_I64, v, 0u64))
+      ma.push(dz.x.op2(b"mul", VT_I64, cnt, dz.k64(esz)))
+      val r0 = dz.x.callNamed(b"__rt_memcpy", VT_I64, ma)
+      return
+    }
+    if (dz.cidSlot[cid.toU64()] == 3u8) {
+      val vb = dz.cidOf(cid).toU64()
+      val esz = dzElSz(c, e, pt)
+      val h = dz.x.vget(VT_I64, vb)
+      val a = dz.x.op2(b"add", VT_I64, dz.x.load(NR_I64, h, 0u64), dz.x.op2(b"mul", VT_I64, dz.x.vget(VT_I64, vb + 1u64), dz.k64(esz)))
+      val hz1 = dzCoerce(c, e, dz, v, NONE, pt)
+      dzStoreAtOwned(c, e, dz, a, hz1, pt)
+      return
+    }
+  }
+  if (c.kindOf(p) == E_INDEX && v != 0u64) {
     val bt = quietType(c, e, LD, c.a0(p), NONE)
     if (dzIsBuf(e, bt)) {
       val el = if (bt == TY_BYTES || bt == TY_STRING) TY_U8 else e.ta(bt)
@@ -1319,6 +1368,10 @@ partial fun dzStmt(c: &mut Ctx, e: &mut Em, dz: &mut Dz, s: U32) {
     dz.x.br(head)
     e.popScope()
     dz.x.label(exit)
+    return
+  }
+  if (k == S_CHUNKS) {
+    dzChunks(c, e, dz, s)
     return
   }
   if (k == S_FORIN) {
@@ -7137,4 +7190,220 @@ partial fun dzForCodepoints(c: &mut Ctx, e: &mut Em, dz: &mut Dz, s: U32) {
   if (dz.x.regs[NX_DEAD] == 0u64) { dz.x.br(head) }
   e.popScope()
   dz.x.label(exit)
+}
+
+// ---- chunk loops: `[par] for (i, c in X.chunksExact(N) | X.chunks(k) | X.elements(), ..)` ----
+// (run in order: a parallel loop's result does not depend on its schedule). A chunk local is a
+// view of its source buffer: three variables (the unique buffer, the chunk's offset, its length),
+// cidSlot 2; an element view (`elements()`) cidSlot 3 (its offset: the element's index)
+
+// the C id of the chunk / element view local named by n, or NONE
+partial fun dzViewCid(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32): U32 {
+  if (c.kindOf(n) != E_IDENT) { return NONE }
+  val li = e.findLocal(c.a0(n))
+  if (li == NONE.toU64()) { return NONE }
+  val cid = e.lCid[li]
+  if (cid.toU64() >= dz.cidSlot.len) { return NONE }
+  val k = dz.cidSlot[cid.toU64()]
+  if (k == 2u8 || k == 3u8) { return cid }
+  NONE
+}
+
+// the address of c[i] for a chunk view c (bounds checked against the chunk), else NONE64
+partial fun dzViewElemAddr(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32): U64 {
+  val cid = dzViewCid(c, e, dz, c.a0(n))
+  if (cid == NONE || dz.cidSlot[cid.toU64()] != 2u8) { return NONE64 }
+  val li = e.findLocal(c.a0(c.a0(n)))
+  val lt = e.lTy[li]
+  val el = if (lt == TY_BYTES || lt == TY_STRING) TY_U8 else e.ta(lt)
+  val esz = dzElSz(c, e, el)
+  val iv = dx(c, e, dz, c.a1(n), TY_U64)
+  val i = dz.wide(iv, dz.regs[DZ_TY].truncU32())
+  val vb = dz.cidOf(cid).toU64()
+  dz.trapIf(dz.x.icmp(b"uge", i, dz.x.vget(VT_I64, vb + 2u64)), 4u64)
+  val h = dz.x.vget(VT_I64, vb)
+  val j = dz.x.op2(b"add", VT_I64, dz.x.vget(VT_I64, vb + 1u64), i)
+  dz.x.op2(b"add", VT_I64, dz.x.load(NR_I64, h, 0u64), dz.x.op2(b"mul", VT_I64, j, dz.k64(esz)))
+}
+
+// a view local read as a value: an element view's element; a chunk view's elements as a new
+// buffer (passed to a function taking an array / slice)
+partial fun dzViewRead(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, cid: U32, lt: U32): U64 {
+  val vb = dz.cidOf(cid).toU64()
+  val h = dz.x.vget(VT_I64, vb)
+  val o = dz.x.vget(VT_I64, vb + 1u64)
+  if (dz.cidSlot[cid.toU64()] == 3u8) {
+    val esz = dzElSz(c, e, lt)
+    val a = dz.x.op2(b"add", VT_I64, dz.x.load(NR_I64, h, 0u64), dz.x.op2(b"mul", VT_I64, o, dz.k64(esz)))
+    if (dzIsAgg(c, e, lt)) { return a }
+    return dzLoadAt(c, e, dz, a, lt)
+  }
+  val el = if (lt == TY_BYTES || lt == TY_STRING) TY_U8 else e.ta(lt)
+  if (dzHasHeap(c, e, el, 8u64)) {
+    dz.bad(c, n, b"a chunk of heap elements as a value")
+    return 0u64
+  }
+  val esz = dzElSz(c, e, el)
+  val l = dz.x.vget(VT_I64, vb + 2u64)
+  val r = dzBufNew(dz, l, esz)
+  var ma = Buf<U64>()
+  ma.push(dz.x.load(NR_I64, r, 0u64))
+  ma.push(dz.x.op2(b"add", VT_I64, dz.x.load(NR_I64, h, 0u64), dz.x.op2(b"mul", VT_I64, o, dz.k64(esz))))
+  ma.push(dz.x.op2(b"mul", VT_I64, l, dz.k64(esz)))
+  val r0 = dz.x.callNamed(b"__rt_memcpy", VT_I64, ma)
+  r
+}
+
+partial fun dzChunks(c: &mut Ctx, e: &mut Em, dz: &mut Dz, s: U32) {
+  val idx = c.a0(s)
+  val srcs = c.a1(s)
+  e.pushScope()
+  val ns = c.listLen(srcs)
+  // per source: the buffer, base, length, chunk size (k: a value; 0 elements), kind
+  var hs = Buf<U64>()
+  var bs = Buf<U64>()
+  var ks = Buf<U64>()
+  var kinds = Buf<U8>()
+  var lts = Buf<U32>()
+  var deferred = Buf<U64>()
+  val nv = dz.newVar(VT_I64)
+  for (j in 0u64 until ns) {
+    val a = c.listAt(srcs, j)
+    val src = c.a1(a)
+    if (c.kindOf(src) != E_METHOD) {
+      dz.bad(c, s, b"a chunk source of a later slice")
+      e.popScope()
+      return
+    }
+    val m = c.a1(src)
+    val isElems = c.symIs(m, b"elements")
+    val isDyn = c.symIs(m, b"chunks")
+    var nsz = 1u64
+    var dynK = 0u64
+    if (isDyn) {
+      val k0 = dx(c, e, dz, c.a1(c.listAt(c.a2(src), 0u64)), TY_U64)
+      dynK = dz.wide(k0, dz.regs[DZ_TY].truncU32())
+    } else if (!isElems && c.listLen(c.a2(src)) == 1u64) { nsz = constInt(c, e, LD, c.a1(c.listAt(c.a2(src), 0u64))) }
+    if (nsz == 0u64) { nsz = 1u64 }
+    var src0 = c.a0(src)
+    val isView = isSubView(c, src0)
+    var vo = 0u64
+    var vn = 0u64
+    if (isView) {
+      val o0 = dx(c, e, dz, c.a1(c.listAt(c.a2(src0), 0u64)), TY_U64)
+      vo = dz.wide(o0, dz.regs[DZ_TY].truncU32())
+      val n0 = dx(c, e, dz, c.a1(c.listAt(c.a2(src0), 1u64)), TY_U64)
+      vn = dz.wide(n0, dz.regs[DZ_TY].truncU32())
+      src0 = c.a0(src0)
+    }
+    if (dzViewCid(c, e, dz, src0) != NONE) {
+      dz.bad(c, s, b"a chunk source that is a chunk view")
+      e.popScope()
+      return
+    }
+    val bt = quietType(c, e, LD, src0, NONE)
+    if (!dzIsBuf(e, bt)) {
+      dz.bad(c, s, b"a chunk source that is no buffer")
+      e.popScope()
+      return
+    }
+    val el = if (bt == TY_BYTES || bt == TY_STRING) TY_U8 else e.ta(bt)
+    // a written source is made unique (copy on write) when it is a mutable place
+    var h = 0u64
+    if (mutablePlace(c, e, src0)) { h = dzMutBufT(c, e, dz, src0, el) } else { h = dx(c, e, dz, src0, NONE) }
+    if (h == 0u64) {
+      e.popScope()
+      return
+    }
+    var b = dz.k64(0u64)
+    var ln = dz.x.load(NR_I64, h, 8u64)
+    if (isView) {
+      val bad = dz.x.op2(b"or", NT_I1, dz.x.icmp(b"ugt", vo, ln), dz.x.icmp(b"ugt", vn, dz.x.op2(b"sub", VT_I64, ln, vo)))
+      dz.trapIf(bad, 4u64)
+      b = vo
+      ln = vn
+    }
+    var cnt = 0u64
+    var kv = 0u64
+    if (isDyn) {
+      dz.trapIf(dz.x.icmp(b"eq", dynK, dz.k64(0u64)), 2u64)
+      val q = dz.x.op2(b"udiv", VT_I64, ln, dynK)
+      val r = dz.x.op2(b"urem", VT_I64, ln, dynK)
+      cnt = dz.x.op2(b"add", VT_I64, q, dz.x.op1(b"zext", VT_I64, dz.x.icmp(b"ne", r, dz.k64(0u64))))
+      kv = dynK
+    } else {
+      cnt = dz.x.op2(b"udiv", VT_I64, ln, dz.k64(nsz))
+      kv = dz.k64(nsz)
+    }
+    // the first source's count; later ones must agree (a dynamic one right away, as the C
+    // backend orders its traps)
+    if (j == 0u64) { dz.x.vset(nv, cnt) }
+    else if (isDyn) { dz.trapIf(dz.x.icmp(b"ne", cnt, dz.x.vget(VT_I64, nv)), 4u64) }
+    else { deferred.push(cnt) }
+    val hv = dz.newVar(VT_I64)
+    dz.x.vset(hv, h)
+    val bv = dz.newVar(VT_I64)
+    dz.x.vset(bv, b)
+    val kvv = dz.newVar(VT_I64)
+    dz.x.vset(kvv, kv)
+    val lnv = dz.newVar(VT_I64)
+    dz.x.vset(lnv, ln)
+    hs.push(hv)
+    bs.push(bv)
+    ks.push(kvv)
+    kinds.push(if (isElems) 2u8 else if (isDyn) 1u8 else 0u8)
+    lts.push(if (isElems) el else if (isDyn) bt else e.mkArray(c, el, nsz.truncU32()))
+    bs.push(lnv)
+  }
+  for (q in 0u64 until deferred.len) { dz.trapIf(dz.x.icmp(b"ne", deferred[q], dz.x.vget(VT_I64, nv)), 4u64) }
+  val iv = dz.newVar(VT_I64)
+  dz.x.vset(iv, dz.k64(0u64))
+  val head = dz.x.newBlk()
+  val body = dz.x.newBlk()
+  val step = dz.x.newBlk()
+  val exit = dz.x.newBlk()
+  dz.x.br(head)
+  dz.x.label(head)
+  dz.x.cbr(dz.x.icmp(b"ult", dz.x.vget(VT_I64, iv), dz.x.vget(VT_I64, nv)), body, exit)
+  dz.x.label(body)
+  e.pushScope()
+  val icid = e.declLocal(idx, TY_U64, LM_VAL)
+  val ivv = dz.newVar(VT_I64)
+  dz.setCid(icid, ivv, 0u8)
+  dz.x.vset(ivv, dz.x.vget(VT_I64, iv))
+  for (j in 0u64 until ns) {
+    val name = c.a0(c.listAt(srcs, j))
+    val kind = kinds[j]
+    val i = dz.x.vget(VT_I64, iv)
+    val bse = dz.x.vget(VT_I64, bs[2u64 * j])
+    val kk = dz.x.vget(VT_I64, ks[j])
+    val o = dz.x.op2(b"add", VT_I64, bse, dz.x.op2(b"mul", VT_I64, i, kk))
+    var l = kk
+    if (kind == 1u8) {
+      // the last chunk may be shorter
+      val rest = dz.x.op2(b"sub", VT_I64, dz.x.vget(VT_I64, bs[2u64 * j + 1u64]), dz.x.op2(b"sub", VT_I64, o, bse))
+      l = dzSel(dz, dz.x.icmp(b"ugt", rest, kk), kk, rest)
+    }
+    // three consecutive variables: buffer, offset, length
+    val v0 = dz.newVar(VT_I64)
+    val v1 = dz.newVar(VT_I64)
+    val v2 = dz.newVar(VT_I64)
+    dz.x.vset(v0, dz.x.vget(VT_I64, hs[j]))
+    dz.x.vset(v1, o)
+    dz.x.vset(v2, l)
+    val cid = e.declLocal(name, lts[j], if (kind == 2u8) LM_ELEM else LM_CHUNK)
+    dz.setCid(cid, v0, if (kind == 2u8) 3u8 else 2u8)
+  }
+  e.regs[X_LOOP] = e.regs[X_LOOP] + 1u64
+  dz.brk.push(exit)
+  dzStmts(c, e, dz, c.a2(s))
+  dz.brk.pop()
+  e.regs[X_LOOP] = e.regs[X_LOOP] - 1u64
+  if (dz.x.regs[NX_DEAD] == 0u64) { dz.x.br(step) }
+  e.popScope()
+  dz.x.label(step)
+  dz.x.vset(iv, dz.x.op2(b"add", VT_I64, dz.x.vget(VT_I64, iv), dz.k64(1u64)))
+  dz.x.br(head)
+  dz.x.label(exit)
+  e.popScope()
 }

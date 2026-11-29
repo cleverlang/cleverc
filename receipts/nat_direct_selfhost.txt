@@ -1,0 +1,10 @@
+# zero-clang direct self-host (scripts/selfhost_nat_direct.sh), 2026-11-29T03:30Z
+clever-nat: baf98fd
+3b1560302b81d89607ac1f3feafbaccea2cf1128ff2f408e8d1a6310119ff0f0  c1.natir
+3b1560302b81d89607ac1f3feafbaccea2cf1128ff2f408e8d1a6310119ff0f0  c2.natir
+3b1560302b81d89607ac1f3feafbaccea2cf1128ff2f408e8d1a6310119ff0f0  c3.natir
+c2ea835d25d9e9b56996e6f971bd6b03f142cee5e320bbba0591ff5f0e65b70e  stage2
+c2ea835d25d9e9b56996e6f971bd6b03f142cee5e320bbba0591ff5f0e65b70e  stage3
+guard PATH: out/selfhost_nat_direct/guard (clang clang++ cc gcc ld ld64 lld -> exit 99) first, then /bin:/usr/bin
+result: SELFHOST-NAT-DIRECT: PASS (stage2 == stage3, c1 == c2 == c3)
+functional: stage2 'split' of src/*.clvr == dev core's (69 C files, diff -r identical)

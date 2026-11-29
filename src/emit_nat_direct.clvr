@@ -51,6 +51,7 @@ const DZ_NGLOB: U64 = 5u64   // module globals made so far
 const DZ_OUT: U64 = 6u64     // the variable of the hidden result address (an aggregate result)
 const DZ_INLINE: U64 = 7u64  // the boxed type whose helper is being emitted (its body is inline)
 const DZ_NLAM: U64 = 8u64    // lambdas made so far (their function names)
+const DZ_X64: U64 = 9u64     // 1: the target is x86-64 Linux (its system call numbers)
 
 partial fun newDz(): Dz {
   var r = Buf<U64>()
@@ -1844,15 +1845,48 @@ partial fun dxOwned(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, want: U32): U6
 // the buffer header of the local place p made private for a mutation (copy on write); written
 // back into the local
 partial fun dzMutBuf(c: &mut Ctx, e: &mut Em, dz: &mut Dz, p: U32, esz: U64): U64 {
-  if (c.kindOf(p) != E_IDENT) {
-    dz.bad(c, p, b"a mutation of a buffer that is not a local")
-    return 0u64
-  }
-  val h0 = dx(c, e, dz, p, NONE)
+  val loc = dzBufLoc(c, e, dz, p)
+  if (loc == NONE64) { return 0u64 }
+  val h0 = if (loc == 0u64) dx(c, e, dz, p, NONE) else dz.x.load(NR_I64, loc, 0u64)
   if (h0 == 0u64) { return 0u64 }
   val h = dzCall2(dz, b"__rt_buf_cow", VT_I64, h0, dz.k64(esz))
-  dzStorePlace(c, e, dz, p, h)
+  if (loc == 0u64) { dzStorePlace(c, e, dz, p, h) } else { dz.x.store(h, loc, 0u64) }
   h
+}
+
+// where the buffer header of place p lives: 0 a local (read and written as such), else the
+// address of the header word (a field of an aggregate in place, an element of a buffer made
+// private first); NONE64: not a place
+partial fun dzBufLoc(c: &mut Ctx, e: &mut Em, dz: &mut Dz, p: U32): U64 {
+  val k = c.kindOf(p)
+  if (k == E_IDENT) { return 0u64 }
+  if (k == E_FIELD || k == E_TUPFIELD) {
+    val rt = quietType(c, e, LD, c.a0(p), NONE)
+    val ag = dzAgg(c, e, rt)
+    var off = NONE64
+    if (k == E_FIELD && (ag == AG_REC || ag == AG_ENUM)) { off = dzFieldOff(c, e, dz, p, rt) }
+    if (k == E_TUPFIELD && ag == AG_REC) { off = dzOff(c, e, rt, 0u64, c.a1(p).toU64()) }
+    if (off != NONE64 && (dzIsAgg(c, e, rt) || dzBoxed(c, e, rt))) {
+      // (the aggregate's own bytes: a local's slot, a `&mut` parameter's caller bytes)
+      val b = dx(c, e, dz, c.a0(p), NONE)
+      if (b == 0u64) { return NONE64 }
+      return dz.addOff(b, off)
+    }
+  }
+  if (k == E_INDEX) {
+    val bt = quietType(c, e, LD, c.a0(p), NONE)
+    if (dzIsBuf(e, bt)) {
+      val el = if (bt == TY_BYTES || bt == TY_STRING) TY_U8 else e.ta(bt)
+      val iv = dx(c, e, dz, c.a1(p), TY_U64)
+      val i = dz.wide(iv, dz.regs[DZ_TY].truncU32())
+      val h = dzMutBufT(c, e, dz, c.a0(p), el)
+      if (h == 0u64) { return NONE64 }
+      val esz = dzElSz(c, e, el)
+      return dzElemAddr(dz, h, i, esz)
+    }
+  }
+  dz.bad(c, p, b"a mutation of a buffer in this place")
+  NONE64
 }
 
 // ---- aggregates ---------------------------------------------------------------------------
@@ -3166,11 +3200,9 @@ partial fun dzMutBufT(c: &mut Ctx, e: &mut Em, dz: &mut Dz, p: U32, el: U32): U6
     return 0u64
   }
   if (!dzHasHeap(c, e, el, 8u64)) { return dzMutBuf(c, e, dz, p, esz) }
-  if (c.kindOf(p) != E_IDENT) {
-    dz.bad(c, p, b"a mutation of a buffer that is not a local")
-    return 0u64
-  }
-  val h0 = dx(c, e, dz, p, NONE)
+  val loc = dzBufLoc(c, e, dz, p)
+  if (loc == NONE64) { return 0u64 }
+  val h0 = if (loc == 0u64) dx(c, e, dz, p, NONE) else dz.x.load(NR_I64, loc, 0u64)
   if (h0 == 0u64) { return 0u64 }
   val h = dzCall2(dz, b"__rt_buf_cow", VT_I64, h0, dz.k64(esz))
   val bcp = dz.x.newBlk()
@@ -3192,7 +3224,7 @@ partial fun dzMutBufT(c: &mut Ctx, e: &mut Em, dz: &mut Dz, p: U32, el: U32): U6
   dz.x.vset(iv, dz.x.op2(b"add", VT_I64, dz.x.vget(VT_I64, iv), dz.k64(1u64)))
   dz.x.br(head)
   dz.x.label(bj)
-  dzStorePlace(c, e, dz, p, h)
+  if (loc == 0u64) { dzStorePlace(c, e, dz, p, h) } else { dz.x.store(h, loc, 0u64) }
   h
 }
 
@@ -4319,55 +4351,59 @@ partial fun dzEmitHelpers(c: &mut Ctx, e: &mut Em, dz: &mut Dz, out: &mut Buf<U8
     dz.helpQ.pop()
     val kind = key >> 32u64
     val t = (key & 0xFFFFFFFFu64).truncU32()
-    var hz = newDz()
-    hz.regs[DZ_INLINE] = t.toU64()
-    hz.regs[DZ_NGLOB] = dz.regs[DZ_NGLOB] + 100000u64 * k
-    hz.x.label(0u64)
-    out.append(b"fun @")
-    if (kind == 1u64) { out.append(b"nat_eq_") } else if (kind == 2u64) { out.append(b"nat_show_") } else { out.append(b"nat_app_v") }
-    appendU64(out, t.toU64())
-    out.append(if (kind == 1u64) b"(i64, i64): i1 {\n" else if (kind == 2u64) b"(i64): void {\n" else b"(i64, i64): void {\n")
-    if (kind == 1u64) {
-      val a = hz.x.def()
-      hz.x.body.append(b"param i64 #0\n")
-      val b = hz.x.def()
-      hz.x.body.append(b"param i64 #1\n")
-      val r = dzEq(c, e, hz, a, b, t, 8u64)
-      hz.x.body.append(b"    ret ")
-      hz.x.ref(r)
-      hz.x.body.push(10u8)
+    if (kind == 5u64) {
+      dzFsEntryFn(out, dz.regs[DZ_X64] != 0u64)
     } else {
-      var h = 0u64
-      if (kind == 3u64) {
-        h = hz.x.def()
+      var hz = newDz()
+      hz.regs[DZ_INLINE] = t.toU64()
+      hz.regs[DZ_NGLOB] = dz.regs[DZ_NGLOB] + 100000u64 * k
+      hz.x.label(0u64)
+      out.append(b"fun @")
+      if (kind == 1u64) { out.append(b"nat_eq_") } else if (kind == 2u64) { out.append(b"nat_show_") } else { out.append(b"nat_app_v") }
+      appendU64(out, t.toU64())
+      out.append(if (kind == 1u64) b"(i64, i64): i1 {\n" else if (kind == 2u64) b"(i64): void {\n" else b"(i64, i64): void {\n")
+      if (kind == 1u64) {
+        val a = hz.x.def()
         hz.x.body.append(b"param i64 #0\n")
+        val b = hz.x.def()
+        hz.x.body.append(b"param i64 #1\n")
+        val r = dzEq(c, e, hz, a, b, t, 8u64)
+        hz.x.body.append(b"    ret ")
+        hz.x.ref(r)
+        hz.x.body.push(10u8)
+      } else {
+        var h = 0u64
+        if (kind == 3u64) {
+          h = hz.x.def()
+          hz.x.body.append(b"param i64 #0\n")
+        }
+        val v = hz.x.def()
+        hz.x.body.append(if (kind == 3u64) b"param i64 #1\n" else b"param i64 #0\n")
+        hz.x.regs[NX_SINK] = h
+        hz.x.regs[NX_GBASE] = 7000000u64 + 100000u64 * k
+        dzShowVal(c, e, hz, v, t, 8u64)
+        hz.x.body.append(b"    ret\n")
       }
-      val v = hz.x.def()
-      hz.x.body.append(if (kind == 3u64) b"param i64 #1\n" else b"param i64 #0\n")
-      hz.x.regs[NX_SINK] = h
-      hz.x.regs[NX_GBASE] = 7000000u64 + 100000u64 * k
-      dzShowVal(c, e, hz, v, t, 8u64)
-      hz.x.body.append(b"    ret\n")
-    }
-    for (i in 0u64 until hz.vars.len) {
-      out.append(b"  var #")
-      appendU64(out, i)
-      out.push(32u8)
-      natTy(out, hz.vars[i])
-      out.push(10u8)
-    }
-    out.append(hz.x.decls)
-    out.append(hz.x.body)
-    out.append(b"}\n")
-    dz.globals.append(hz.globals)
-    // the helper's own wants
-    for (i in 0u64 until hz.helpQ.len) {
-      val key2 = hz.helpQ[i]
-      var dup = false
-      for (j in 0u64 until dz.helpDone.len) { if (dz.helpDone[j] == key2) { dup = true } }
-      if (!dup) {
-        dz.helpDone.push(key2)
-        dz.helpQ.push(key2)
+      for (i in 0u64 until hz.vars.len) {
+        out.append(b"  var #")
+        appendU64(out, i)
+        out.push(32u8)
+        natTy(out, hz.vars[i])
+        out.push(10u8)
+      }
+      out.append(hz.x.decls)
+      out.append(hz.x.body)
+      out.append(b"}\n")
+      dz.globals.append(hz.globals)
+      // the helper's own wants
+      for (i in 0u64 until hz.helpQ.len) {
+        val key2 = hz.helpQ[i]
+        var dup = false
+        for (j in 0u64 until dz.helpDone.len) { if (dz.helpDone[j] == key2) { dup = true } }
+        if (!dup) {
+          dz.helpDone.push(key2)
+          dz.helpQ.push(key2)
+        }
       }
     }
   }
@@ -5503,6 +5539,22 @@ partial fun dxFsCall(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, m: U32, args:
     val r = dzCall(dz, b"__rt_fsync", VT_I64, sa)
     return dzFailOf(dz, r)
   }
+  if (c.symIs(m, b"entry") && na == 3u64) {
+    // entry k of the directory, by name order (no . / ..): its name's length, the name's first
+    // bytes into `name`; all ones past the end
+    val (d, l) = dzDataLen(c, e, dz, dzArg(c, args, 0u64))
+    val kv = dx(c, e, dz, dzArg(c, args, 1u64), TY_U64)
+    val kk = dz.wide(kv, dz.regs[DZ_TY].truncU32())
+    val (d2, l2) = dzDataLen(c, e, dz, dzArg(c, args, 2u64))
+    dzWantHelper(dz, 5u64, 0u32)
+    var ea = Buf<U64>()
+    ea.push(d)
+    ea.push(l)
+    ea.push(kk)
+    ea.push(d2)
+    ea.push(l2)
+    return dz.x.callNamed(b"nat_fs_entry", VT_I64, ea)
+  }
   if (c.symIs(m, b"syncDir") && na == 1u64) {
     val (d, l) = dzDataLen(c, e, dz, dzArg(c, args, 0u64))
     return dz.k64(0u64)
@@ -5574,4 +5626,208 @@ partial fun dzExeEntry(c: &mut Ctx, e: &mut Em, dzm: &mut Dz, fi: U32, out: &mut
   out.append(dz.x.body)
   out.append(b"}\n")
   out.append(dz.globals)
+}
+
+// fun @nat_fs_entry(path, plen, k, name, nlen): i64 — the k-th smallest name of the directory
+// (byte order, then length; . and .. left out): k + 1 passes over the directory records, each
+// finding the smallest name above the previous one
+partial fun dzFsEntryFn(out: &mut Buf<U8>, x64: Bool) {
+  var hz = newDz()
+  hz.x.label(0u64)
+  val p = hz.x.def()
+  hz.x.body.append(b"param i64 #0\n")
+  val plen = hz.x.def()
+  hz.x.body.append(b"param i64 #1\n")
+  val k = hz.x.def()
+  hz.x.body.append(b"param i64 #2\n")
+  val np = hz.x.def()
+  hz.x.body.append(b"param i64 #3\n")
+  val nlen = hz.x.def()
+  hz.x.body.append(b"param i64 #4\n")
+  val fail = hz.k64(0xFFFFFFFFFFFFFFFFu64)
+  val zero = hz.k64(0u64)
+  val one = hz.k64(1u64)
+  var oa = Buf<U64>()
+  oa.push(p)
+  oa.push(plen)
+  oa.push(zero)
+  oa.push(zero)
+  val fd = hz.x.callNamed(b"__rt_open", VT_I64, oa)
+  val bopen = hz.x.newBlk()
+  val bfail0 = hz.x.newBlk()
+  hz.x.cbr(hz.x.icmp(b"uge", fd, hz.k64(0xFFFFFFFFFFFFF001u64)), bfail0, bopen)
+  hz.x.label(bfail0)
+  hz.x.body.append(b"    ret ")
+  hz.x.ref(fail)
+  hz.x.body.push(10u8)
+  hz.x.label(bopen)
+  val buf = hz.slot(8192u64)
+  val prev = hz.slot(1024u64)
+  val best = hz.slot(1024u64)
+  val basep = hz.slot(8u64)
+  val prevLen = hz.newVar(VT_I64)
+  val havePrev = hz.newVar(NT_I1)
+  val bestLen = hz.newVar(VT_I64)
+  val pass = hz.newVar(VT_I64)
+  val pos = hz.newVar(VT_I64)
+  val got = hz.newVar(VT_I64)
+  hz.x.vset(havePrev, hz.x.konst(NT_I1, 0u64))
+  hz.x.vset(prevLen, zero)
+  hz.x.vset(pass, zero)
+  hz.x.vset(bestLen, fail)
+  val passHead = hz.x.newBlk()
+  val passBody = hz.x.newBlk()
+  val done = hz.x.newBlk()
+  val notFound = hz.x.newBlk()
+  hz.x.br(passHead)
+  hz.x.label(passHead)
+  hz.x.cbr(hz.x.icmp(b"ule", hz.x.vget(VT_I64, pass), k), passBody, done)
+  hz.x.label(passBody)
+  // rewind; no best yet
+  var la = Buf<U64>()
+  la.push(fd)
+  la.push(zero)
+  la.push(zero)
+  val lr = hz.x.callNamed(b"__rt_lseek", VT_I64, la)
+  hz.x.store(zero, basep, 0u64)
+  hz.x.vset(bestLen, fail)
+  val readHead = hz.x.newBlk()
+  val recHead = hz.x.newBlk()
+  val recBody = hz.x.newBlk()
+  val passEnd = hz.x.newBlk()
+  hz.x.br(readHead)
+  hz.x.label(readHead)
+  val n8 = hz.k64(8192u64)
+  val r = hz.x.def()
+  if (x64) { hz.x.body.append(b"syscall i64 #217 ") } else { hz.x.body.append(b"syscall i64 #344 ") }
+  hz.x.ref(fd)
+  hz.x.body.append(b", ")
+  hz.x.ref(buf)
+  hz.x.body.append(b", ")
+  hz.x.ref(n8)
+  if (!x64) {
+    hz.x.body.append(b", ")
+    hz.x.ref(basep)
+  }
+  hz.x.body.push(10u8)
+  // the end (0) or an error ends the pass
+  val bad = hz.x.op2(b"or", NT_I1, hz.x.icmp(b"eq", r, zero), hz.x.icmp(b"uge", r, hz.k64(0xFFFFFFFFFFFFF001u64)))
+  val bgot = hz.x.newBlk()
+  hz.x.cbr(bad, passEnd, bgot)
+  hz.x.label(bgot)
+  hz.x.vset(got, r)
+  hz.x.vset(pos, zero)
+  hz.x.br(recHead)
+  hz.x.label(recHead)
+  hz.x.cbr(hz.x.icmp(b"ult", hz.x.vget(VT_I64, pos), hz.x.vget(VT_I64, got)), recBody, readHead)
+  hz.x.label(recBody)
+  val rec = hz.x.op2(b"add", VT_I64, buf, hz.x.vget(VT_I64, pos))
+  val reclen = hz.x.op1(b"zext", VT_I64, hz.x.load(NR_I16, rec, 16u64))
+  var nm = 0u64
+  var nl = 0u64
+  if (x64) {
+    nm = hz.x.op2(b"add", VT_I64, rec, hz.k64(19u64))
+    var ca = Buf<U64>()
+    ca.push(nm)
+    nl = hz.x.callNamed(b"__rt_cstrlen", VT_I64, ca)
+  } else {
+    nm = hz.x.op2(b"add", VT_I64, rec, hz.k64(21u64))
+    nl = hz.x.op1(b"zext", VT_I64, hz.x.load(NR_I16, rec, 18u64))
+  }
+  val next = hz.x.newBlk()
+  hz.x.vset(pos, hz.x.op2(b"add", VT_I64, hz.x.vget(VT_I64, pos), reclen))
+  // skip . and ..
+  val c0 = hz.x.op1(b"zext", VT_I64, hz.x.load(NR_I8, nm, 0u64))
+  val c1 = hz.x.op1(b"zext", VT_I64, hz.x.load(NR_I8, nm, 1u64))
+  val isDot = hz.x.op2(b"and", NT_I1, hz.x.icmp(b"eq", nl, one), hz.x.icmp(b"eq", c0, hz.k64(46u64)))
+  val isDot2 = hz.x.op2(b"and", NT_I1, hz.x.icmp(b"eq", nl, hz.k64(2u64)), hz.x.op2(b"and", NT_I1, hz.x.icmp(b"eq", c0, hz.k64(46u64)), hz.x.icmp(b"eq", c1, hz.k64(46u64))))
+  val bcand = hz.x.newBlk()
+  hz.x.cbr(hz.x.op2(b"or", NT_I1, isDot, isDot2), next, bcand)
+  hz.x.label(bcand)
+  // above the previous one?
+  val babove = hz.x.newBlk()
+  val bchk = hz.x.newBlk()
+  hz.x.cbr(hz.x.vget(NT_I1, havePrev), bchk, babove)
+  hz.x.label(bchk)
+  val cp = dzNameCmp(hz, nm, nl, prev, hz.x.vget(VT_I64, prevLen))
+  hz.x.cbr(hz.x.icmp(b"sgt", cp, zero), babove, next)
+  hz.x.label(babove)
+  // below the best so far (or the first)?
+  val btake = hz.x.newBlk()
+  val bcmpb = hz.x.newBlk()
+  hz.x.cbr(hz.x.icmp(b"eq", hz.x.vget(VT_I64, bestLen), fail), btake, bcmpb)
+  hz.x.label(bcmpb)
+  val cb = dzNameCmp(hz, nm, nl, best, hz.x.vget(VT_I64, bestLen))
+  hz.x.cbr(hz.x.icmp(b"slt", cb, zero), btake, next)
+  hz.x.label(btake)
+  var ma = Buf<U64>()
+  ma.push(best)
+  ma.push(nm)
+  ma.push(nl)
+  val mc = hz.x.callNamed(b"__rt_memcpy", VT_I64, ma)
+  hz.x.vset(bestLen, nl)
+  hz.x.br(next)
+  hz.x.label(next)
+  hz.x.br(recHead)
+  hz.x.label(passEnd)
+  // none above the previous: past the end
+  val bnext = hz.x.newBlk()
+  hz.x.cbr(hz.x.icmp(b"eq", hz.x.vget(VT_I64, bestLen), fail), notFound, bnext)
+  hz.x.label(bnext)
+  var ma2 = Buf<U64>()
+  ma2.push(prev)
+  ma2.push(best)
+  ma2.push(hz.x.vget(VT_I64, bestLen))
+  val mc2 = hz.x.callNamed(b"__rt_memcpy", VT_I64, ma2)
+  hz.x.vset(prevLen, hz.x.vget(VT_I64, bestLen))
+  hz.x.vset(havePrev, hz.x.konst(NT_I1, 1u64))
+  hz.x.vset(pass, hz.x.op2(b"add", VT_I64, hz.x.vget(VT_I64, pass), one))
+  hz.x.br(passHead)
+  hz.x.label(notFound)
+  var cl = Buf<U64>()
+  cl.push(fd)
+  val c9 = hz.x.callNamed(b"__rt_close", VT_I64, cl)
+  hz.x.body.append(b"    ret ")
+  hz.x.ref(fail)
+  hz.x.body.push(10u8)
+  hz.x.label(done)
+  var cl2 = Buf<U64>()
+  cl2.push(fd)
+  val c8 = hz.x.callNamed(b"__rt_close", VT_I64, cl2)
+  // the name's first min(len, nlen) bytes
+  val bl = hz.x.vget(VT_I64, prevLen)
+  val lt = hz.x.icmp(b"ult", bl, nlen)
+  val cnt = dzSel(hz, lt, bl, nlen)
+  var ma3 = Buf<U64>()
+  ma3.push(np)
+  ma3.push(prev)
+  ma3.push(cnt)
+  val mc3 = hz.x.callNamed(b"__rt_memcpy", VT_I64, ma3)
+  hz.x.body.append(b"    ret ")
+  hz.x.ref(bl)
+  hz.x.body.push(10u8)
+  out.append(b"fun @nat_fs_entry(i64, i64, i64, i64, i64): i64 {\n")
+  for (i in 0u64 until hz.vars.len) {
+    out.append(b"  var #")
+    appendU64(out, i)
+    out.push(32u8)
+    natTy(out, hz.vars[i])
+    out.push(10u8)
+  }
+  out.append(hz.x.decls)
+  out.append(hz.x.body)
+  out.append(b"}\n")
+}
+
+// compare names (a, an) and (b, bn): -1 / 0 / 1 (bytes, then length)
+partial fun dzNameCmp(hz: &mut Dz, a: U64, an: U64, b: U64, bn: U64): U64 {
+  val lt = hz.x.icmp(b"ult", an, bn)
+  val mn = dzSel(hz, lt, an, bn)
+  var ma = Buf<U64>()
+  ma.push(a)
+  ma.push(b)
+  ma.push(mn)
+  val r = hz.x.callNamed(b"__rt_memcmp", VT_I64, ma)
+  val bylen = dzSign(hz, lt, hz.x.icmp(b"ugt", an, bn))
+  dzSel(hz, hz.x.icmp(b"eq", r, hz.k64(0u64)), bylen, r)
 }

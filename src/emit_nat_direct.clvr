@@ -240,8 +240,9 @@ partial fun Dz.checked(&mut this, op: U8, t: U32, a: U64, b: U64): U64 {
 
 // lower expression n (expected type want): its value (0: none); regs[DZ_TY] its type
 partial fun dx(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, want: U32): U64 {
-  var t = quietType(c, e, LD, n, want)
+  // the instances typing n records (generic calls) are those after c0
   val c0 = e.callTo.len
+  var t = quietType(c, e, LD, n, want)
   var v = dx1(c, e, dz, n, want, t, c0)
   dz.regs[DZ_TY] = t.toU64()
   if (dz.x.regs[NX_DEAD] != 0u64) {
@@ -474,6 +475,16 @@ partial fun dxBin(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, t: U32): U64 {
       val a = dx(c, e, dz, l, ot)
       val b = dx(c, e, dz, r, ot)
       return dzCmp128(dz, op, a, b, ot == TY_I128)
+    }
+    if (nt == VT_I64 && (dzIsAgg(c, e, ot) || ot == TY_BYTES || ot == TY_STRING || dzBoxed(c, e, ot))) {
+      // < <= > >= on structured values: the structural order's sign against 0
+      val a0 = dx(c, e, dz, l, ot)
+      val a = dzCoerce(c, e, dz, a0, dz.regs[DZ_TY].truncU32(), ot)
+      val b0 = dx(c, e, dz, r, ot)
+      val b = dzCoerce(c, e, dz, b0, dz.regs[DZ_TY].truncU32(), ot)
+      if (a == 0u64 || b == 0u64) { return 0u64 }
+      val sg = dzCmp(c, e, dz, a, b, ot, 8u64)
+      return dz.x.icmp(dzCmpCc(op, true), sg, dz.k64(0u64))
     }
     if (nt == NT_BAD || nt == VT_NONE) {
       dz.bad(c, n, b"a comparison of values of a later slice")
@@ -774,6 +785,7 @@ partial fun dxMethod(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, t: U32, c0: U
       if (fi != NONE) { return dzUserCall(c, e, dz, n, fi, NONE, args) }
     }
   }
+  if (c.symIs(m, b"share") && na == 0u64) { return dzShare(c, e, dz, n, recv) }
   val rt = quietType(c, e, LD, recv, NONE)
   if (e.isCap(rt)) {
     val cv = dxCapCall(c, e, dz, n, recv, m, args, rt, t)
@@ -922,7 +934,7 @@ partial fun dzStorePlace(c: &mut Ctx, e: &mut Em, dz: &mut Dz, p: U32, v: U64) {
     if (pk == E_FIELD && (dzAgg(c, e, rt) == AG_REC || dzAgg(c, e, rt) == AG_ENUM)) { off = dzFieldOff(c, e, dz, p, rt) }
     if (pk == E_TUPFIELD && dzAgg(c, e, rt) == AG_REC) { off = dzOff(c, e, rt, 0u64, c.a1(p).toU64()) }
     if (off != NONE64) {
-      val b = dx(c, e, dz, c.a0(p), NONE)
+      val b = dzMutAddr(c, e, dz, c.a0(p))
       if (b == 0u64) { return }
       val hz827_0 = dz.addOff(b, off)
       val hz827_1 = dzCoerce(c, e, dz, v, NONE, pt)
@@ -3164,7 +3176,23 @@ partial fun dxCopyWith(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, rt: U32): U
   if (src == 0u64) { return 0u64 }
   val r = dzNewAgg(c, e, dz, n, rt)
   if (r == 0u64) { return 0u64 }
-  dzCopy(c, e, dz, r, src, rt)
+  if (dzBoxed(c, e, rt)) {
+    // a recursive enum: a new block with the variant's words, its references counted once more
+    val bs = dzBoxSize(c, e, rt)
+    var off = 0u64
+    while (off < bs) {
+      val w = dz.x.load(NR_I64, src, off)
+      dz.x.store(w, r, off)
+      off = off + 8u64
+    }
+    var cts = Buf<U32>()
+    compTypes(c, e, rt, variant, cts)
+    for (i in 0u64 until cts.len) {
+      val oi = dzOff(c, e, rt, variant, i)
+      val ai = dz.addOff(r, oi)
+      dzRetainIn(c, e, dz, ai, cts[i], 8u64)
+    }
+  } else { dzCopy(c, e, dz, r, src, rt) }
   val fl = e.fieldsOf(c, rt, variant)
   for (i in 0u64 until c.listLen(args)) {
     val a = c.listAt(args, i)
@@ -4359,15 +4387,15 @@ partial fun dzEmitHelpers(c: &mut Ctx, e: &mut Em, dz: &mut Dz, out: &mut Buf<U8
       hz.regs[DZ_NGLOB] = dz.regs[DZ_NGLOB] + 100000u64 * k
       hz.x.label(0u64)
       out.append(b"fun @")
-      if (kind == 1u64) { out.append(b"nat_eq_") } else if (kind == 2u64) { out.append(b"nat_show_") } else { out.append(b"nat_app_v") }
+      if (kind == 1u64) { out.append(b"nat_eq_") } else if (kind == 6u64) { out.append(b"nat_cmp_") } else if (kind == 2u64) { out.append(b"nat_show_") } else { out.append(b"nat_app_v") }
       appendU64(out, t.toU64())
-      out.append(if (kind == 1u64) b"(i64, i64): i1 {\n" else if (kind == 2u64) b"(i64): void {\n" else b"(i64, i64): void {\n")
-      if (kind == 1u64) {
+      out.append(if (kind == 1u64) b"(i64, i64): i1 {\n" else if (kind == 6u64) b"(i64, i64): i64 {\n" else if (kind == 2u64) b"(i64): void {\n" else b"(i64, i64): void {\n")
+      if (kind == 1u64 || kind == 6u64) {
         val a = hz.x.def()
         hz.x.body.append(b"param i64 #0\n")
         val b = hz.x.def()
         hz.x.body.append(b"param i64 #1\n")
-        val r = dzEq(c, e, hz, a, b, t, 8u64)
+        val r = if (kind == 1u64) dzEq(c, e, hz, a, b, t, 8u64) else dzCmp(c, e, hz, a, b, t, 8u64)
         hz.x.body.append(b"    ret ")
         hz.x.ref(r)
         hz.x.body.push(10u8)
@@ -4462,13 +4490,27 @@ partial fun dzCmp(c: &mut Ctx, e: &mut Em, dz: &mut Dz, a: U64, b: U64, t: U32, 
     dz.x.body.push(10u8)
     return res
   }
+  if (dzBoxed(c, e, t) && dz.regs[DZ_INLINE] == t.toU64()) {
+    // the helper's own value: inline once; values inside it call the helper again
+    dz.regs[DZ_INLINE] = NONE64
+  } else if (dzBoxed(c, e, t)) {
+    // a recursive type: its out-of-line ordering
+    var nm = Bytes()
+    nm.append(b"nat_cmp_")
+    appendU64(nm, t.toU64())
+    dzWantHelper(dz, 6u64, t)
+    var ca = Buf<U64>()
+    ca.push(a)
+    ca.push(b)
+    return dz.x.callNamed(nm, VT_I64, ca)
+  }
   val ag = dzAgg(c, e, t)
   if (ag == AG_W128) {
     val lt = dzCmp128(dz, TK_LT, a, b, t == TY_I128)
     val gt = dzCmp128(dz, TK_GT, a, b, t == TY_I128)
     return dzSign(dz, lt, gt)
   }
-  if (ag == AG_REC || ag == AG_OPT || ag == AG_RES || (ag == AG_ENUM && !dzBoxed(c, e, t))) {
+  if (ag == AG_REC || ag == AG_OPT || ag == AG_RES || ag == AG_ENUM) {
     // components in order, the first difference decides (a tag first for tagged values)
     val res = dz.newVar(VT_I64)
     dz.x.vset(res, dz.k64(0u64))
@@ -5830,4 +5872,63 @@ partial fun dzNameCmp(hz: &mut Dz, a: U64, an: U64, b: U64, bn: U64): U64 {
   val r = hz.x.callNamed(b"__rt_memcmp", VT_I64, ma)
   val bylen = dzSign(hz, lt, hz.x.icmp(b"ugt", an, bn))
   dzSel(hz, hz.x.icmp(b"eq", r, hz.k64(0u64)), bylen, r)
+}
+
+// x.share(): a second owner of x's value (buffers and boxed / function values counted, aggregates
+// copied with their nested references counted; copy on write keeps the owners apart)
+partial fun dzShare(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, recv: U32): U64 {
+  val v = dx(c, e, dz, recv, NONE)
+  val t = dz.regs[DZ_TY].truncU32()
+  if (v == 0u64) { return v }
+  if (dzIsRcBuf(e, t)) {
+    var a = Buf<U64>()
+    a.push(v)
+    val r = dz.x.callNamed(b"__rt_buf_retain", VT_NONE, a)
+    return v
+  }
+  if (dzBoxed(c, e, t) || dzIsFn(e, t)) {
+    var a = Buf<U64>()
+    a.push(v)
+    val r = dz.x.callNamed(b"__rt_rc_inc", VT_NONE, a)
+    return v
+  }
+  val ag = dzAgg(c, e, t)
+  if (ag != AG_NONE && ag != AG_TAG) {
+    val d = dzNewAgg(c, e, dz, n, t)
+    if (d == 0u64) { return 0u64 }
+    dzCopy(c, e, dz, d, v, t)
+    return d
+  }
+  v
+}
+
+// the address of aggregate place p for a store into it: fields of aggregate places in place, an
+// element of a buffer after the buffer is made private (copy on write); else p's value (a local
+// aggregate's slot, a `&mut` aggregate's address)
+partial fun dzMutAddr(c: &mut Ctx, e: &mut Em, dz: &mut Dz, p: U32): U64 {
+  val pk = c.kindOf(p)
+  if (pk == E_FIELD || pk == E_TUPFIELD) {
+    val rt = quietType(c, e, LD, c.a0(p), NONE)
+    var off = NONE64
+    if (pk == E_FIELD && (dzAgg(c, e, rt) == AG_REC || dzAgg(c, e, rt) == AG_ENUM) && !dzBoxed(c, e, rt)) { off = dzFieldOff(c, e, dz, p, rt) }
+    if (pk == E_TUPFIELD && dzAgg(c, e, rt) == AG_REC) { off = dzOff(c, e, rt, 0u64, c.a1(p).toU64()) }
+    if (off != NONE64) {
+      val b = dzMutAddr(c, e, dz, c.a0(p))
+      if (b == 0u64) { return 0u64 }
+      return dz.addOff(b, off)
+    }
+  }
+  if (pk == E_INDEX) {
+    val bt = quietType(c, e, LD, c.a0(p), NONE)
+    if (dzIsBuf(e, bt) && bt != TY_BYTES && bt != TY_STRING && dzIsAgg(c, e, e.ta(bt))) {
+      val el = e.ta(bt)
+      val iv = dx(c, e, dz, c.a1(p), TY_U64)
+      val i = dz.wide(iv, dz.regs[DZ_TY].truncU32())
+      val h = dzMutBufT(c, e, dz, c.a0(p), el)
+      if (h == 0u64) { return 0u64 }
+      val esz = dzElSz(c, e, el)
+      return dzElemAddr(dz, h, i, esz)
+    }
+  }
+  dx(c, e, dz, p, NONE)
 }

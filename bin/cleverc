@@ -223,6 +223,7 @@ while [ $# -gt 0 ]; do
     --json) json=--json; shift;;
     --dit) dit=--dit; flags="$flags --dit"; shift;;
     --*) flags="$flags $1"; shift;;
+    -O0|-O1|-O2) flags="$flags --nat-$(printf '%s' "$1" | cut -c2-)"; shift;;
     *) relv "$1"; files="$files $R"; orig="$orig $1"; shift;;
   esac
 done
@@ -246,13 +247,17 @@ case " $flags " in *" --backend=nat "*)
   [ -n "$out" ] || { echo "cleverc: missing -o PROG" >&2; exit 2; }
   natsub=nat; [ "$cmd" = harness ] && natsub=nat-harness
   ntgt=""; case " $flags " in *" --target=x64 "*) ntgt="--target x64";; esac
-  nopt="-O2"; case " $flags " in *" -O0 "*|*" --nat-O0 "*) nopt="-O0";; *" --nat-O1 "*) nopt="-O1";; esac
+  nopt="-O2"; case " $flags " in *" --nat-O0 "*) nopt="-O0";; *" --nat-O1 "*) nopt="-O1";; esac
   stdopt=$(printf '%s' "$stdopt" | sed 's/ --backend=nat//; s/ --target=x64//; s/ --nat-O[012]//')
   CNAT=${CLEVER_NAT:-/Users/betterclever/projects/clever-nat/bin/clever-nat}
   NRT=${NAT_RT:-$(dirname "$CNAT")/../rt/natrt.clvr}
   relv "$out.natir"; nir=$R
   (cd / && "$CORE" $natsub $stdopt $files -o "$nir") || exit $?
-  NAT_RT=$NRT "$CNAT" compile-ir "/$nir" -o "$out" $ntgt $nopt || exit $?
+  # clever-nat's factsElim pass (mask bit 2048) removes a needed bounds check after a
+  # `requires lo <= len && k <= len - lo` fact (reproducer: receipts/clever-nat-factselim-repro):
+  # off by default until Track A fixes it; CLEVERC_NAT_PASSES overrides the mask
+  npass=${CLEVERC_NAT_PASSES:-4294965247}
+  NAT_RT=$NRT "$CNAT" compile-ir "/$nir" -o "$out" $ntgt $nopt --passes "$npass" || exit $?
   chmod +x "$out"
   [ -n "$CLEVERC_KEEP_NATIR" ] || rm -f "$out.natir"
   exit 0;;

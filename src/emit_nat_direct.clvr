@@ -3858,7 +3858,7 @@ partial fun dxIntrinsic(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, s: U32, ar
     val wt = resolveType(c, e, LD, c.listAt(c.a2(n), 0u64))
     var r = false
     if (c.symIs(s, b"isWord")) { r = wt == TY_BOOL || (isIntTy(wt) && wt != TY_U128 && wt != TY_I128) || wt == TY_F32 || wt == TY_F64 }
-    else { r = !dzHasHeap(c, e, wt, 8u64) }
+    else { r = !isHeap(c, e, LD, wt) }
     return dz.x.konst(NT_I1, if (r) 1u64 else 0u64)
   }
   if ((s == S_addCarry || s == S_subBorrow) && na == 3u64 && dzAgg(c, e, t) == AG_REC) {
@@ -4283,7 +4283,7 @@ partial fun dxBufMethod(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, recv: U32,
     ma.push(dz.x.op2(b"add", VT_I64, dz.x.load(NR_I64, h, 0u64), dz.x.op2(b"mul", VT_I64, off, dz.k64(esz))))
     ma.push(dz.x.op2(b"mul", VT_I64, cnt, dz.k64(esz)))
     val r0 = dz.x.callNamed(b"__rt_memcpy", VT_I64, ma)
-    if (dzHasHeap(c, e, el, 8u64)) { dz.bad(c, n, b"a sub-buffer of heap elements") }
+    dzRetainElems(c, e, dz, r, el, esz)
     return r
   }
   if (c.symIs(m, b"capacity") && na == 0u64) {
@@ -4342,10 +4342,6 @@ partial fun dxBufMethod(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, recv: U32,
     val n0 = dx(c, e, dz, dzArg(c, args, 1u64), TY_U64)
     val cnt = dz.wide(n0, dz.regs[DZ_TY].truncU32())
     val h = dx(c, e, dz, recv, NONE)
-    if (dzHasHeap(c, e, el, 8u64)) {
-      dz.bad(c, n, b"a copied range of heap elements")
-      return 0u64
-    }
     val r = dzNewAgg(c, e, dz, n, t)
     if (r == 0u64) { return 0u64 }
     val ln = dz.x.load(NR_I64, h, 8u64)
@@ -4362,6 +4358,7 @@ partial fun dxBufMethod(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, recv: U32,
     ma.push(dz.x.op2(b"add", VT_I64, dz.x.load(NR_I64, h, 0u64), dz.x.op2(b"mul", VT_I64, off, dz.k64(esz))))
     ma.push(dz.x.op2(b"mul", VT_I64, cnt, dz.k64(esz)))
     val r0 = dz.x.callNamed(b"__rt_memcpy", VT_I64, ma)
+    dzRetainElems(c, e, dz, nb, el, esz)
     dz.x.store(dz.k64(1u64), r, 0u64)
     dz.x.store(nb, r, 8u64)
     dz.x.br(bj)
@@ -7737,4 +7734,23 @@ partial fun dzHoistIdx(c: &mut Ctx, e: &mut Em, dz: &mut Dz, p: U32, k: U64): U3
   dz.x.vset(vr, i)
   val hn = c.node(E_IDENT, c.tokOf(p), hs, NONE, NONE)
   c.node(E_INDEX, c.tokOf(p), b2, hn, NONE)
+}
+
+// one reference more on the heap values inside every element of buffer h (a copy of elements)
+partial fun dzRetainElems(c: &mut Ctx, e: &mut Em, dz: &mut Dz, h: U64, el: U32, esz: U64) {
+  if (!dzHasHeap(c, e, el, 8u64)) { return }
+  val iv = dz.newVar(VT_I64)
+  dz.x.vset(iv, dz.k64(0u64))
+  val head = dz.x.newBlk()
+  val body = dz.x.newBlk()
+  val exit = dz.x.newBlk()
+  dz.x.br(head)
+  dz.x.label(head)
+  dz.x.cbr(dz.x.icmp(b"ult", dz.x.vget(VT_I64, iv), dz.x.load(NR_I64, h, 8u64)), body, exit)
+  dz.x.label(body)
+  val a = dz.x.op2(b"add", VT_I64, dz.x.load(NR_I64, h, 0u64), dz.x.op2(b"mul", VT_I64, dz.x.vget(VT_I64, iv), dz.k64(esz)))
+  dzRetainIn(c, e, dz, a, el, 8u64)
+  dz.x.vset(iv, dz.x.op2(b"add", VT_I64, dz.x.vget(VT_I64, iv), dz.k64(1u64)))
+  dz.x.br(head)
+  dz.x.label(exit)
 }

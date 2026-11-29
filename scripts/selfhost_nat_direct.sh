@@ -23,7 +23,7 @@ lower() { # lower BIN OUT
   (cd / && env -i PATH="$O/guard:/bin:/usr/bin" HOME="$HOME" "$1" nat $files -o "${2#/}")
 }
 compile() { # compile NATIR BIN
-  env -i PATH="$O/guard:/bin:/usr/bin" HOME="$HOME" NAT_RT="$NRT" "$CN" compile-ir "$1" -o "$2"
+  env -i PATH="$O/guard:/bin:/usr/bin" HOME="$HOME" NAT_RT="$NRT" "$CN" compile-ir "$1" -o "$2" --passes "${CLEVERC_NAT_PASSES:-4294965247}"
 }
 t0=$(date +%s)
 lower "$ROOT/out/dev/cleverc-core" "$O/c1.natir"

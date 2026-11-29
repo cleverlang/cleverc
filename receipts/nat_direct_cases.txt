@@ -19,7 +19,6 @@ FAIL adt_variant_defaults (1/18 wrong) ringDefault => got [trap: unreachable|] w
 FAIL adt_vc_facts (9/22 wrong) buckets 255 => got [trap: shift amount out of range|] want [trap: precondition failed|]
 FAIL arrays (11/40 wrong) matrix 0 => got [trap: unreachable|] want [0|]
 FAIL bn254_fixed_pairing (3/3 wrong) fixed_pairing_sprout_first => got [trap: unreachable|] want [true|]
-FAIL bn254_sparse_cyclotomic (2/2 wrong) bn254_sparse_product => got [trap: unreachable|] want [true|]
 FAIL borrows (15/25 wrong) inc 41 => got [] want [()|x = 42|]
 FAIL buf_make_unique (5/5 wrong) bytesMakeUnique => got [trap: unreachable|] want [11|]
 FAIL calls (2/32 wrong) many 1 2 3 4 true 5 => got [trap: unreachable|] want [16|]
@@ -56,14 +55,10 @@ FAIL flt_conv (314/499 wrong) widen f32:0x7f800001 => got [f64:0x7ff800002000000
 FAIL flt_fast (157/157 wrong) arith f32:0x0 f32:0x0 => got [trap: unreachable|] want [~ulp 4|(f32:0x00000000, f32:0x00000000, f32:0x00000000, f32:0x7fc00000)|]
 FAIL flt_i32_signed (7/10 wrong) f64NegOps f64:0xbff0000000000000 1 => got [trap: unreachable|] want [(true, true, true, -1, 0, 1, 1)|]
 FAIL flt_misc (10/26 wrong) scale [f32:0x3f800000,f32:0x7f7fffff,f32:0x00000001,f32:0x80000000] f32:0x40000000 => got [] want [()|xs = [f32:0x40000000, f32:0x7f800000, f32:0x00000002, f32:0x80000000]|]
-FAIL gen_constfun (1/24 wrong) consts => got [trap: unreachable|] want [[18446744069414584319, 4294967295, 18446744065119617025, 4947476124452486217, 58]
-FAIL gen_constfun_calls (6/10 wrong) g5 0 => got [trap: unreachable|] want [49|]
-FAIL gen_functor (5/7 wrong) quad [1,2,3,4] [6,10,6,10] => got [trap: unreachable|] want [[0, 1, 2, 3]|]
-FAIL gen_instances (1/26 wrong) params => got [trap: unreachable|] want [[7, 1000003, 18446744073709551615, 4]|]
-FAIL gen_nested (3/16 wrong) ones => got [trap: unreachable|] want [17|]
+FAIL gen_constfun_calls (1/10 wrong) picked => got [trap: unreachable|] want [24|]
+FAIL gen_nested (2/16 wrong) swapped [5,6,7] 2 => got [trap: unreachable|] want [45|]
 FAIL gen_par_for (17/17 wrong) go [1,2,3,4,5,6] [0,0,0,0,0,0] => got [] want [0|out = [6, 7, 8, 9, 10, 11]|]
 FAIL gen_par_rec (12/12 wrong) goRounds 3 [1,2,3,4,5,6,7] => got [] want [3|out = [16, 17, 18, 22, 23, 24, 28]|]
-FAIL gen_safegcd (2/59 wrong) consts25519 => got [trap: unreachable|] want [[4126245384908715493, 4611686018427387885, 4611686018427387903, 4611686018427387]
 FAIL gen_trait_sub (9/11 wrong) gTail 10 3 => got [trap: unreachable|] want [7|]
 FAIL gpu_basic (35/35 wrong) squares [3,5,18446744069414584320,7,1099511627776,18446744073709551615,18446744069414584321,0,1,1311768467463790320] => got [] want [()|buf = [9, 25, 1, 49, 281474976645120, 18446744056529682436, 0, 0, 1, 15697495]
 FAIL gpu_control (28/28 wrong) search [0,0,0,0,0,0] [1,2,3,4,5,6,7,8,9,9,250,6,0,0,3,3,7,7,7,7,7,7,7,7] 7 8 => got [] want [()|out = [6, 5, 99, 255, 0, 255]|]
@@ -86,7 +81,7 @@ FAIL gpu_warp (28/28 wrong) gemv [f32:0x0] [] [] => got [] want [()|y = [f32:0x0
 FAIL hashmap_slots_hidden (12/12 wrong) peekSlots 0 => got [trap: unreachable|] want [281474983710672|]
 FAIL heap_basic (14/46 wrong) extend [7] 2 => got [] want [x"070102"|]
 FAIL heap_cow (8/27 wrong) viaCopyFrom 4 => got [trap: unreachable|] want [10000|]
-FAIL heap_cow_facts (10/39 wrong) recordCopy 5 => got [trap: unreachable|] want [25000067|]
+FAIL heap_cow_facts (6/39 wrong) recordCopy 5 => got [trap: unreachable|] want [25000067|]
 FAIL heap_elem_map (8/17 wrong) index 0 1 => got [trap: unreachable|] want [935|]
 FAIL heap_elem_records (24/31 wrong) basics 0 => got [trap: unreachable|] want [101022|]
 FAIL heap_elem_strings (28/33 wrong) sorts 1 2 => got [trap: unreachable|] want [506726747158524936|]
@@ -123,7 +118,7 @@ FAIL par_exact (19/19 wrong) reverseEach [191,155,199,175,46,227,210,83,22,178,2
 FAIL par_vec (5/5 wrong) spread [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0] 1 2 => got [] want [()|out = [1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 3, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0]
 FAIL partial_recursion (1/6 wrong) count 300 => got [trap: unreachable|] want [300|]
 FAIL plain_sort (390/390 wrong) kinds => got [trap: unreachable|] want [1023|]
-FAIL poly_by (10/10 wrong) direct 1 2 => got [trap: unreachable|] want [16|]
+FAIL poly_by (8/10 wrong) direct 1 2 => got [trap: unreachable|] want [16|]
 FAIL poly_defaults (17/24 wrong) pickFirst 1 2 => got [trap: unreachable|] want [1|]
 FAIL poly_eq_more (35/59 wrong) arrSame 1 1 => got [trap: unreachable|] want [true|]
 FAIL poly_eq_values (11/39 wrong) genericPair 5 4 => got [trap: unreachable|] want [false|]
@@ -133,9 +128,8 @@ FAIL poly_generic_fun (31/31 wrong) chooseU64 true 1 2 => got [trap: unreachable
 FAIL poly_generic_rec (17/17 wrong) nthU32 10 3 20 => got [trap: unreachable|] want [17|]
 FAIL poly_operator (19/19 wrong) m61Ops 5 7 => got [trap: unreachable|] want [28|]
 FAIL poly_rec_measure (2/48 wrong) down 5 0 => got [] want [trap: recursion measure did not decrease|]
-FAIL poly_stored (38/38 wrong) basic 2 5 => got [trap: unreachable|] want [22|]
-FAIL poly_template (25/25 wrong) sumTo 10 => got [trap: unreachable|] want [45|]
-FAIL poly_template_once (8/8 wrong) moved 5 => got [trap: unreachable|] want [6|]
+FAIL poly_stored (3/38 wrong) field 3 => got [trap: unreachable|] want [9|]
+FAIL poly_template (14/25 wrong) weighted 1 2 3 => got [trap: unreachable|] want [14|]
 FAIL poly_trait (17/17 wrong) rects 2 3 => got [trap: unreachable|] want [12|]
 FAIL poly_trait_method_generic (5/5 wrong) f 3 => got [trap: unreachable|] want [8709371129873690708|]
 FAIL poly_trait_more (17/17 wrong) cells 3 5 => got [trap: unreachable|] want [15|]
@@ -213,6 +207,7 @@ PASS arith_wrap (28 calls)
 PASS bindings (15 calls)
 PASS bitcount (91 calls)
 PASS bitwise (24 calls)
+PASS bn254_sparse_cyclotomic (2 calls)
 PASS bytes_eq_words (170 calls)
 PASS casts (23 calls)
 PASS comments (24 calls)
@@ -227,7 +222,11 @@ PASS divrem (31 calls)
 PASS eff_infer (10 calls)
 PASS eff_partial_heap (4 calls)
 PASS extern (3 calls)
+PASS gen_constfun (24 calls)
+PASS gen_functor (7 calls)
 PASS gen_functor_order (4 calls)
+PASS gen_instances (26 calls)
+PASS gen_safegcd (59 calls)
 PASS gen_type_member (13 calls)
 PASS heap_append_value (5 calls)
 PASS heap_elem_deep (3 calls)
@@ -247,6 +246,7 @@ PASS macro_fields.gen (0 calls)
 PASS narrow (21 calls)
 PASS opt_mutants (18 calls)
 PASS optimizer (43 calls)
+PASS poly_template_once (8 calls)
 PASS sgn_conv (1600 calls)
 PASS shifts (41 calls)
 PASS torture_self_assign (6 calls)

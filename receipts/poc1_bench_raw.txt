@@ -1,0 +1,23 @@
+## cleverc self-emit (nat src/*.clvr)  (outputs identical across builds: True)
+  native before                   1.476 s   peak RSS   6356.2 MB
+  native after                    1.362 s   peak RSS   1084.6 MB
+  cleverc C + clang -O2           0.629 s   peak RSS     81.2 MB
+## clever-sat bv-4ed724996c363f66.cnf  (outputs identical across builds: True)
+  native before                  15.974 s   peak RSS     15.0 MB
+  native after                    9.346 s   peak RSS     15.0 MB
+  cleverc C + clang -O2           7.900 s   peak RSS     11.1 MB
+  Lean clever                     6.211 s   peak RSS     10.4 MB
+## clever-sat bv-8a64587e58700982.cnf  (outputs identical across builds: True)
+  native before                   5.948 s   peak RSS     28.4 MB
+  native after                    3.527 s   peak RSS     28.5 MB
+  cleverc C + clang -O2           2.869 s   peak RSS     19.2 MB
+  Lean clever                     2.269 s   peak RSS     19.3 MB
+## clever-sqlite workload  (outputs identical across builds: True)
+  native before                   5.085 s   peak RSS  19328.9 MB
+  native after                    4.444 s   peak RSS  20112.6 MB
+  cleverc C + clang -O2           2.056 s   peak RSS     25.5 MB
+  Lean clever                     2.016 s   peak RSS     25.7 MB
+## clever-redis redis-benchmark SET -n 200000 -P 16
+  native after                    131.6 ms    1587301.50 req/s   server peak RSS    307.8 MB
+  cleverc C + clang -O2            97.0 ms    2222222.25 req/s   server peak RSS      2.3 MB
+  Lean clever                      88.4 ms    2409638.75 req/s   server peak RSS      2.4 MB

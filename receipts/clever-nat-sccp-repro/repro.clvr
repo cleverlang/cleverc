@@ -1,0 +1,18 @@
+import std.*
+export fun w(k: U64): U64 {
+  var d = dequeOf<U64>()
+  d.pushBack(10u64)
+  d.pushBack(20u64)
+  d.pushBack(30u64)
+  val p = d.popFront()
+  d.pushBack(40u64)
+  val saved = d.share()
+  d.pushBack(50u64)
+  if (k == 0u64) { return d.head }
+  if (k == 1u64) { return d.size() }
+  if (k == 2u64) { return d.slots.len }
+  if (k == 3u64) { return saved.head }
+  if (k == 4u64) { return saved.size() }
+  if (k == 5u64) { return saved.slots[0u64] * 10000u64 + saved.slots[1u64] * 100u64 + saved.slots[2u64] }
+  d.slots[4u64] * 100u64 + d.slots[0u64]
+}

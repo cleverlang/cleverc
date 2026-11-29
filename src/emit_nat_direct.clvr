@@ -821,6 +821,29 @@ partial fun dxMethod(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, t: U32, c0: U
       return dzBufNew(dz, dz.wide(nv, dz.regs[DZ_TY].truncU32()), 1u64)
     }
     if ((tn == S_Bytes || tn == S_String) && m == S_withCapacity) { return dzBufNew(dz, dz.k64(0u64), 1u64) }
+    if (m == S_fromDiscriminant && na == 1u64 && dzAgg(c, e, t) == AG_OPT && tabGet(e.symEnum, tn) != NONE) {
+      // the variant with that discriminant, or null
+      val ed = tabGet(e.symEnum, tn)
+      val et = e.ta(t)
+      val x0 = dx(c, e, dz, c.a1(c.listAt(args, 0u64)), NONE)
+      val xt = dz.regs[DZ_TY].truncU32()
+      val x = if (isIntTy(xt) && intBits(xt) < 64u64) dz.wide(x0, xt) else x0
+      val r = dzNewAgg(c, e, dz, n, t)
+      if (r == 0u64) { return 0u64 }
+      val nv = c.listLen(c.a1(ed))
+      var found = dz.x.konst(NT_I1, 0u64)
+      var tagv = dz.k64(0u64)
+      for (vi in 0u64 until nv) {
+        val hit = dz.x.icmp(b"eq", x, dz.k64(discrOf(c, ed, vi)))
+        found = dz.x.op2(b"or", NT_I1, found, hit)
+        tagv = dzSel(dz, hit, dz.k64(vi), tagv)
+      }
+      dz.x.store(dz.x.op1(b"zext", VT_I64, found), r, 0u64)
+      if (dzAgg(c, e, et) == AG_TAG) { dz.x.store(tagv, r, 8u64) }
+      else if (dzAgg(c, e, et) == AG_ENUM && !dzBoxed(c, e, et)) { dz.x.store(tagv, r, 8u64) }
+      else { return NONE64 }
+      return r
+    }
     if (tn == S_String && m == S_fromUtf8 && na == 1u64 && dzAgg(c, e, t) == AG_OPT) {
       // the bytes as a String when they are UTF-8, else null
       val b = dxOwned(c, e, dz, c.a1(c.listAt(args, 0u64)), TY_BYTES)
@@ -1577,7 +1600,26 @@ partial fun dzHarness(c: &mut Ctx, e: &mut Em, dzm: &mut Dz, roots: &Buf<U32>, o
       dz.x.store(dz.k64(0u64), cur, 0u64)
       val sz = if (dzIsAgg(c, e, pt)) dzSize(c, e, pt, 16u64) else 8u64
       val sl = dz.slot(sz)
-      dzRdInto(c, e, dz, pt, sb, cur, sl)
+      if (rawArgOk(c, e, LD, pt, 0u64)) {
+        // `[b0, b1, ..]`: the bytes a host passes in the reference's layout (SPEC-v3 §1.3),
+        // decoded and checked; else the text form
+        val c0 = dzNh2(c, e, dz, b"__nh_at", NT_I8, sb, dz.k64(0u64))
+        val braw = dz.x.newBlk()
+        val btxt = dz.x.newBlk()
+        val bj = dz.x.newBlk()
+        dz.x.cbr(dz.x.icmp(b"eq", c0, dz.x.konst(NT_I8, 91u64)), braw, btxt)
+        dz.x.label(braw)
+        val rb = dzNh2(c, e, dz, b"__nh_bytes", VT_I64, sb, cur)
+        val need = refLayout(c, e, LD, pt, 0u64) >> 16u64
+        dzBoundaryIf(dz, dz.x.icmp(b"ult", dz.x.load(NR_I64, rb, 8u64), dz.k64(need)))
+        dzRawDecode(c, e, dz, pt, dz.x.load(NR_I64, rb, 0u64), 0u64, sl, 0u64)
+        dzCheckBoundary(c, e, dz, pt, sl, 0u64)
+        dz.x.br(bj)
+        dz.x.label(btxt)
+        dzRdInto(c, e, dz, pt, sb, cur, sl)
+        dz.x.br(bj)
+        dz.x.label(bj)
+      } else { dzRdInto(c, e, dz, pt, sb, cur, sl) }
       pslots.push(sl)
       val nt = dzTy(e, pt)
       if (nt == VT_NONE) { }
@@ -2634,7 +2676,20 @@ partial fun dx1Agg(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, want: U32, t: U
     }
     if ((ag == AG_ENUM || ag == AG_TAG) && c.symIs(f, b"discriminant")) {
       val b = dx(c, e, dz, recv, NONE)
-      val tg = if (ag == AG_ENUM) dz.x.load(NR_I64, b, 0u64) else b
+      val tg0 = if (ag == AG_ENUM) dz.x.load(NR_I64, b, 0u64) else b
+      // declared discriminants (`Balances = 2`): the variant index mapped to its value
+      val ed = e.ta(rt)
+      val nv = c.listLen(c.a1(ed))
+      var ident = true
+      for (vi in 0u64 until nv) { if (discrOf(c, ed, vi) != vi) { ident = false } }
+      var tg = tg0
+      if (!ident && nv > 0u64) {
+        tg = dz.k64(discrOf(c, ed, nv - 1u64))
+        for (vi in 0u64 until nv - 1u64) {
+          val hit = dz.x.icmp(b"eq", tg0, dz.k64(vi))
+          tg = dzSel(dz, hit, dz.k64(discrOf(c, ed, vi)), tg)
+        }
+      }
       if (isIntTy(t) && intBits(t) < 64u64) { return dz.narrow(tg, t) }
       return tg
     }
@@ -6828,3 +6883,178 @@ partial fun dzFloatPow2(dz: &mut Dz, nt: U8, k: U64, neg: Bool): U64 {
 
 // the float of a (small, signed) integer constant
 partial fun dzFloatOfInt(dz: &mut Dz, nt: U8, v: U64): U64 = dz.x.op1(b"sitofp", nt, dz.k64(v))
+
+// `trap: invalid value at a boundary` when cnd holds (a harness argument)
+partial fun dzBoundaryIf(dz: &mut Dz, cnd: U64) {
+  val bbad = dz.x.newBlk()
+  val bok = dz.x.newBlk()
+  dz.x.cbr(cnd, bbad, bok)
+  dz.x.label(bbad)
+  val sink = dz.x.regs[NX_SINK]
+  dz.x.regs[NX_SINK] = 0u64
+  dzLit(dz, b"trap: invalid value at a boundary\n")
+  dz.x.regs[NX_SINK] = sink
+  var ea = Buf<U64>()
+  ea.push(dz.k64(3u64))
+  val r = dz.x.callNamed(b"__rt_exit", VT_NONE, ea)
+  dz.x.body.append(b"    trap #5\n")
+  dz.x.label(bok)
+}
+
+// decode a value of type t from the bytes at p + off in the reference's layout into dst (this
+// backend's layout), as the C harness's rawDecode: a tag that is no discriminant or a Bool byte
+// above 1 is invalid at the boundary; other variants' payloads and padding are not read
+partial fun dzRawDecode(c: &mut Ctx, e: &mut Em, dz: &mut Dz, t: U32, p: U64, off: U64, dst: U64, depth: U64) {
+  if (depth > 8u64 || t == TY_UNIT) { return }
+  val k = e.tk(t)
+  if (t == TY_BOOL) {
+    val b = dz.x.load(NR_I8, dz.addOff(p, off), 0u64)
+    dzBoundaryIf(dz, dz.x.icmp(b"ugt", b, dz.x.konst(NT_I8, 1u64)))
+    dz.x.store(b, dst, 0u64)
+    return
+  }
+  if (isIntTy(t) || t == TY_F32 || t == TY_F64) {
+    val w = refLayout(c, e, LD, t, 0u64) >> 16u64
+    if (w == 16u64) {
+      dz.x.store(dz.x.load(NR_I64, dz.addOff(p, off), 0u64), dst, 0u64)
+      dz.x.store(dz.x.load(NR_I64, dz.addOff(p, off + 8u64), 0u64), dst, 8u64)
+      return
+    }
+    val rt0 = if (w == 8u64) NR_I64 else if (w == 4u64) NR_I32 else if (w == 2u64) NR_I16 else NR_I8
+    dz.x.store(dz.x.load(rt0, dz.addOff(p, off), 0u64), dst, 0u64)
+    return
+  }
+  if (k == K_ARRAY) {
+    val el = e.ta(t)
+    val n = e.tb(t).toU64()
+    val es = refLayout(c, e, LD, el, 0u64) >> 16u64
+    val esz = dzElSz(c, e, el)
+    val h = dzBufNew(dz, dz.k64(n), esz)
+    dz.x.store(h, dst, 0u64)
+    val d0 = dz.x.load(NR_I64, h, 0u64)
+    for (i in 0u64 until n) { dzRawDecode(c, e, dz, el, p, off + i * es, dz.addOff(d0, i * esz), depth + 1u64) }
+    return
+  }
+  if (k == K_DATA) {
+    var o = 0u64
+    var cts = Buf<U32>()
+    compTypes(c, e, t, 0u64, cts)
+    for (i in 0u64 until cts.len) {
+      val l = refLayout(c, e, LD, cts[i], 0u64)
+      o = alignUpTo(o, l & 0xFFFFu64)
+      val fd = dz.addOff(dst, dzOff(c, e, t, 0u64, i))
+      dzRawDecode(c, e, dz, cts[i], p, off + o, fd, depth + 1u64)
+      o = o + (l >> 16u64)
+    }
+    return
+  }
+  if (k == K_OPT || k == K_RESULT) {
+    val la = refLayout(c, e, LD, e.ta(t), 0u64)
+    val lb = if (k == K_RESULT) refLayout(c, e, LD, e.tb(t), 0u64) else 1u64
+    val a = if ((la & 0xFFFFu64) > (lb & 0xFFFFu64)) la & 0xFFFFu64 else lb & 0xFFFFu64
+    val po = off + alignUpTo(1u64, a)
+    val tg = dz.x.load(NR_I8, dz.addOff(p, off), 0u64)
+    dzBoundaryIf(dz, dz.x.icmp(b"ugt", tg, dz.x.konst(NT_I8, 1u64)))
+    val tg64 = dz.x.op1(b"zext", VT_I64, tg)
+    // an optional's tag here is 1 for a value; a Result's 0 for Ok (as the bytes)
+    dz.x.store(tg64, dst, 0u64)
+    val b1 = dz.x.newBlk()
+    val b2 = dz.x.newBlk()
+    val bj = dz.x.newBlk()
+    dz.x.cbr(dz.x.icmp(b"eq", tg64, dz.k64(if (k == K_OPT) 1u64 else 0u64)), b1, b2)
+    dz.x.label(b1)
+    dzRawDecode(c, e, dz, e.ta(t), p, po, dz.addOff(dst, 8u64), depth + 1u64)
+    dz.x.br(bj)
+    dz.x.label(b2)
+    if (k == K_RESULT) { dzRawDecode(c, e, dz, e.tb(t), p, po, dz.addOff(dst, 8u64), depth + 1u64) }
+    dz.x.br(bj)
+    dz.x.label(bj)
+    return
+  }
+  if (k == K_ENUM) {
+    val ed = e.ta(t)
+    val nv = c.listLen(c.a1(ed))
+    var tw = if (nv > 256u64) 2u64 else 1u64
+    if (c.a2(ed) != NONE) {
+      val rt = resolveType(c, e, LD, c.a2(ed))
+      if (intBits(rt) >= 8u64) { tw = intBits(rt) / 8u64 }
+    }
+    val pa = refLayout(c, e, LD, t, 0u64) & 0xFFFFu64
+    val po0 = alignUpTo(tw, pa)
+    val rt0 = if (tw == 8u64) NR_I64 else if (tw == 4u64) NR_I32 else if (tw == 2u64) NR_I16 else NR_I8
+    val tr = dz.x.load(rt0, dz.addOff(p, off), 0u64)
+    val tg = if (tw == 8u64) tr else dz.x.op1(b"zext", VT_I64, tr)
+    val isTag = dzAgg(c, e, t) == AG_TAG
+    val bj = dz.x.newBlk()
+    for (vi in 0u64 until nv) {
+      val bv = dz.x.newBlk()
+      val bn = dz.x.newBlk()
+      dz.x.cbr(dz.x.icmp(b"eq", tg, dz.k64(discrOf(c, ed, vi))), bv, bn)
+      dz.x.label(bv)
+      dz.x.store(dz.k64(vi), dst, 0u64)
+      if (!isTag) {
+        var o = 0u64
+        var cts = Buf<U32>()
+        compTypes(c, e, t, vi, cts)
+        for (i in 0u64 until cts.len) {
+          val l = refLayout(c, e, LD, cts[i], 0u64)
+          o = alignUpTo(o, l & 0xFFFFu64)
+          val fd = dz.addOff(dst, dzOff(c, e, t, vi, i))
+          dzRawDecode(c, e, dz, cts[i], p, off + po0 + o, fd, depth + 1u64)
+          o = o + (l >> 16u64)
+        }
+      }
+      dz.x.br(bj)
+      dz.x.label(bn)
+    }
+    dzBoundaryIf(dz, dz.x.konst(NT_I1, 1u64))
+    dz.x.br(bj)
+    dz.x.label(bj)
+  }
+}
+
+// the invariants of every value class in the value of type t at a (nested ones first: fields,
+// Some payloads, array elements, enum payloads), else invalid at the boundary
+partial fun dzCheckBoundary(c: &mut Ctx, e: &mut Em, dz: &mut Dz, t: U32, a: U64, depth: U64) {
+  if (depth > 16u64 || !dzRdOk(c, e, t, 8u64)) { return }
+  val k = e.tk(t)
+  if (k == K_DATA) {
+    var cts = Buf<U32>()
+    compTypes(c, e, t, 0u64, cts)
+    for (i in 0u64 until cts.len) {
+      val fa = dz.addOff(a, dzOff(c, e, t, 0u64, i))
+      dzCheckBoundary(c, e, dz, cts[i], fa, depth + 1u64)
+    }
+    dzCheckInv(c, e, dz, t, a, 11u64)
+  } else if (k == K_OPT) {
+    val b1 = dz.x.newBlk()
+    val bj = dz.x.newBlk()
+    dz.x.cbr(dz.x.icmp(b"ne", dz.x.load(NR_I64, a, 0u64), dz.k64(0u64)), b1, bj)
+    dz.x.label(b1)
+    dzCheckBoundary(c, e, dz, e.ta(t), dz.addOff(a, 8u64), depth + 1u64)
+    dz.x.br(bj)
+    dz.x.label(bj)
+  } else if (k == K_ENUM && dzAgg(c, e, t) == AG_ENUM && !dzBoxed(c, e, t)) {
+    val ed = e.ta(t)
+    val tg = dz.x.load(NR_I64, a, 0u64)
+    val bj = dz.x.newBlk()
+    for (vi in 0u64 until c.listLen(c.a1(ed))) {
+      var cts = Buf<U32>()
+      compTypes(c, e, t, vi, cts)
+      if (cts.len > 0u64) {
+        val bv = dz.x.newBlk()
+        val bn = dz.x.newBlk()
+        dz.x.cbr(dz.x.icmp(b"eq", tg, dz.k64(vi)), bv, bn)
+        dz.x.label(bv)
+        for (i in 0u64 until cts.len) {
+          val fa = dz.addOff(a, dzOff(c, e, t, vi, i))
+          dzCheckBoundary(c, e, dz, cts[i], fa, depth + 1u64)
+        }
+        dz.x.br(bj)
+        dz.x.label(bn)
+      }
+    }
+    dz.x.br(bj)
+    dz.x.label(bj)
+  }
+}

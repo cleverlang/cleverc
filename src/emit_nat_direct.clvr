@@ -5190,6 +5190,8 @@ partial fun dzEmitHelpers(c: &mut Ctx, e: &mut Em, dz: &mut Dz, out: &mut Buf<U8
       dzUtf8Fn(out)
     } else if (kind == 9u64) {
       dzRdFn(c, e, dz, t, k, out)
+    } else if (kind == 10u64) {
+      dzNetFns(out)
     } else {
       var hz = newDz()
       hz.regs[DZ_INLINE] = t.toU64()
@@ -6152,6 +6154,7 @@ partial fun dzFailOf(dz: &mut Dz, r: U64): U64 {
 
 partial fun dxCapCall(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, recv: U32, m: U32, args: U32, rt: U32, t: U32): U64 {
   val na = c.listLen(args)
+  if (rt == TY_NET) { return dxNetCall(c, e, dz, n, m, args) }
   if (rt == TY_ARGS) {
     if (m == S_len && na == 0u64) {
       var z = Buf<U64>()
@@ -6299,6 +6302,18 @@ partial fun dzCStrBytes(dz: &mut Dz, p: U64): U64 {
 partial fun dxFsCall(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, m: U32, args: U32, t: U32): U64 {
   val na = c.listLen(args)
   val fail = 0xFFFFFFFFFFFFFFFFu64
+  if (c.symIs(m, b"isDir") && na == 1u64) {
+    // 1 when the path names a directory (not following a last symbolic link): Darwin lstat64
+    // (340), st_mode a 16-bit field at offset 4
+    val (d, l) = dzDataLen(c, e, dz, dzArg(c, args, 0u64))
+    val cp = dzCall2(dz, b"__rt_cpath", VT_I64, d, l)
+    val st = dz.slot(160u64)
+    val r = dzSys3(dz, 340u64, cp, st, dz.k64(0u64))
+    val mode = dz.x.op1(b"zext", VT_I64, dz.x.load(NR_I16, st, 4u64))
+    val isd = dz.x.icmp(b"eq", dz.x.op2(b"and", VT_I64, mode, dz.k64(0xF000u64)), dz.k64(0x4000u64))
+    val ok = dz.x.op2(b"and", NT_I1, isd, dz.x.icmp(b"eq", r, dz.k64(0u64)))
+    return dz.x.op1(b"zext", VT_I64, ok)
+  }
   if (m == S_open && na == 2u64) {
     val (d, l) = dzDataLen(c, e, dz, dzArg(c, args, 0u64))
     val mv = dx(c, e, dz, dzArg(c, args, 1u64), TY_U64)
@@ -8644,4 +8659,464 @@ partial fun dzMayForward(c: &mut Ctx, e: &mut Em, n: U32): Bool {
     return s == S_likely || s == S_unlikely || c.symIs(s, b"declassify") || c.symIs(s, b"classify")
   }
   false
+}
+
+// ---- the Net capability on natrt's TCP functions and Darwin kqueue (handles: descriptor + 1;
+// failures all ones, `netAgain` one less; the C runtime's clever_net_* outside its model mode) ----
+
+const NN_FAIL: U64 = 0xFFFFFFFFFFFFFFFFu64
+const NN_AGAIN: U64 = 0xFFFFFFFFFFFFFFFEu64
+
+partial fun dzErr(dz: &mut Dz, r: U64): U64 = dz.x.icmp(b"uge", r, dz.k64(0xFFFFFFFFFFFFF001u64))
+
+partial fun dzNet(dz: &mut Dz, f: &Bytes, rt: U8, args: &Buf<U64>): U64 {
+  dzWantHelper(dz, 10u64, 0u32)
+  dz.x.callNamed(f, rt, args)
+}
+
+partial fun dxNetCall(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, m: U32, args: U32): U64 {
+  val na = c.listLen(args)
+  val one = dz.k64(1u64)
+  if (c.symIs(m, b"listenOn") && na == 2u64) {
+    val a = dx(c, e, dz, dzArg(c, args, 0u64), TY_BYTES)
+    if (a == 0u64) { return 0u64 }
+    var pa = Buf<U64>()
+    pa.push(a)
+    val ip = dzNh(c, e, dz, b"__nn_ip4", VT_I64, pa)
+    val port = dzArgU64(c, e, dz, dzArg(c, args, 1u64))
+    var la = Buf<U64>()
+    la.push(ip)
+    la.push(port)
+    return dzNet(dz, b"nat_net_listen", VT_I64, la)
+  }
+  if ((c.symIs(m, b"port") || c.symIs(m, b"accept") || c.symIs(m, b"close")) && na == 1u64) {
+    val h = dzArgU64(c, e, dz, dzArg(c, args, 0u64))
+    var fa = Buf<U64>()
+    fa.push(dz.x.op2(b"sub", VT_I64, h, one))
+    if (c.symIs(m, b"port")) {
+      val r = dz.x.callNamed(b"__rt_local_port", VT_I64, fa)
+      val hz8686_0 = dzErr(dz, r)
+      val hz8686_1 = dz.k64(0u64)
+      return dzSel(dz, hz8686_0, hz8686_1, r)
+    }
+    if (c.symIs(m, b"close")) {
+      val r = dz.x.callNamed(b"__rt_close", VT_I64, fa)
+      val hz8692_0 = dzErr(dz, r)
+      val hz8692_1 = dz.k64(NN_FAIL)
+      val hz8692_2 = dz.k64(0u64)
+      return dzSel(dz, hz8692_0, hz8692_1, hz8692_2)
+    }
+    // accept: a blocking accept (the accepted socket inherits the listener's settings)
+    val r = dz.x.callNamed(b"__rt_accept", VT_I64, fa)
+    val hz8699_0 = dzErr(dz, r)
+    val hz8699_1 = dz.k64(0u64)
+    val hz8699_2 = dz.x.op2(b"add", VT_I64, r, one)
+    return dzSel(dz, hz8699_0, hz8699_1, hz8699_2)
+  }
+  if ((c.symIs(m, b"recv") || c.symIs(m, b"send")) && na == 2u64) {
+    val h = dzArgU64(c, e, dz, dzArg(c, args, 0u64))
+    val isRecv = c.symIs(m, b"recv")
+    val (d, ln) = if (isRecv) dzVecDst(c, e, dz, dzArg(c, args, 1u64), TY_U8) else dzDataLen(c, e, dz, dzArg(c, args, 1u64))
+    if (d == 0u64) { return 0u64 }
+    var ra = Buf<U64>()
+    ra.push(dz.x.op2(b"sub", VT_I64, h, one))
+    ra.push(d)
+    ra.push(ln)
+    val r = dz.x.callNamed(if (isRecv) b"__rt_recv" else b"__rt_send", VT_I64, ra)
+    // EAGAIN (Darwin 35): netAgain; other errors: failure
+    val again = dz.x.icmp(b"eq", r, dz.k64(0u64 -% 35u64))
+    val hz8716_0 = dz.k64(NN_AGAIN)
+    val hz8717_0 = dzErr(dz, r)
+    val hz8717_1 = dz.k64(NN_FAIL)
+    val hz8716_1 = dzSel(dz, hz8717_0, hz8717_1, r)
+    return dzSel(dz, again, hz8716_0, hz8716_1)
+  }
+  if (c.symIs(m, b"setNoDelay") && na == 2u64) {
+    val h = dzArgU64(c, e, dz, dzArg(c, args, 0u64))
+    val on = dzArgU64(c, e, dz, dzArg(c, args, 1u64))
+    val sl = dz.slot(8u64)
+    dz.x.store(dz.x.op1(b"trunc", VT_I32, on), sl, 0u64)
+    var sa = Buf<U64>()
+    sa.push(dz.x.op2(b"sub", VT_I64, h, one))
+    sa.push(dz.k64(6u64))
+    sa.push(one)
+    sa.push(sl)
+    sa.push(dz.k64(4u64))
+    val r = dz.x.callNamed(b"__rt_setsockopt", VT_I64, sa)
+    val bad = dz.x.op2(b"or", NT_I1, dz.x.icmp(b"ugt", on, one), dzErr(dz, r))
+    return dzSel(dz, bad, dz.k64(NN_FAIL), dz.k64(0u64))
+  }
+  if (c.symIs(m, b"poller") && na == 0u64) {
+    var z = Buf<U64>()
+    z.push(dz.k64(0u64))
+    val r = dzNet(dz, b"nat_net_poller", VT_I64, z)
+    return r
+  }
+  if (c.symIs(m, b"watch") && na == 3u64) {
+    var wa = Buf<U64>()
+    for (i in 0u64 until 3u64) { wa.push(dzArgU64(c, e, dz, dzArg(c, args, i))) }
+    return dzNet(dz, b"nat_net_watch", VT_I64, wa)
+  }
+  if (c.symIs(m, b"wait") && na == 3u64) {
+    val p = dzArgU64(c, e, dz, dzArg(c, args, 0u64))
+    val (d, ln) = dzVecDst(c, e, dz, dzArg(c, args, 1u64), TY_U8)
+    if (d == 0u64) { return 0u64 }
+    val ms = dzArgU64(c, e, dz, dzArg(c, args, 2u64))
+    var wa = Buf<U64>()
+    wa.push(p)
+    wa.push(d)
+    wa.push(dz.x.op2(b"udiv", VT_I64, ln, dz.k64(16u64)))
+    wa.push(ms)
+    return dzNet(dz, b"nat_net_wait", VT_I64, wa)
+  }
+  if ((c.symIs(m, b"trapSignals") || c.symIs(m, b"stopped")) && na == 0u64) {
+    var z = Buf<U64>()
+    z.push(dz.k64(0u64))
+    return dzNet(dz, if (c.symIs(m, b"stopped")) b"nat_net_stopped" else b"nat_net_trap", VT_I64, z)
+  }
+  dz.bad(c, n, b"this Net member")
+  0u64
+}
+
+// %r = syscall i64 #num args
+partial fun dzSys(dz: &mut Dz, num: U64, args: &Buf<U64>): U64 {
+  val r = dz.x.def()
+  dz.x.body.append(b"syscall i64 #")
+  appendU64(dz.x.body, num)
+  for (i in 0u64 until args.len) {
+    dz.x.body.append(if (i == 0u64) b" " else b", ")
+    dz.x.ref(args[i])
+  }
+  dz.x.body.push(10u8)
+  r
+}
+
+partial fun dzSys3(dz: &mut Dz, num: U64, a: U64, b: U64, cc: U64): U64 {
+  var aa = Buf<U64>()
+  aa.push(a)
+  aa.push(b)
+  aa.push(cc)
+  dzSys(dz, num, aa)
+}
+
+// a kevent change (Darwin struct kevent: ident 0, filter 8 (i16), flags 10 (u16), fflags 12,
+// data 16, udata 24; 32 bytes) at a
+partial fun dzKev(dz: &mut Dz, a: U64, ident: U64, filter: U64, flags: U64, udata: U64) {
+  dz.x.store(ident, a, 0u64)
+  dz.x.store(dz.x.konst(NT_I16, filter), a, 8u64)
+  dz.x.store(dz.x.op1(b"trunc", NT_I16, flags), a, 10u64)
+  dz.x.store(dz.x.konst(VT_I32, 0u64), a, 12u64)
+  dz.x.store(dz.k64(0u64), a, 16u64)
+  dz.x.store(udata, a, 24u64)
+}
+
+partial fun dzRetV(dz: &mut Dz, v: U64) {
+  dz.x.body.append(b"    ret ")
+  dz.x.ref(v)
+  dz.x.body.push(10u8)
+}
+
+partial fun dzFnText(out: &mut Buf<U8>, hz: &Dz, head: &Bytes) {
+  out.append(head)
+  for (q in 0u64 until hz.vars.len) {
+    out.append(b"  var #")
+    appendU64(out, q)
+    out.push(32u8)
+    natTy(out, hz.vars[q])
+    out.push(10u8)
+  }
+  out.append(hz.x.decls)
+  out.append(hz.x.body)
+  out.append(b"}\n")
+}
+
+// the generated helpers (Darwin system calls: fcntl 92, kqueue 362, kevent 363, sigaction 46)
+partial fun dzNetFns(out: &mut Buf<U8>) {
+  // the trapped-signal state: [0] stopped, [8] the signal kqueue (+ 1)
+  out.append(b"global mut #4100000 align 8 zero 16\n")
+  // nat_net_listen(ip, port): a listening loopback / given IPv4 TCP socket, or 0
+  var hz = newDz()
+  hz.x.label(0u64)
+  val ip = hz.x.def()
+  hz.x.body.append(b"param i64 #0\n")
+  val port = hz.x.def()
+  hz.x.body.append(b"param i64 #1\n")
+  val zero = hz.k64(0u64)
+  val bfail = hz.x.newBlk()
+  val b1 = hz.x.newBlk()
+  val bad0 = hz.x.op2(b"or", NT_I1, hz.x.icmp(b"eq", ip, hz.k64(NN_FAIL)), hz.x.icmp(b"ugt", port, hz.k64(65535u64)))
+  hz.x.cbr(bad0, bfail, b1)
+  hz.x.label(b1)
+  var na = Buf<U64>()
+  val fd = hz.x.callNamed(b"__rt_tcp_socket", VT_I64, na)
+  val b2 = hz.x.newBlk()
+  hz.x.cbr(dzErr(hz, fd), bfail, b2)
+  hz.x.label(b2)
+  val cl = dzSys3(hz, 92u64, fd, hz.k64(2u64), hz.k64(1u64))
+  var ra = Buf<U64>()
+  ra.push(fd)
+  val r1 = hz.x.callNamed(b"__rt_set_reuseaddr", VT_I64, ra)
+  val sl = hz.slot(8u64)
+  hz.x.store(hz.x.konst(VT_I32, 1u64), sl, 0u64)
+  var sa = Buf<U64>()
+  sa.push(fd)
+  sa.push(hz.k64(6u64))
+  sa.push(hz.k64(1u64))
+  sa.push(sl)
+  sa.push(hz.k64(4u64))
+  val r2 = hz.x.callNamed(b"__rt_setsockopt", VT_I64, sa)
+  var ba = Buf<U64>()
+  ba.push(fd)
+  ba.push(ip)
+  ba.push(port)
+  val rb = hz.x.callNamed(b"__rt_bind_inet", VT_I64, ba)
+  val b3 = hz.x.newBlk()
+  val bclose = hz.x.newBlk()
+  hz.x.cbr(dzErr(hz, rb), bclose, b3)
+  hz.x.label(b3)
+  var lsa = Buf<U64>()
+  lsa.push(fd)
+  lsa.push(hz.k64(4096u64))
+  val rl = hz.x.callNamed(b"__rt_listen", VT_I64, lsa)
+  val b4 = hz.x.newBlk()
+  hz.x.cbr(dzErr(hz, rl), bclose, b4)
+  hz.x.label(b4)
+  dzRetV(hz, hz.x.op2(b"add", VT_I64, fd, hz.k64(1u64)))
+  hz.x.label(bclose)
+  var ca = Buf<U64>()
+  ca.push(fd)
+  val rc = hz.x.callNamed(b"__rt_close", VT_I64, ca)
+  hz.x.br(bfail)
+  hz.x.label(bfail)
+  dzRetV(hz, zero)
+  dzFnText(out, hz, b"fun @nat_net_listen(i64, i64): i64 {\n")
+
+  // nat_net_poller(_): a kqueue (close on exec), or 0
+  var pz = newDz()
+  pz.x.label(0u64)
+  val unused = pz.x.def()
+  pz.x.body.append(b"param i64 #0\n")
+  var none = Buf<U64>()
+  val kq = dzSys(pz, 362u64, none)
+  val pok = pz.x.newBlk()
+  val pbad = pz.x.newBlk()
+  pz.x.cbr(dzErr(pz, kq), pbad, pok)
+  pz.x.label(pok)
+  val pc = dzSys3(pz, 92u64, kq, pz.k64(2u64), pz.k64(1u64))
+  dzRetV(pz, pz.x.op2(b"add", VT_I64, kq, pz.k64(1u64)))
+  pz.x.label(pbad)
+  dzRetV(pz, pz.k64(0u64))
+  dzFnText(out, pz, b"fun @nat_net_poller(i64): i64 {\n")
+
+  // nat_net_watch(p, h, interest): read (1) / write (2) interest, edge triggered (4); the
+  // watched descriptor made non-blocking
+  var wz = newDz()
+  wz.x.label(0u64)
+  val p = wz.x.def()
+  wz.x.body.append(b"param i64 #0\n")
+  val h = wz.x.def()
+  wz.x.body.append(b"param i64 #1\n")
+  val it = wz.x.def()
+  wz.x.body.append(b"param i64 #2\n")
+  val wbad = wz.x.newBlk()
+  val w1 = wz.x.newBlk()
+  wz.x.cbr(wz.x.icmp(b"ugt", it, wz.k64(7u64)), wbad, w1)
+  wz.x.label(w1)
+  val fdh = wz.x.op2(b"sub", VT_I64, h, wz.k64(1u64))
+  val fl = dzSys3(wz, 92u64, fdh, wz.k64(3u64), wz.k64(0u64))
+  val w2 = wz.x.newBlk()
+  wz.x.cbr(dzErr(wz, fl), wbad, w2)
+  wz.x.label(w2)
+  val sf = dzSys3(wz, 92u64, fdh, wz.k64(4u64), wz.x.op2(b"or", VT_I64, fl, wz.k64(4u64)))
+  val ch = wz.slot(64u64)
+  val clr = wz.x.op2(b"shl", VT_I64, wz.x.op2(b"and", VT_I64, wz.x.op2(b"lshr", VT_I64, it, wz.k64(2u64)), wz.k64(1u64)), wz.k64(5u64))
+  val rd = wz.x.op2(b"and", VT_I64, it, wz.k64(1u64))
+  val wr = wz.x.op2(b"and", VT_I64, wz.x.op2(b"lshr", VT_I64, it, wz.k64(1u64)), wz.k64(1u64))
+  // EV_ADD 1 | EV_CLEAR 0x20 (edge) | EV_ENABLE 4 or EV_DISABLE 8
+  val frd = wz.x.op2(b"or", VT_I64, wz.x.op2(b"or", VT_I64, wz.k64(1u64), clr), dzSel(wz, wz.x.icmp(b"ne", rd, wz.k64(0u64)), wz.k64(4u64), wz.k64(8u64)))
+  val fwr = wz.x.op2(b"or", VT_I64, wz.x.op2(b"or", VT_I64, wz.k64(1u64), clr), dzSel(wz, wz.x.icmp(b"ne", wr, wz.k64(0u64)), wz.k64(4u64), wz.k64(8u64)))
+  dzKev(wz, ch, fdh, 0xFFFFu64, frd, h)
+  dzKev(wz, wz.addOff(ch, 32u64), fdh, 0xFFFEu64, fwr, h)
+  var ka = Buf<U64>()
+  ka.push(wz.x.op2(b"sub", VT_I64, p, wz.k64(1u64)))
+  ka.push(ch)
+  ka.push(wz.k64(2u64))
+  ka.push(wz.k64(0u64))
+  ka.push(wz.k64(0u64))
+  ka.push(wz.k64(0u64))
+  val kr = dzSys(wz, 363u64, ka)
+  val w3 = wz.x.newBlk()
+  wz.x.cbr(dzErr(wz, kr), wbad, w3)
+  wz.x.label(w3)
+  dzRetV(wz, wz.k64(0u64))
+  wz.x.label(wbad)
+  dzRetV(wz, wz.k64(NN_FAIL))
+  dzFnText(out, wz, b"fun @nat_net_watch(i64, i64, i64): i64 {\n")
+
+  // nat_net_wait(p, evs, max, ms): up to max (<= 1024) ready (handle, flags) pairs into evs;
+  // flags: 1 readable, 2 writable, 4 end of stream, 8 error; ms all ones: no deadline
+  var az = newDz()
+  az.x.label(0u64)
+  val ap = az.x.def()
+  az.x.body.append(b"param i64 #0\n")
+  val evs = az.x.def()
+  az.x.body.append(b"param i64 #1\n")
+  val mx0 = az.x.def()
+  az.x.body.append(b"param i64 #2\n")
+  val ms = az.x.def()
+  az.x.body.append(b"param i64 #3\n")
+  val mx = dzSel(az, az.x.icmp(b"ugt", mx0, az.k64(1024u64)), az.k64(1024u64), mx0)
+  val evl = az.slot(32768u64)
+  val ts = az.slot(16u64)
+  val forever = az.x.icmp(b"eq", ms, az.k64(NN_FAIL))
+  val ms2 = dzSel(az, az.x.icmp(b"ugt", ms, az.k64(1000000000u64)), az.k64(1000000000u64), ms)
+  var cz = Buf<U64>()
+  val t0 = az.x.callNamed(b"__rt_clock_mono_ns", VT_I64, cz)
+  val deadline = az.x.op2(b"add", VT_I64, t0, az.x.op2(b"mul", VT_I64, ms2, az.k64(1000000u64)))
+  val rv = az.newVar(VT_I64)
+  val azero = az.x.newBlk()
+  val aloop = az.x.newBlk()
+  az.x.cbr(az.x.icmp(b"eq", mx, az.k64(0u64)), azero, aloop)
+  az.x.label(azero)
+  dzRetV(az, az.k64(0u64))
+  az.x.label(aloop)
+  var cz2 = Buf<U64>()
+  val now = az.x.callNamed(b"__rt_clock_mono_ns", VT_I64, cz2)
+  val rem = dzSel(az, az.x.icmp(b"ult", now, deadline), az.x.op2(b"sub", VT_I64, deadline, now), az.k64(0u64))
+  az.x.store(az.x.op2(b"udiv", VT_I64, rem, az.k64(1000000000u64)), ts, 0u64)
+  az.x.store(az.x.op2(b"urem", VT_I64, rem, az.k64(1000000000u64)), ts, 8u64)
+  var wa = Buf<U64>()
+  wa.push(az.x.op2(b"sub", VT_I64, ap, az.k64(1u64)))
+  wa.push(az.k64(0u64))
+  wa.push(az.k64(0u64))
+  wa.push(evl)
+  wa.push(mx)
+  wa.push(dzSel(az, forever, az.k64(0u64), ts))
+  val r = dzSys(az, 363u64, wa)
+  az.x.vset(rv, r)
+  val aintr = az.x.newBlk()
+  val anot = az.x.newBlk()
+  val aout = az.x.newBlk()
+  val afail = az.x.newBlk()
+  // EINTR: again (until the deadline)
+  az.x.cbr(az.x.icmp(b"eq", r, az.k64(0u64 -% 4u64)), aintr, anot)
+  az.x.label(aintr)
+  az.x.cbr(az.x.op2(b"and", NT_I1, az.x.icmp(b"eq", rem, az.k64(0u64)), az.x.op2(b"xor", NT_I1, forever, az.x.konst(NT_I1, 1u64))), aout, aloop)
+  az.x.label(anot)
+  az.x.cbr(dzErr(az, r), afail, aout)
+  az.x.label(afail)
+  dzRetV(az, az.k64(NN_FAIL))
+  az.x.label(aout)
+  val hz8998_0 = dzErr(az, az.x.vget(VT_I64, rv))
+  val hz8998_1 = az.k64(0u64)
+  val hz8998_2 = az.x.vget(VT_I64, rv)
+  val got = dzSel(az, hz8998_0, hz8998_1, hz8998_2)
+  val iv = az.newVar(VT_I64)
+  az.x.vset(iv, az.k64(0u64))
+  val ah = az.x.newBlk()
+  val ab = az.x.newBlk()
+  val ax = az.x.newBlk()
+  az.x.br(ah)
+  az.x.label(ah)
+  az.x.cbr(az.x.icmp(b"ult", az.x.vget(VT_I64, iv), got), ab, ax)
+  az.x.label(ab)
+  val i = az.x.vget(VT_I64, iv)
+  val ev = az.x.op2(b"add", VT_I64, evl, az.x.op2(b"mul", VT_I64, i, az.k64(32u64)))
+  val filt = az.x.op1(b"zext", VT_I64, az.x.load(NR_I16, ev, 8u64))
+  val efl = az.x.op1(b"zext", VT_I64, az.x.load(NR_I16, ev, 10u64))
+  val f1 = dzSel(az, az.x.icmp(b"eq", filt, az.k64(0xFFFFu64)), az.k64(1u64), az.k64(0u64))
+  val f2 = dzSel(az, az.x.icmp(b"eq", filt, az.k64(0xFFFEu64)), az.k64(2u64), az.k64(0u64))
+  val f4 = dzSel(az, az.x.icmp(b"ne", az.x.op2(b"and", VT_I64, efl, az.k64(0x8000u64)), az.k64(0u64)), az.k64(4u64), az.k64(0u64))
+  val f8 = dzSel(az, az.x.icmp(b"ne", az.x.op2(b"and", VT_I64, efl, az.k64(0x4000u64)), az.k64(0u64)), az.k64(8u64), az.k64(0u64))
+  val dst = az.x.op2(b"add", VT_I64, evs, az.x.op2(b"mul", VT_I64, i, az.k64(16u64)))
+  az.x.store(az.x.load(NR_I64, ev, 24u64), dst, 0u64)
+  az.x.store(az.x.op2(b"or", VT_I64, az.x.op2(b"or", VT_I64, f1, f2), az.x.op2(b"or", VT_I64, f4, f8)), dst, 8u64)
+  az.x.vset(iv, az.x.op2(b"add", VT_I64, i, az.k64(1u64)))
+  az.x.br(ah)
+  az.x.label(ax)
+  dzRetV(az, got)
+  dzFnText(out, az, b"fun @nat_net_wait(i64, i64, i64, i64): i64 {\n")
+
+  // nat_net_trap(_): SIGINT and SIGTERM ignored and watched by a private kqueue
+  // (EVFILT_SIGNAL -6): nat_net_stopped reports them (wait is not interrupted by them)
+  var tz = newDz()
+  tz.x.label(0u64)
+  val tu = tz.x.def()
+  tz.x.body.append(b"param i64 #0\n")
+  val g = tz.x.def()
+  tz.x.body.append(b"gaddr i64 #4100000\n")
+  tz.x.store(tz.k64(0u64), g, 0u64)
+  val act = tz.slot(32u64)
+  tz.x.store(tz.k64(1u64), act, 0u64)
+  tz.x.store(tz.k64(0u64), act, 8u64)
+  tz.x.store(tz.k64(0u64), act, 16u64)
+  val s1 = dzSys3(tz, 46u64, tz.k64(2u64), act, tz.k64(0u64))
+  val s2 = dzSys3(tz, 46u64, tz.k64(15u64), act, tz.k64(0u64))
+  var tn = Buf<U64>()
+  val skq = dzSys(tz, 362u64, tn)
+  val tok = tz.x.newBlk()
+  val tbad = tz.x.newBlk()
+  tz.x.cbr(tz.x.op2(b"or", NT_I1, dzErr(tz, skq), tz.x.op2(b"or", NT_I1, dzErr(tz, s1), dzErr(tz, s2))), tbad, tok)
+  tz.x.label(tok)
+  val tc = dzSys3(tz, 92u64, skq, tz.k64(2u64), tz.k64(1u64))
+  val sch = tz.slot(64u64)
+  dzKev(tz, sch, tz.k64(2u64), 0xFFFAu64, tz.k64(5u64), tz.k64(0u64))
+  dzKev(tz, tz.addOff(sch, 32u64), tz.k64(15u64), 0xFFFAu64, tz.k64(5u64), tz.k64(0u64))
+  var tka = Buf<U64>()
+  tka.push(skq)
+  tka.push(sch)
+  tka.push(tz.k64(2u64))
+  tka.push(tz.k64(0u64))
+  tka.push(tz.k64(0u64))
+  tka.push(tz.k64(0u64))
+  val tkr = dzSys(tz, 363u64, tka)
+  tz.x.store(tz.x.op2(b"add", VT_I64, skq, tz.k64(1u64)), g, 8u64)
+  val hz9062_0 = dzErr(tz, tkr)
+  val hz9062_1 = tz.k64(NN_FAIL)
+  val hz9062_2 = tz.k64(0u64)
+  val hz9062_0 = dzSel(tz, hz9062_0, hz9062_1, hz9062_2)
+  dzRetV(tz, hz9062_0)
+  tz.x.label(tbad)
+  dzRetV(tz, tz.k64(NN_FAIL))
+  dzFnText(out, tz, b"fun @nat_net_trap(i64): i64 {\n")
+
+  // nat_net_stopped(_): 1 once SIGINT / SIGTERM arrived after nat_net_trap
+  var sz = newDz()
+  sz.x.label(0u64)
+  val su = sz.x.def()
+  sz.x.body.append(b"param i64 #0\n")
+  val sg = sz.x.def()
+  sz.x.body.append(b"gaddr i64 #4100000\n")
+  val st = sz.x.load(NR_I64, sg, 0u64)
+  val sk = sz.x.load(NR_I64, sg, 8u64)
+  val syes = sz.x.newBlk()
+  val sask = sz.x.newBlk()
+  val sno = sz.x.newBlk()
+  sz.x.cbr(sz.x.icmp(b"ne", st, sz.k64(0u64)), syes, sask)
+  sz.x.label(sask)
+  val sq = sz.x.newBlk()
+  sz.x.cbr(sz.x.icmp(b"eq", sk, sz.k64(0u64)), sno, sq)
+  sz.x.label(sq)
+  val ev1 = sz.slot(32u64)
+  val zts = sz.slot(16u64)
+  sz.x.store(sz.k64(0u64), zts, 0u64)
+  sz.x.store(sz.k64(0u64), zts, 8u64)
+  var qa = Buf<U64>()
+  qa.push(sz.x.op2(b"sub", VT_I64, sk, sz.k64(1u64)))
+  qa.push(sz.k64(0u64))
+  qa.push(sz.k64(0u64))
+  qa.push(ev1)
+  qa.push(sz.k64(1u64))
+  qa.push(zts)
+  val qr = dzSys(sz, 363u64, qa)
+  val sset = sz.x.newBlk()
+  sz.x.cbr(sz.x.op2(b"and", NT_I1, sz.x.icmp(b"ne", qr, sz.k64(0u64)), sz.x.op2(b"xor", NT_I1, dzErr(sz, qr), sz.x.konst(NT_I1, 1u64))), sset, sno)
+  sz.x.label(sset)
+  sz.x.store(sz.k64(1u64), sg, 0u64)
+  sz.x.br(syes)
+  sz.x.label(syes)
+  dzRetV(sz, sz.k64(1u64))
+  sz.x.label(sno)
+  dzRetV(sz, sz.k64(0u64))
+  dzFnText(out, sz, b"fun @nat_net_stopped(i64): i64 {\n")
 }

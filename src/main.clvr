@@ -149,6 +149,8 @@ partial fun main(io: Io): U8 {
     if (bytesEq(cmd, b"js") || bytesEq(cmd, b"wasm-direct")) { ctx.addSource(b"<wir-rt128>", wirRt128Source()) }
     // the native harness's argument readers (nat_harness.clvr)
     if (bytesEq(cmd, b"nat-harness")) { ctx.addSource(b"<nat-harness>", natHarnessSource()) }
+    // the native Net capability's address parsing (nat_net.clvr)
+    if (bytesEq(cmd, b"nat") || bytesEq(cmd, b"nat-harness")) { ctx.addSource(b"<nat-net>", natNetSource()) }
     // the reference's intrinsic prelude (Clever/Prelude): reference implementations of the
     // hardware intrinsics, as source
     if (preludeDir.len > 0u64) {

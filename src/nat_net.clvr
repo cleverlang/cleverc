@@ -1,0 +1,19 @@
+package cleverc
+
+// The address parsing of the native `Net` capability (emit_nat_direct.clvr), as Clever source
+// added to native builds: a dotted IPv4 address as a host-order value, all ones when it is not
+// one (no IPv6 yet).
+fun natNetSource(): Bytes {
+  var s = Bytes()
+  s.append(b"partial fun __nn_ip4(a: &Bytes): U64 {\n")
+  s.append(b"  var ip = 0u64\n  var part = 0u64\n  var digits = 0u64\n  var dots = 0u64\n")
+  s.append(b"  for (i in 0u64 until a.len) {\n    val c = a[i]\n")
+  s.append(b"    if (c >= 48u8 && c <= 57u8) {\n      part = part * 10u64 + (c - 48u8).toU64()\n      digits = digits + 1u64\n")
+  s.append(b"      if (part > 255u64 || digits > 3u64) { return 18446744073709551615u64 }\n")
+  s.append(b"    } else if (c == 46u8 && digits > 0u64 && dots < 3u64) {\n")
+  s.append(b"      ip = (ip << 8u64) | part\n      part = 0u64\n      digits = 0u64\n      dots = dots + 1u64\n")
+  s.append(b"    } else { return 18446744073709551615u64 }\n  }\n")
+  s.append(b"  if (dots != 3u64 || digits == 0u64) { return 18446744073709551615u64 }\n")
+  s.append(b"  (ip << 8u64) | part\n}\n")
+  s
+}

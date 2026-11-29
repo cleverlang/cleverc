@@ -957,7 +957,10 @@ partial fun dxMethod(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, t: U32, c0: U
       val nv = dx(c, e, dz, c.a1(c.listAt(args, 0u64)), TY_U64)
       return dzBufNew(dz, dz.wide(nv, dz.regs[DZ_TY].truncU32()), 1u64)
     }
-    if ((tn == S_Bytes || tn == S_String) && m == S_withCapacity) { return dzBufNew(dz, dz.k64(0u64), 1u64) }
+    if ((tn == S_Bytes || tn == S_String) && m == S_withCapacity && na == 1u64) {
+      val nv = dzArgU64(c, e, dz, c.a1(c.listAt(args, 0u64)))
+      return dzCall2(dz, b"__rt_buf_with_cap", VT_I64, nv, dz.k64(1u64))
+    }
     if (m == S_fromDiscriminant && na == 1u64 && dzAgg(c, e, t) == AG_OPT && tabGet(e.symEnum, tn) != NONE) {
       // the variant with that discriminant, or null
       val ed = tabGet(e.symEnum, tn)
@@ -2251,7 +2254,7 @@ partial fun dxBufLit(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, t: U32): U64 
     if (m == NONE && c.listLen(args) == 0u64) { return dzBufNew(dz, dz.k64(0u64), esz) }
     if (m != NONE && (m == S_zeros || m == S_withCapacity) && c.listLen(args) == 1u64) {
       val nv = dx(c, e, dz, c.a1(c.listAt(args, 0u64)), TY_U64)
-      if (m == S_withCapacity) { return dzBufNew(dz, dz.k64(0u64), esz) }
+      if (m == S_withCapacity) { return dzCall2(dz, b"__rt_buf_with_cap", VT_I64, dz.wide(nv, dz.regs[DZ_TY].truncU32()), dz.k64(esz)) }
       return dzBufNew(dz, dz.wide(nv, dz.regs[DZ_TY].truncU32()), esz)
     }
     if (m == NONE) {
@@ -4269,6 +4272,24 @@ partial fun dxBufMethod(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, recv: U32,
     dz.x.vset(iv, dz.x.op2(b"add", VT_I64, dz.x.vget(VT_I64, iv), dz.k64(1u64)))
     dz.x.br(head)
     dz.x.label(exit)
+    return 0u64
+  }
+  var lit = Bytes()
+  if (m == S_append && na == 1u64 && esz == 1u64 && dzLitBytes(c, dzArg(c, args, 0u64), lit)) {
+    // a literal appended straight from its read-only global (no temporary buffer)
+    val h = dzMutBufT(c, e, dz, recv, el)
+    if (h == 0u64 || lit.len == 0u64) { return 0u64 }
+    val g = dzGlobalBytes(dz, lit)
+    val ga = dz.x.def()
+    dz.x.body.append(b"gaddr i64 #")
+    appendU64(dz.x.body, g)
+    dz.x.body.push(10u8)
+    var aa = Buf<U64>()
+    aa.push(h)
+    aa.push(ga)
+    aa.push(dz.k64(lit.len))
+    aa.push(dz.k64(1u64))
+    val r0 = dz.x.callNamed(b"__rt_buf_append", VT_NONE, aa)
     return 0u64
   }
   if (m == S_append && na == 1u64) {
@@ -8500,4 +8521,22 @@ partial fun dzElemPlace(c: &mut Ctx, e: &mut Em, dz: &mut Dz, a: U32, write: Boo
   val ln = dz.x.load(NR_I64, h, 8u64)
   if (sub) { dzRangeTrap(dz, o, nn, ln) } else { nn = ln }
   (dz.x.op2(b"add", VT_I64, dz.x.load(NR_I64, h, 0u64), dz.x.op2(b"mul", VT_I64, o, dz.k64(esz))), nn, el)
+}
+
+// the bytes of a literal (b"..", or ".." without interpolations) into out; false otherwise
+partial fun dzLitBytes(c: &Ctx, n: U32, out: &mut Buf<U8>): Bool {
+  val k = c.kindOf(n)
+  if (k == E_BYTES) {
+    val lid = c.a0(n).toU64()
+    for (q in 0u64 until c.litLen[lid].toU64()) { out.push(c.lit[c.litOff[lid].toU64() + q]) }
+    return true
+  }
+  if (k != E_STR) { return false }
+  val parts = c.a0(n)
+  for (i in 0u64 until c.listLen(parts)) { if (c.kindOf(c.listAt(parts, i)) != E_BYTES) { return false } }
+  for (i in 0u64 until c.listLen(parts)) {
+    val lid = c.a0(c.listAt(parts, i)).toU64()
+    for (q in 0u64 until c.litLen[lid].toU64()) { out.push(c.lit[c.litOff[lid].toU64() + q]) }
+  }
+  true
 }

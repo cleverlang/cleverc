@@ -571,7 +571,8 @@ partial fun dxBin(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, t: U32): U64 {
     val wa = dz.wide(a, t)
     val wb = dz.wide(b, t)
     dz.trapIf(dz.x.icmp(b"eq", wb, dz.k64(0u64)), 2u64)
-    if (sg && op == TK_SLASH) {
+    if (sg) {
+      // MIN / -1 and MIN % -1 overflow (as the C runtime)
       val mn = 0u64 -% (1u64 << (intBits(t) - 1u64))
       val isMin = dz.x.icmp(b"eq", wa, dz.k64(mn))
       val isM1 = dz.x.icmp(b"eq", wb, dz.k64(0xFFFFFFFFFFFFFFFFu64))
@@ -581,7 +582,7 @@ partial fun dxBin(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, t: U32): U64 {
     if (sg) {
       if (op == TK_SLASH) { q = dz.x.op2(b"sdiv", VT_I64, wa, wb) }
       else {
-        // x % -1 is 0 (and never traps)
+        // x % -1 is 0 (MIN % -1 trapped above); srem of -1 avoided
         val isM1 = dz.x.icmp(b"eq", wb, dz.k64(0xFFFFFFFFFFFFFFFFu64))
         val one = dz.k64(1u64)
         val sb = dz.x.def()
@@ -3607,9 +3608,40 @@ partial fun dxIntrinsic(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, s: U32, ar
     dz.trapIf(dz.x.op2(b"xor", NT_I1, ok, dz.x.konst(NT_I1, 1u64)), 8u64)
     return b
   }
+  if (s == S_mulWide && na == 2u64) {
+    // the full product in the next wider type
+    val at = quietType(c, e, LD, dzArg(c, args, 0u64), NONE)
+    if (!isIntTy(at) || intBits(at) > 64u64) { return NONE64 }
+    val a0 = dx(c, e, dz, dzArg(c, args, 0u64), at)
+    val b0 = dx(c, e, dz, dzArg(c, args, 1u64), at)
+    val a = dz.wide(a0, at)
+    val b = dz.wide(b0, at)
+    val lo = dz.x.op2(b"mul", VT_I64, a, b)
+    if (intBits(at) < 64u64) {
+      val wt = at + 1u32
+      if (intBits(wt) == 64u64) { return lo }
+      return dz.x.op1(b"trunc", dzTyI(wt), lo)
+    }
+    val hi = dz.x.op2(if (isSignedTy(at)) b"smulh" else b"umulh", VT_I64, a, b)
+    return dzW128(dz, lo, hi)
+  }
   if (s == S_uabs && na == 1u64) {
     // the magnitude of a signed integer as the unsigned type of its width
     val at = quietType(c, e, LD, dzArg(c, args, 0u64), NONE)
+    if (at == TY_I128) {
+      // a negative value's two's complement negation
+      val v = dx(c, e, dz, dzArg(c, args, 0u64), at)
+      if (v == 0u64) { return 0u64 }
+      val lo = dz.x.load(NR_I64, v, 0u64)
+      val hi = dz.x.load(NR_I64, v, 8u64)
+      val neg = dz.x.icmp(b"slt", hi, dz.k64(0u64))
+      val nlo = dz.x.op2(b"sub", VT_I64, dz.k64(0u64), lo)
+      val bw = dz.x.op1(b"zext", VT_I64, dz.x.icmp(b"ne", lo, dz.k64(0u64)))
+      val nhi = dz.x.op2(b"sub", VT_I64, dz.x.op2(b"sub", VT_I64, dz.k64(0u64), hi), bw)
+      val rlo = dzSel(dz, neg, nlo, lo)
+      val rhi = dzSel(dz, neg, nhi, hi)
+      return dzW128(dz, rlo, rhi)
+    }
     if (!isSignedTy(at) || intBits(at) > 64u64) { return NONE64 }
     val v0 = dx(c, e, dz, dzArg(c, args, 0u64), at)
     val x = dz.wide(v0, at)
@@ -4333,6 +4365,14 @@ partial fun dxBin128(c: &mut Ctx, e: &mut Em, dz: &mut Dz, n: U32, t: U32): U64 
     da.push(bh)
     da.push(dz.k64(if (sg) 1u64 else 0u64))
     da.push(dz.k64(if (op == TK_PERCENT) 1u64 else 0u64))
+    if (sg) {
+      // MIN % -1 overflows too (as the C runtime); a zero divisor traps first
+      val z = dz.x.op2(b"and", NT_I1, dz.x.icmp(b"eq", bl, dz.k64(0u64)), dz.x.icmp(b"eq", bh, dz.k64(0u64)))
+      dz.trapIf(z, 2u64)
+      val isMin = dz.x.op2(b"and", NT_I1, dz.x.icmp(b"eq", al, dz.k64(0u64)), dz.x.icmp(b"eq", ah, dz.k64(0x8000000000000000u64)))
+      val isM1 = dz.x.op2(b"and", NT_I1, dz.x.icmp(b"eq", bl, dz.k64(0xFFFFFFFFFFFFFFFFu64)), dz.x.icmp(b"eq", bh, dz.k64(0xFFFFFFFFFFFFFFFFu64)))
+      dz.trapIf(dz.x.op2(b"and", NT_I1, isMin, isM1), 1u64)
+    }
     val rs = dzCallN(dz, b"__rt_divrem128", da, 3u64)
     dz.trapIf(dz.x.icmp(b"eq", rs[2], dz.k64(2u64)), 2u64)
     if (op == TK_SLASH) { dz.trapIf(dz.x.icmp(b"eq", rs[2], dz.k64(1u64)), 1u64) }

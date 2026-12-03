@@ -5,6 +5,10 @@ A self-hosted CleverLang compiler written in pure CleverLang (`src/*.clvr`, one 
 CleverLang's own runtime (`runtime/clever_heap.h`, `runtime/clever_io.c`) and is built
 with clang; it also runs as WebAssembly (`wasm/`).
 
+**Experimental software.** cleverc is under active development: the language it accepts, the
+C and WebAssembly it emits and its command line may change without notice. Do not rely on it
+for production builds yet.
+
 See [CLEVERC_READY.md](CLEVERC_READY.md) for the status report: supported language,
 packages, the real applications it builds (clever-sat, clever-json), test pass rates,
 static checks, bootstrap hashes, proofs, benchmarks and limitations.

@@ -32,3 +32,7 @@ Layout of `src/`: `lex` (lexer), `syms`/`ctx` (interner, arenas), `ast`/`parse` 
 `emit_vec` SIMD vectors, `emit_lambda` function values, `emit_conc` concurrency),
 `secrecy` (static checks), `emit_fn` (instances, entry points, measures, library ABI),
 `rt` (C runtime text), `laws` (proofs), `main` (CLI).
+
+## License
+
+cleverc is licensed under the [Apache License 2.0 with LLVM Exceptions](LICENSE) (`Apache-2.0 WITH LLVM-exception`), like the rest of CleverLang. It covers every version of this repository, including commits made before the license file was added. The C runtime and library code cleverc writes into your compiled program carry no obligations. See [NOTICE](NOTICE).

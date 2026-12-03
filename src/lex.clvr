@@ -609,8 +609,25 @@ partial fun Ctx.lexOp(&mut this, at: U64, end: U64): U64 {
   else if (c == 59u8) { kind = TK_SEMI }
   else if (c == 46u8) { kind = TK_DOT }
   if (kind == 0u8) {
-    this.errorAt(at, b"unexpected character")
-    return at + 1u64
+    // the whole character (a UTF-8 sequence), as the reference shows it: control characters
+    // as `U+n`; identifiers are ASCII (`isIdentStart`), so `é`, `§` or an emoji land here
+    var len = 1u64
+    if (c >= 0xF0u8 && c <= 0xF7u8) { len = 4u64 }
+    else if (c >= 0xE0u8) { len = if (c <= 0xEFu8) 3u64 else 1u64 }
+    else if (c >= 0xC0u8) { len = 2u64 }
+    var stop = at + 1u64
+    while (stop < at + len && stop < end && (this.src[stop] & 0xC0u8) == 0x80u8) { stop = stop + 1u64 }
+    var m = Bytes()
+    m.append(b"unexpected character `")
+    if (c < 32u8 || c == 127u8) {
+      m.append(b"U+")
+      appendU64(m, c.toU64())
+    } else {
+      for (q in at until stop) { m.push(this.src[q]) }
+    }
+    m.append(b"`")
+    this.errorAt(at, m)
+    return stop
   }
   this.pushTok(kind, at, at + n, 0u32)
   at + n

@@ -22,6 +22,7 @@ bin/cleverc lib lib.clvr -o lib.c    # a C library with the `clever header` expo
 scripts/bootstrap.sh                 # stage1 -> stage2 -> stage3, fixpoint check
 scripts/run_cases.sh                 # differential tests against tests/cases/*.expect
 scripts/run_errs.sh                  # negative tests: tests/cases/err_*.clvr must be rejected
+scripts/run_strict.sh                # tests/strict: stray words, non-ASCII, duplicates (--lean: vs the reference)
 scripts/multipkg.sh                  # a multi-package build against the Lean compiler
 scripts/app_sat.sh                   # clever-sat built by cleverc vs by Lean clever
 scripts/prove.sh                     # cleverc's own laws and @noabort proofs (Lean trust root)

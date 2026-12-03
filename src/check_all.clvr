@@ -903,6 +903,7 @@ partial fun runFullChecks(c: &mut Ctx, e: &mut Em): Bool {
   val prog = c.regs[R_PROG].truncU32()
   k.regs[K_PROG] = prog.toU64()
   k.build(c, prog)
+  dupDeclRules(c, k)
   collectCalls(c, e, k)
   if (c.regs[R_NERR] == 0u64) { ckTypedWalk(c, e, k) }
   computeFacts(c, e, k)

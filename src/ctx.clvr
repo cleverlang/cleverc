@@ -215,12 +215,18 @@ partial fun Ctx.symJoin(&mut this, a: U32, sep: U8, b: U32): U32 {
 
 // "file:line:col: msg" for source offset `off`
 partial fun Ctx.errorAt(&mut this, off: U64, msg: &Bytes) {
+  var f = 0u64
+  while (f + 1u64 < this.fStart.len && this.fStart[f + 1u64].toU64() <= off) { f = f + 1u64 }
+  this.errorIn(f, off, msg)
+}
+
+// the same in file `f`: the end of one file is the start of the next, so an error at a file's
+// end of file names its file this way (`perr` knows it from the token)
+partial fun Ctx.errorIn(&mut this, f: U64, off: U64, msg: &Bytes) {
   if (this.regs[R_QUIET] != 0u64) {
     this.regs[R_QERR] = this.regs[R_QERR] + 1u64
     return
   }
-  var f = 0u64
-  while (f + 1u64 < this.fStart.len && this.fStart[f + 1u64].toU64() <= off) { f = f + 1u64 }
   var line = 1u64
   var col = 1u64
   if (f < this.fStart.len) {

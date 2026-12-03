@@ -547,6 +547,75 @@ partial fun delegationRules(c: &mut Ctx, dn: U32) {
   }
 }
 
+// ---- duplicate declarations ------------------------------------------------------------------
+
+// the name a top-level declaration of the program introduces (NONE for one this check leaves
+// alone: methods and extensions, impls, imports, modules and their instances)
+partial fun dupDeclName(c: &Ctx, dn: U32): U32 {
+  val dk = c.kindOf(dn)
+  if (dk == D_FUN) { return if (c.a1(dn) == NONE) c.a0(dn) else NONE }
+  if (dk == D_DATA || dk == D_ENUM || dk == D_CONST || dk == D_TRAIT || dk == D_TYPEALIAS || dk == D_LAW) {
+    return c.a0(dn)
+  }
+  NONE
+}
+
+// where the reference places a declaration: its first modifier word (`export fun f` at
+// `export`), as a source offset
+partial fun dupDeclStart(c: &Ctx, dn: U32): U64 {
+  var t = c.tokOf(dn)
+  val first = if (c.fTok.len > 0u64) c.fTok[c.fileOfTok(t)].toU64() else 0u64
+  while (t > first && c.tk(t - 1u64) == TK_IDENT) {
+    val s = c.tv(t - 1u64)
+    if (!(s == S_export || s == S_extern || s == S_inline || s == S_private || s == S_internal ||
+        s == S_public || s == S_transparent || s == S_partial || s == S_pure || s == S_suspend ||
+        s == S_unsafe || s == S_operator || s == S_comptime || s == S_kernel || s == S_macro ||
+        (s == S_const && c.tv(t) == S_fun))) { break }
+    t = t - 1u64
+  }
+  c.tkStart[t].toU64()
+}
+
+// two top-level declarations with the same name (the reference's "duplicate declaration"):
+// the second is an error. A `private` declaration is its file's own, so it clashes only with
+// one of its file; others clash within their package.
+partial fun dupDeclClash(c: &Ctx, a: U32, b: U32): Bool {
+  val fa = c.fileOfNode(a)
+  val fb = c.fileOfNode(b)
+  if (fa == fb) { return true }
+  if (((c.flags(a) | c.flags(b)) & FL_PRIVATE) != 0u32) { return false }
+  c.fPkg[fa] == c.fPkg[fb]
+}
+
+partial fun dupDeclRules(c: &mut Ctx, k: &Ck) {
+  // seen[s]: 1 once a declaration named s has been met (a clash is then looked for)
+  var seen = Buf<U8>()
+  for (i in 0u64 until c.symOff.len) { seen.push(0u8) }
+  for (i in 0u64 until k.decls.len) {
+    val dn = k.decls[i]
+    val s = if (k.parentOf(dn) == NONE) dupDeclName(c, dn) else NONE
+    if (s != NONE && s.toU64() < seen.len && c.regs[R_NERR] == 0u64) {
+      if (seen[s.toU64()] == 0u8) { seen[s.toU64()] = 1u8 }
+      else {
+        var o = NONE
+        for (j in 0u64 until i) {
+          val p = k.decls[j]
+          if (o == NONE && k.parentOf(p) == NONE && dupDeclName(c, p) == s && dupDeclClash(c, p, dn)) { o = p }
+        }
+        if (o != NONE) {
+          var m = Bytes()
+          m.append(b"duplicate declaration `")
+          c.appendSym(m, s)
+          m.append(b"` (first declared at ")
+          appendLineCol(c, m, dupDeclStart(c, o))
+          m.append(b")")
+          c.errorAt(dupDeclStart(c, dn), m)
+        }
+      }
+    }
+  }
+}
+
 // ---- functions --------------------------------------------------------------------------------
 
 partial fun funDeclRules(c: &mut Ctx, e: &mut Em, k: &Ck, f: U32) {

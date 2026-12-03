@@ -5,7 +5,7 @@ fun isDigit(c: U8): Bool = c >= 48u8 && c <= 57u8
 
 @noabort(strict)
 fun isIdentStart(c: U8): Bool =
-  (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || c == 95u8 || c >= 128u8
+  (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || c == 95u8
 
 @noabort(strict)
 fun isIdentChar(c: U8): Bool = isIdentStart(c) || isDigit(c)

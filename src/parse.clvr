@@ -58,7 +58,14 @@ partial fun Ctx.bump(&mut this): U64 {
 partial fun Ctx.perr(&mut this, j: U64, msg: &Bytes) {
   if (this.regs[R_NERR] == 0u64) {
     val at = if (j < this.tkStart.len) this.tkStart[j].toU64() else this.src.len
-    this.errorAt(at, msg)
+    // the file whose tokens hold `j` (its first token is fTok[f]), when `at` lies in it: an
+    // error at a file's end (`got end of file`) belongs to that file, not the next one
+    val f = this.fileOfTok(j)
+    if (f < this.fStart.len && this.fStart[f].toU64() <= at && at <= this.fEnd[f].toU64()) {
+      this.errorIn(f, at, msg)
+    } else {
+      this.errorAt(at, msg)
+    }
   }
 }
 
@@ -589,7 +596,7 @@ partial fun pPrimary(c: &mut Ctx, d: U64): U32 decreases (d) {
     return c.node(E_BLOCK, j, ss, NONE, NONE)
   }
   if (k != TK_IDENT) {
-    c.perr(j, b"expected an expression")
+    exprExpected(c, j)
     return c.node(E_UNIT, j, NONE, NONE, NONE)
   }
   val s = c.peekV()
@@ -622,7 +629,7 @@ partial fun pPrimary(c: &mut Ctx, d: U64): U32 decreases (d) {
     return c.node(E_BLOCK, j, l, NONE, NONE)
   }
   if (s <= NKEYWORDS) {
-    c.perr(j, b"expected an expression")
+    exprExpected(c, j)
     return c.node(E_UNIT, j, NONE, NONE, NONE)
   }
   // `par [(gpu)] reduce [(grain = G)] for (i, x in X.elements()) { body }` (SPEC-v3 §5.4)
@@ -913,6 +920,7 @@ partial fun pBlock(c: &mut Ctx, d: U64): U32 decreases (d) {
 
 // the statements up to the closing `}` (the `{` already read): the list
 partial fun pStmtsUntilClose(c: &mut Ctx, d: U64): U32 decreases (d) {
+  val open = c.regs[R_POS] - 1u64
   val old = c.setIgn(0u64)
   var ss = Buf<U32>()
   while (c.regs[R_NERR] == 0u64) {
@@ -923,7 +931,14 @@ partial fun pStmtsUntilClose(c: &mut Ctx, d: U64): U32 decreases (d) {
       break
     }
     if (k == TK_EOF) {
-      c.perr(c.regs[R_POS], b"expected `}` to close the block")
+      var m = Bytes()
+      m.append(b"expected `}` to close the block")
+      if (c.tk(open) == TK_LBRACE) {
+        m.append(b" opened at ")
+        appendLineCol(c, m, c.tkStart[open].toU64())
+      }
+      m.append(b", got end of file")
+      c.perr(c.regs[R_POS], m)
       break
     }
     ss.push(pStmt(c, d - 1u64))
@@ -1693,7 +1708,8 @@ partial fun pImport(c: &mut Ctx, d: U64): U32 {
   n
 }
 
-// skip a declaration cleverc does not support: to the end of its braces / line
+// skip a declaration to the end of its braces / line: a `generate` line (expanded later) and
+// the members of a record body cleverc does not use (`type`, `val`)
 partial fun pDeclSkip(c: &mut Ctx, d: U64): U32 {
   val j = c.regs[R_POS]
   val kw = c.tv(j)
@@ -1834,10 +1850,14 @@ partial fun pDecl(c: &mut Ctx, d: U64): U32 {
   val k = c.peekK()
   val j = c.regs[R_POS]
   if (k != TK_IDENT) {
-    c.perr(j, b"expected a declaration")
+    declExpected(c, j)
     return NONE
   }
   val s = c.peekV()
+  if (s == S_val || s == S_var) {
+    c.perr(j, b"top-level `val`/`var` is not supported; use `const NAME: T = value`")
+    return NONE
+  }
   var n = NONE
   if (s == S_fun) { n = pFun(c, d - 1u64, fl, NONE) }
   else if (s == S_data) { n = pData(c, d - 1u64) }
@@ -1925,7 +1945,16 @@ partial fun pDecl(c: &mut Ctx, d: U64): U32 {
     val t = pType(c, d - 1u64)
     n = c.node(D_TYPEALIAS, j, name, t, NONE)
   }
-  else { n = pDeclSkip(c, d - 1u64) }
+  else if (c.symIs(s, b"generate") && c.tk(j + 1u64) == TK_IDENT) {
+    // `generate m(args)`: a macro call, run at compile time (consteval.clvr)
+    n = pDeclSkip(c, d - 1u64)
+  }
+  else {
+    // a word that starts no declaration (a stray name, a call, `return`, ..): an error, as in
+    // the reference, rather than a skipped line
+    declExpected(c, j)
+    return NONE
+  }
   if (n != NONE) { c.addFlags(n, fl) }
   if (n != NONE) {
     // `@derive(A, B<C>)`: generated impls (`synthesize`)
@@ -1939,6 +1968,71 @@ partial fun pDecl(c: &mut Ctx, d: U64): U32 {
     }
   }
   n
+}
+
+// the reserved words of the reference (Clever/Syntax/Token.lean `Keyword`): the lexer here
+// keeps them as identifiers, the messages name them as keywords
+partial fun isRefKeyword(c: &Ctx, s: U32): Bool =
+  c.symIs(s, b"const") || c.symIs(s, b"data") || c.symIs(s, b"fun") || c.symIs(s, b"export") ||
+    c.symIs(s, b"extern") || c.symIs(s, b"law") || c.symIs(s, b"val") || c.symIs(s, b"var") ||
+    c.symIs(s, b"if") || c.symIs(s, b"else") || c.symIs(s, b"when") || c.symIs(s, b"for") ||
+    c.symIs(s, b"in") || c.symIs(s, b"until") || c.symIs(s, b"return") || c.symIs(s, b"true") ||
+    c.symIs(s, b"false") || c.symIs(s, b"mut") || c.symIs(s, b"while") || c.symIs(s, b"break") ||
+    c.symIs(s, b"enum") || c.symIs(s, b"null") || c.symIs(s, b"is")
+
+// token `j` as the reference's messages describe it (`Tok.describe`): "identifier `x`",
+// "`return`", "integer `1`", "string literal", "`+`", "end of file", ..
+partial fun appendTokDesc(c: &Ctx, m: &mut Buf<U8>, j: U64) {
+  val k = c.tk(j)
+  if (k == TK_EOF) {
+    m.append(b"end of file")
+    return
+  }
+  if (k == TK_NL) {
+    m.append(b"newline")
+    return
+  }
+  if (k == TK_BYTES) {
+    m.append(b"byte-string literal")
+    return
+  }
+  if (k == TK_STR_BEGIN) {
+    m.append(b"string literal")
+    return
+  }
+  if (k == TK_PROOF) {
+    m.append(b"proof text")
+    return
+  }
+  if (k == TK_IDENT && !isRefKeyword(c, c.tv(j))) { m.append(b"identifier ") }
+  else if (k == TK_INT) { m.append(b"integer ") }
+  else if (k == TK_FLOAT) { m.append(b"float ") }
+  else if (k == TK_ATTR) { m.append(b"attribute ") }
+  m.append(b"`")
+  if (j < c.tkStart.len) {
+    val a = c.tkStart[j].toU64()
+    val b = c.tkEnd[j].toU64()
+    for (q in a until b) {
+      if (q < c.src.len) { m.push(c.src[q]) }
+    }
+  }
+  m.append(b"`")
+}
+
+// no expression starts at token `j`
+partial fun exprExpected(c: &mut Ctx, j: U64) {
+  var m = Bytes()
+  m.append(b"expected an expression, got ")
+  appendTokDesc(c, m, j)
+  c.perr(j, m)
+}
+
+// no declaration starts at token `j`: the reference's message
+partial fun declExpected(c: &mut Ctx, j: U64) {
+  var m = Bytes()
+  m.append(b"expected a declaration (`const`, `data`, `fun`, `export fun`, `extern fun`, `law`, `module` or `instance`), got ")
+  appendTokDesc(c, m, j)
+  c.perr(j, m)
 }
 
 // parse the tokens of every file: the program's declaration list (also in R_PROG)

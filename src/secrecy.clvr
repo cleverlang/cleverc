@@ -524,7 +524,8 @@ partial fun appendLineCol(c: &Ctx, out: &mut Buf<U8>, off: U64) {
       if (c.src[i] == 10u8) {
         line = line + 1u64
         col = 1u64
-      } else {
+      } else if ((c.src[i] & 0xC0u8) != 0x80u8) {
+        // a column per character, as in errorAt (UTF-8 continuation bytes do not count)
         col = col + 1u64
       }
       i = i + 1u64

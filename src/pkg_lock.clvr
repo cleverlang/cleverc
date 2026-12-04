@@ -1521,10 +1521,13 @@ partial fun pkgMain(args0: Args, fs0: Fs, out0: Out, err0: Out): U8 {
 partial fun Ctx.addDepsMan(&mut this, fs: &mut Fs, owner: U32, dir: &Bytes, m: &Man, store: &Bytes, out: &mut Buf<U32>) {
   for (i in 0u64 until m.deps.size()) {
     val r = m.deps.at(i)
+    // std has one version per toolchain (SPEC-v3 §8.1): with `--std`, a `std` in [deps] is
+    // the toolchain's, found through `--std` when imported (as `clever` does)
+    val skip = this.regs[R_TCSTD] == 1u64 && bytesEq(rec(r, 0u64), b"std")
     var e = Bytes()
-    val dd = depDirL(fs, dir, r, store, this.linkList(), e)
+    val dd = if (skip) Bytes() else depDirL(fs, dir, r, store, this.linkList(), e)
     if (e.len > 0u64) { this.errorAt(0u64, e) }
-    else {
+    else if (!skip) {
       val name = rec(r, 0u64)
       out.push(owner)
       out.push(this.intern(name, 0u64, name.len))
@@ -1619,6 +1622,7 @@ partial fun Ctx.exposure(&mut this, r: U32, types: &Buf<U32>, fnOut: &mut Buf<U3
 // find and add the packages of the build, resolving conflicts (see the top of this file)
 partial fun pkgLoad(c: &mut Ctx, fs: &mut Fs, stdDir: &Bytes, store: &Bytes) {
   if (c.fName.len == 0u64) { return }
+  if (stdDir.len > 0u64) { c.regs[R_TCSTD] = 1u64 }
   var deps = Buf<U32>()          // (owner package, name, directory) triples
   var imps = Buf<U32>()
   var itoks = Buf<U64>()

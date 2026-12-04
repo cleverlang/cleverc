@@ -206,6 +206,8 @@ partial fun main(io: Io): U8 {
   }
   var em = newEm()
   em.rg.regs[RG_MODE] = rangeMode
+  // plain `check` prints only the verdict: the bodies' C is dropped as each is made
+  if (bytesEq(cmd, b"check") && mode == MODE_CHECK && !requireNoabort) { em.regs[X_NOC] = 1u64 }
   var ok = compileProgram(ctx, em, mode, io.fs, preludeDir)
   if (ok && allPublic) {
     pkgInstantiateAll(ctx, em)

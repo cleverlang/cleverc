@@ -279,7 +279,7 @@ partial fun emitInstance(c: &mut Ctx, e: &mut Em, d: U64, fi: U32) {
   e.tpPop(mark)
   e.regs[X_SELFTY] = savedSelf
   e.fiStart[fi.toU64()] = e.cFuns.len
-  e.cFuns.append(body)
+  if (e.regs[X_NOC] == 0u64) { e.cFuns.append(body) }
   e.fiEnd[fi.toU64()] = e.cFuns.len
   e.unitFile[fi.toU64()] = fileOfOffset(c, c.posOf(decl))
 }

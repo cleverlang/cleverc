@@ -86,6 +86,82 @@ partial fun Cev.bind(&mut this, s: U32, h: U64) {
   this.lv.push(h)
 }
 
+// Reclaim the values made since arena position `m` that no local reaches. Called at the end of
+// a loop iteration that completed normally: no temporary of the loop body is live then, and
+// every value made before the loop began lies below `m` (the operands an enclosing expression
+// still holds, the callers' locals). A value only refers to older ones (an aggregate's items
+// exist before it), so one backward pass marks what the locals reach, and one forward pass
+// compacts it to `m`. Without it a `const fun` that loops (Montgomery constants, `cpow` on a
+// 381-bit exponent) keeps every intermediate integer and array copy until it returns.
+const CEV_GC_MIN: U64 = 65536u64
+const CEV_CALL_GC: U64 = 4096u64   // a call that made more than this collects as it returns
+partial fun Cev.collect(&mut this, m: U64) {
+  val n = this.ar.len
+  if (n <= m) { return }
+  var starts = Buf<U64>()
+  var h = m
+  while (h < n) {
+    starts.push(h)
+    h = h + (if (this.ar[h] == 0u128) 3u64 else 2u64 + this.ar[h + 1u64].truncU64())
+  }
+  var mark = Buf<U8>()
+  var fwd = Buf<U64>()
+  for (i in m until n) {
+    mark.push(0u8)
+    fwd.push(0u64)
+  }
+  for (i in 0u64 until this.lv.len) {
+    if (this.lv[i] >= m && this.lv[i] < n) { mark[this.lv[i] - m] = 1u8 }
+  }
+  var q = starts.len
+  while (q > 0u64) {
+    q = q - 1u64
+    val a = starts[q]
+    if (mark[a - m] == 1u8 && this.ar[a] == 1u128) {
+      val k = this.ar[a + 1u64].truncU64()
+      for (j in 0u64 until k) {
+        val it = this.ar[a + 2u64 + j].truncU64()
+        if (it >= m && it < n) { mark[it - m] = 1u8 }
+      }
+    }
+  }
+  var dst = m
+  for (q2 in 0u64 until starts.len) {
+    val a = starts[q2]
+    if (mark[a - m] == 1u8) {
+      fwd[a - m] = dst
+      if (this.ar[a] == 0u128) {
+        this.ar[dst] = this.ar[a]
+        this.ar[dst + 1u64] = this.ar[a + 1u64]
+        this.ar[dst + 2u64] = this.ar[a + 2u64]
+        dst = dst + 3u64
+      } else {
+        val k = this.ar[a + 1u64].truncU64()
+        this.ar[dst] = this.ar[a]
+        this.ar[dst + 1u64] = this.ar[a + 1u64]
+        for (j in 0u64 until k) {
+          val it = this.ar[a + 2u64 + j].truncU64()
+          this.ar[dst + 2u64 + j] = if (it >= m && it < n) fwd[it - m].toU128() else it.toU128()
+        }
+        dst = dst + 2u64 + k
+      }
+    }
+  }
+  this.ar.truncate(dst)
+  for (i in 0u64 until this.lv.len) {
+    if (this.lv[i] >= m && this.lv[i] < n) { this.lv[i] = fwd[this.lv[i] - m] }
+  }
+}
+
+// after an iteration: collect above `m` once the values made since the last collection pass
+// `next`; the next threshold is twice what survived (the work stays linear in what is made)
+partial fun Cev.maybeCollect(&mut this, m: U64, next: &mut U64) {
+  if (this.ar.len <= next) { return }
+  this.collect(m)
+  val live = this.ar.len - m
+  next = this.ar.len + (if (live > CEV_GC_MIN) live else CEV_GC_MIN)
+}
+
 partial fun Cev.set(&mut this, s: U32, h: U64): Bool {
   var i = this.ls.len
   while (i > 0u64) {
@@ -483,6 +559,9 @@ partial fun cevCallSym(c: &mut Ctx, e: &mut Em, v: &mut Cev, d: U64, s: U32, arg
     frameV.push(v.lv[i])
   }
   v.popTo(0u64)
+  // every value the caller holds lies below `m0`: what the callee makes above it and does not
+  // return is reclaimed when it returns
+  val m0 = v.ar.len
   for (i in 0u64 until na) {
     val p = c.listAt(ps, i)
     val pv = cevTyped(c, e, v, d - 1u64, vals[i], c.a2(p))
@@ -511,6 +590,15 @@ partial fun cevCallSym(c: &mut Ctx, e: &mut Em, v: &mut Cev, d: U64, s: U32, arg
     outs.push(if (c.a1(p) == 2u32) v.lookup(c.a0(p)) else NONE.toU64())
   }
   v.popTo(0u64)
+  if (!v.failed() && v.ar.len - m0 > CEV_CALL_GC) {
+    // the result and the `&mut` outputs are the roots: bound for the collection, read back
+    v.bind(0u32, res)
+    for (i in 0u64 until na) { v.bind(0u32, outs[i]) }
+    v.collect(m0)
+    res = v.lv[0u64]
+    for (i in 0u64 until na) { outs[i] = v.lv[1u64 + i] }
+    v.popTo(0u64)
+  }
   for (i in 0u64 until frameS.len) { v.bind(frameS[i], frameV[i]) }
   v.popTo(savedL)
   for (i in 0u64 until na) {
@@ -571,6 +659,8 @@ partial fun cevStmts(c: &mut Ctx, e: &mut Em, v: &mut Cev, d: U64, l: U32, res: 
       if (t == TY_ERR) { t = TY_U64 }
       var x = cevWrap(t, v.num(lo))
       val end = cevWrap(t, v.num(hi))
+      val am = v.ar.len
+      var gcNext = am + CEV_GC_MIN
       while (cevLess(t, x, end)) {
         if (v.regs[CR_STEPS] == 0u64) { return CEV_FAIL }
         val mark = v.ls.len
@@ -585,9 +675,12 @@ partial fun cevStmts(c: &mut Ctx, e: &mut Em, v: &mut Cev, d: U64, l: U32, res: 
         }
         if (st == CEV_BREAK) { break }
         if (st == CEV_FAIL) { return CEV_FAIL }
+        v.maybeCollect(am, gcNext)
         x = x +% 1u128
       }
     } else if (k == S_WHILE) {
+      val am = v.ar.len
+      var gcNext = am + CEV_GC_MIN
       while (true) {
         if (v.regs[CR_STEPS] == 0u64) { return CEV_FAIL }
         val cnd = cevExpr(c, e, v, d - 1u64, c.a0(s))
@@ -603,6 +696,7 @@ partial fun cevStmts(c: &mut Ctx, e: &mut Em, v: &mut Cev, d: U64, l: U32, res: 
         }
         if (st == CEV_BREAK) { break }
         if (st == CEV_FAIL) { return CEV_FAIL }
+        v.maybeCollect(am, gcNext)
       }
     } else {
       return CEV_FAIL

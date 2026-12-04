@@ -206,7 +206,7 @@ partial fun xCapMember(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, out: &mu
     if (k == 109u8) {
       mutBytesArg(c, e, d - 1u64, a, pre, argv)
     } else if (k == 98u8) {
-      if (isSubView(c, a)) {
+      if (isSubViewE(c, e, a)) {
         constBytesView(c, e, d - 1u64, a, pre, argv)
       } else {
         var b = Bytes()

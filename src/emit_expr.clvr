@@ -747,6 +747,15 @@ partial fun arithText(out: &mut Buf<U8>, e: &Em, op: U8, t: U32, a: &Bytes, b: &
   out.append(b")))")
 }
 
+// an arithmetic expression of untyped literals only (`32 - 1`): like a single literal, it takes
+// its type from the other operand (`32 - 1 - i` is `(32 - 1) - i`, typed by `i`)
+partial fun litArith(c: &Ctx, n: U32, depth: U64): Bool decreases (depth) {
+  if (n == NONE || depth == 0u64) { return false }
+  if (c.isUntypedLit(n)) { return true }
+  c.kindOf(n) == E_BIN && isArith(c.a0(n).truncU8()) && c.a0(n).truncU8() != TK_SHL && c.a0(n).truncU8() != TK_SHR &&
+    litArith(c, c.a1(n), depth - 1u64) && litArith(c, c.a2(n), depth - 1u64)
+}
+
 partial fun xBin(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut Buf<U8>): U32 decreases (d) {
   val op = c.a0(n).truncU8()
   secBin(c, e, d - 1u64, n, op)
@@ -814,7 +823,7 @@ partial fun xBin(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut B
   var ta = TY_ERR
   var tb = TY_ERR
   val operandWant = if (isArith(op) && op != TK_SHL && op != TK_SHR) want else NONE
-  if (c.isUntypedLit(l) && !c.isUntypedLit(r)) {
+  if (litArith(c, l, 16u64) && !litArith(c, r, 16u64)) {
     // the right operand decides the type of the literal
     var pre2 = Bytes()
     tb = xOperand(c, e, d - 1u64, r, operandWant, b, pre2, hoist)

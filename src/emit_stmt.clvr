@@ -1169,7 +1169,7 @@ partial fun xChunks(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>):
     var bp = Bytes()
     var src0 = c.a0(src)
     // `X.sub(o, n).chunksExact(N)`: a view of X from o (bounds checked against X)
-    val isView = isSubView(c, src0)
+    val isView = isSubViewE(c, e, src0)
     var vo = Bytes()
     var vn = Bytes()
     if (isView) {

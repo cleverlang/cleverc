@@ -802,7 +802,7 @@ partial fun xNetCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, rp: &Bytes, pre: &
     if (e.isBufLike(at0)) {
       if (mutArg) {
         mutBytesArg(c, e, d - 1u64, a, pre, argv)
-      } else if (isSubView(c, a)) {
+      } else if (isSubViewE(c, e, a)) {
         constBytesView(c, e, d - 1u64, a, pre, argv)
       } else {
         var b = Bytes()

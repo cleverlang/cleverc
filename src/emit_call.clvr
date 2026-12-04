@@ -370,7 +370,7 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
     for (i in first until np) {
       val a = slots[i]
       val pn = c.listAt(params, i)
-      if (a != NONE && isSubView(c, a)) { viewRangeSecrecy(c, e, d - 1u64, a) }
+      if (a != NONE && isSubViewE(c, e, a)) { viewRangeSecrecy(c, e, d - 1u64, a) }
       if (a != NONE && c.kindOf(a) != E_LAMBDA && !typeHasParamNode(c, tps, c.a2(pn), 16u64)) {
         val want = secOfType(c, e, c.a2(pn), 16u64)
         val got = secOf(c, e, d - 1u64, a)
@@ -490,7 +490,7 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
         e.lTy.push(pt)
         e.lMode.push(if (byPtr) (if (mode == 2u32) LM_MUT else LM_REF) else LM_VAL)
         e.lCid.push(cid)
-      } else if (ext && allSimple && i < ekinds.len && ekinds[i] != 0u8 && isSubView(c, a) && extPure(c, e, d - 1u64, fi, i)) {
+      } else if (ext && allSimple && i < ekinds.len && ekinds[i] != 0u8 && isSubViewE(c, e, a) && extPure(c, e, d - 1u64, fi, i)) {
         // a sub-view for a pure view parameter: its data pointer and length, no block
         var sp = Bytes()
         var sl = Bytes()
@@ -512,7 +512,7 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
           vns.push(vn)
           vws.push(if (mode == 2u32) 1u8 else 0u8)
         }
-      } else if ((mode == 2u32 || (mode == 1u32 && (e.tk(pt) == K_ARRAY || checkViews || (ext && i < ekinds.len && ekinds[i] != 0u8 && isSubView(c, a))) && isRangeView(c, a))) && mutViewArg(c, e, d - 1u64, a, pt, mode == 2u32, pre, argv, post, vp, vn)) {
+      } else if ((mode == 2u32 || (mode == 1u32 && (e.tk(pt) == K_ARRAY || checkViews || (ext && i < ekinds.len && ekinds[i] != 0u8 && isSubViewE(c, e, a))) && isRangeViewE(c, e, a))) && mutViewArg(c, e, d - 1u64, a, pt, mode == 2u32, pre, argv, post, vp, vn)) {
         // copied in and out
         if (vp.len > 0u64) {
           vps.push(vp)
@@ -1518,7 +1518,7 @@ partial fun Ctx.isMemberOfTraitCall(&this, f: U32): Bool = this.kindOf(f) == D_F
 // another view would be copied in and out; its range for the overlap checks into `vp`, `vn`
 partial fun wholeSliceArg(c: &mut Ctx, e: &mut Em, d: U64, a: U32, tn: U32, pt: U32, wr: Bool,
     pre: &mut Buf<U8>, argv: &mut Buf<U8>, vp: &mut Buf<U8>, vn: &mut Buf<U8>): Bool decreases (d) {
-  if (!isSubView(c, a) || tn == NONE || c.kindOf(tn) != T_APP || c.a0(tn) != S_Slice || !e.isBufLike(pt)) { return false }
+  if (!isSubViewE(c, e, a) || tn == NONE || c.kindOf(tn) != T_APP || c.a0(tn) != S_Slice || !e.isBufLike(pt)) { return false }
   val x = c.a0(a)
   if (c.kindOf(x) != E_IDENT || e.findLocal(c.a0(x)) == NONE.toU64()) { return false }
   val o = c.listAt(c.a2(a), 0u64)

@@ -1001,7 +1001,7 @@ partial fun methodValueRules(c: &mut Ctx, e: &mut Em, k: &Ck, n: U32) {
     val ax = if (c.kindOf(a) == A_ARG) c.a1(a) else a
     val r1 = placeRoot(c, recv, 16u64)
     val r2 = placeRoot(c, ax, 16u64)
-    if (r1 != NONE && r1 == r2 && !(c.symIs(m0, b"copyFrom") && isSubView(c, recv) && isSubView(c, ax))) {
+    if (r1 != NONE && r1 == r2 && !(c.symIs(m0, b"copyFrom") && isSubViewE(c, e, recv) && isSubViewE(c, e, ax))) {
       var m = Bytes()
       if (c.symIs(m0, b"append")) {
         m.append(b"`append`: the source is ")
@@ -1426,7 +1426,7 @@ partial fun callValueRules(c: &mut Ctx, e: &mut Em, k: &Ck, n: U32) {
             // two views of one root: `&mut` of one, any borrow of the other (no overlap check
             // between different bases)
             if (md == 2u32 && j < c.listLen(ps) && c.a1(c.listAt(ps, j)) != 0u32 && placeRoot(c, bx, 16u64) == r &&
-                isSubView(c, ax) && isSubView(c, bx) && !sameView(c, ax, bx)) {
+                isSubViewE(c, e, ax) && isSubViewE(c, e, bx) && !sameView(c, ax, bx)) {
               var m = Bytes()
               msgSym(c, m, r)
               m.append(b" is passed as `&mut` to ")

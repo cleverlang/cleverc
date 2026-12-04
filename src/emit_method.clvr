@@ -143,8 +143,8 @@ partial fun xMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mu
       return ot
     }
   }
-  if (c.symIs(m, b"copyFrom") && na == 1u64 && isSubView(c, recv)) { return xCopyFrom(c, e, d - 1u64, n, out) }
-  if (c.symIs(m, b"fill") && na == 1u64 && isSubView(c, recv)) { return xFillView(c, e, d - 1u64, n, out) }
+  if (c.symIs(m, b"copyFrom") && na == 1u64 && isSubViewE(c, e, recv)) { return xCopyFrom(c, e, d - 1u64, n, out) }
+  if (c.symIs(m, b"fill") && na == 1u64 && isSubViewE(c, e, recv)) { return xFillView(c, e, d - 1u64, n, out) }
   // the receiver's type (quietly)
   val oldQ = c.regs[R_QUIET]
   c.regs[R_QUIET] = 1u64
@@ -498,7 +498,7 @@ partial fun xCapCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, out: &mut 
         var b = Bytes()
         if (mutable) {
           mutBytesArg(c, e, d - 1u64, a, pre, argv)
-        } else if (isSubView(c, a)) {
+        } else if (isSubViewE(c, e, a)) {
           constBytesView(c, e, d - 1u64, a, pre, argv)
         } else {
           xPtr(c, e, d - 1u64, a, NONE, b, pre, false)
@@ -694,7 +694,7 @@ partial fun xBufMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, want: U3
     e.setPlace(false)
     return TY_UNIT
   }
-  if (m == S_append && na == 1u64 && el == TY_U8 && isSubView(c, c.a1(c.listAt(args, 0u64))) &&
+  if (m == S_append && na == 1u64 && el == TY_U8 && isSubViewE(c, e, c.a1(c.listAt(args, 0u64))) &&
       quietType(c, e, d - 1u64, c.a0(c.a1(c.listAt(args, 0u64))), NONE) == TY_BYTES) {
     // `b.append(x.sub(o, n))`: the bytes straight from x's block (no intermediate copy; the
     // reference reserves len + n once)
@@ -1487,6 +1487,15 @@ partial fun isSubView(c: &mut Ctx, a: U32): Bool =
   c.kindOf(a) == E_METHOD && c.a1(a) == S_sub && c.listLen(c.a2(a)) == 2u64 &&
     !(c.kindOf(c.a0(a)) == E_IDENT && c.isUpperSym(c.a0(c.a0(a))))
 
+// the same, and also `TABLE.sub(off, n)` of an upper-case constant or local: `isSubView` leaves
+// every upper-case receiver to `Instance.sub(a, b)`, but a constant or a local is a value
+partial fun isSubViewE(c: &mut Ctx, e: &Em, a: U32): Bool {
+  if (!(c.kindOf(a) == E_METHOD && c.a1(a) == S_sub && c.listLen(c.a2(a)) == 2u64)) { return false }
+  val r = c.a0(a)
+  if (!(c.kindOf(r) == E_IDENT && c.isUpperSym(c.a0(r)))) { return true }
+  tabGet(e.symConst, c.a0(r)) != NONE || e.findLocal(c.a0(r)) != NONE.toU64()
+}
+
 // `, ptr, len` of a view `X.sub(off, n)` (`off` and `n` checked against X) into C temporaries
 // declared in `pre`; `mutable`: X is made unique first. The base pointer expression into `bp`.
 partial fun subViewArgs(c: &mut Ctx, e: &mut Em, d: U64, a: U32, pre: &mut Buf<U8>, argv: &mut Buf<U8>, mutable: Bool) decreases (d) {
@@ -1545,7 +1554,7 @@ partial fun subViewArgsK(c: &mut Ctx, e: &mut Em, d: U64, a: U32, pre: &mut Buf<
 
 // `, ptr, len` of a mutable byte buffer argument (a place or a view `X.sub(off, n)`)
 partial fun mutBytesArg(c: &mut Ctx, e: &mut Em, d: U64, a: U32, pre: &mut Buf<U8>, argv: &mut Buf<U8>) decreases (d) {
-  if (isSubView(c, a)) {
+  if (isSubViewE(c, e, a)) {
     subViewArgs(c, e, d - 1u64, a, pre, argv, true)
     return
   }

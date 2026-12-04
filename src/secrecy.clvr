@@ -195,6 +195,17 @@ partial fun secOf(c: &mut Ctx, e: &mut Em, d: U64, n: U32): U8 decreases (d) {
     val recv = c.a0(n)
     // a view `x.sub(o, n)` is memory of `x`: its label (secret elements stay secret)
     if (m == S_sub && c.listLen(c.a2(n)) == 2u64) { return secOf(c, e, d - 1u64, recv) }
+    // `X.f(..)` for an instance or module X: the function `X$f`, labelled as a call of it is
+    if (c.kindOf(recv) == E_IDENT && e.findLocal(c.a0(recv)) == NONE.toU64()) {
+      val qf = tabGet(e.symFun, c.memberSym(c.a0(recv), m))
+      if (qf != NONE && c.a3(qf) != NONE) {
+        if ((c.flags(qf) & FL_HW) != 0u32) { return if (anySec(argsSec(c, e, d - 1u64, c.a2(n)))) SEC_LEAF else 0u8 }
+        if (c.listLen(c.a5(qf)) > 0u64 && typeHasParamNode(c, c.a5(qf), c.a3(qf), 16u64)) {
+          return if (anySec(argsSec(c, e, d - 1u64, c.a2(n)))) SEC_LEAF else 0u8
+        }
+        return secOfType(c, e, c.a3(qf), 16u64)
+      }
+    }
     // a member function: its declared result
     if (!(c.kindOf(recv) == E_IDENT && e.findLocal(c.a0(recv)) == NONE.toU64())) {
       val rt = quietType(c, e, d - 1u64, recv, NONE)

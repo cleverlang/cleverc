@@ -587,7 +587,7 @@ partial fun xVecNot(c: &mut Ctx, e: &mut Em, d: U64, arg: U32, out: &mut Buf<U8>
 // the elements of the place `n` (a buffer, an array, or a view `X.sub(off, k)`): C names of a
 // `uint8_t *` to its data and of its length (in elements) declared in `pre`; the element type
 partial fun elemPlace(c: &mut Ctx, e: &mut Em, d: U64, n: U32, mutable: Bool, pre: &mut Buf<U8>, ptr: &mut Buf<U8>, len: &mut Buf<U8>): U32 decreases (d) {
-  if (isSubView(c, n)) {
+  if (isSubViewE(c, e, n)) {
     var bp = Bytes()
     var bl = Bytes()
     val el = elemPlace(c, e, d - 1u64, c.a0(n), mutable, pre, bp, bl)
@@ -1661,7 +1661,7 @@ partial fun xCopyFrom(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>
   val src = c.a1(c.listAt(c.a2(n), 0u64))
   val se = elemPlace(c, e, d - 1u64, src, false, pre, sp, sl)
   if (se == TY_ERR || de == TY_ERR) { return TY_ERR }
-  if (se == de && isSubView(c, c.a0(n)) && isSubView(c, src)) {
+  if (se == de && isSubViewE(c, e, c.a0(n)) && isSubViewE(c, e, src)) {
     // two views (of one root): the overlap check, before the length check
     var dvp = Bytes()
     var dvn = Bytes()
@@ -1712,7 +1712,7 @@ partial fun mutViewArg(c: &mut Ctx, e: &mut Em, d: U64, a: U32, pt: U32, wr: Boo
     recordsArg(c, e, d - 1u64, a, pt, wr, pre, argv, post, vp, vn)
     return true
   }
-  if (e.tk(pt) == K_ARRAY && (e.isChunkIdent(c, a) || isSubView(c, a)) && !isHeap(c, e, d - 1u64, e.ta(pt))) {
+  if (e.tk(pt) == K_ARRAY && (e.isChunkIdent(c, a) || isSubViewE(c, e, a)) && !isHeap(c, e, d - 1u64, e.ta(pt))) {
     // a chunk / view passed as `&mut Array<T, N>` (or `&Array<T, N>`): copied into an array
     // (and back)
     var p = Bytes()
@@ -1723,7 +1723,7 @@ partial fun mutViewArg(c: &mut Ctx, e: &mut Em, d: U64, a: U32, pt: U32, wr: Boo
       mismatch(c, e, a, pt, got)
       return true
     }
-    if (isSubView(c, a)) { viewRange(e, got, p, ln, vp, vn) }
+    if (isSubViewE(c, e, a)) { viewRange(e, got, p, ln, vp, vn) }
     ensureType(c, e, d - 1u64, pt)
     val k = e.newTmp()
     pre.append(b"if (")
@@ -1756,7 +1756,7 @@ partial fun mutViewArg(c: &mut Ctx, e: &mut Em, d: U64, a: U32, pt: U32, wr: Boo
     return true
   }
   if (!e.isBufLike(pt)) { return false }
-  val isView = isSubView(c, a) || e.isChunkIdent(c, a)
+  val isView = isSubViewE(c, e, a) || e.isChunkIdent(c, a)
   if (!isView) {
     val t = quietType(c, e, d - 1u64, a, NONE)
     if (t == TY_ERR || e.tk(t) != K_ARRAY) { return false }
@@ -1771,7 +1771,7 @@ partial fun mutViewArg(c: &mut Ctx, e: &mut Em, d: U64, a: U32, pt: U32, wr: Boo
     mismatch(c, e, a, pt, got)
     return true
   }
-  if (isSubView(c, a)) { viewRange(e, el, p, ln, vp, vn) }
+  if (isSubViewE(c, e, a)) { viewRange(e, el, p, ln, vp, vn) }
   ensureHeapHelpers(c, e, d - 1u64, pt)
   val k = e.newTmp()
   pre.append(b"clv_buf *")

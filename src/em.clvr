@@ -93,7 +93,8 @@ const X_TRAPTXT: U64 = 18u64  // clv_trap_text (a trap whose reason is not in th
 const X_HASOPS: U64 = 19u64    // the program declares an `operator fun`
 const X_MARKER: U64 = 20u64    // the marker of the trait family in effect (`Codec<Scale>`: Scale), NONE
 const X_MOVE: U64 = 21u64     // the node an owned use moves out of its local instead of sharing
-const X_COUNT: U64 = 22u64
+const X_NOC: U64 = 22u64       // 1: keep no emitted C (`check` reads none; it only needs the checks the emitter makes)
+const X_COUNT: U64 = 23u64
 
 // local modes
 const LM_VAL: U8 = 0u8       // an immutable local (C variable)

@@ -18,6 +18,7 @@ partial fun isRecordsView(c: &mut Ctx, a: U32): Bool =
 
 // a view `X.sub(o, n)` or `X.records<R>(o, n)`?
 partial fun isRangeView(c: &mut Ctx, a: U32): Bool = isSubView(c, a) || isRecordsView(c, a)
+partial fun isRangeViewE(c: &mut Ctx, e: &Em, a: U32): Bool = isSubViewE(c, e, a) || isRecordsView(c, a)
 
 // the packed size in bytes of `t` in a record view; 0 when `t` cannot be in one
 partial fun packedSize(c: &mut Ctx, e: &mut Em, d: U64, t: U32): U64 decreases (d) {

@@ -39,6 +39,10 @@ else
   CLEVER=${CLEVER:-$(dirname "$here")/cleverlang/.lake/build/bin/clever}
 fi
 CC=${CC:-clang}
+# the runtime's threads (pthread_*: in libc itself only from glibc 2.34) and libm; on Linux also
+# the blocks runtime of lambdas (Block_copy; libblocksruntime-dev), which macOS has in libSystem
+LDLIBS="-lpthread -lm"
+[ "$(uname -s)" != Linux ] || LDLIBS="$LDLIBS -lBlocksRuntime"
 CFLAGS=${CFLAGS:--O2}
 CFLAGS="$CFLAGS -ffp-contract=off -fblocks"
 cmd=$1; shift
@@ -113,7 +117,7 @@ build_target() {
   if [ -s "$t/jobs.sh" ]; then
     tr '\n' '\0' < "$t/jobs.sh" | xargs -0 -n1 -P "$p_jobs" sh -c || { rm -rf "$t"; return 1; }
   fi
-  $CC $p_cflags $objs -o "$mdir/build/$tname" || { rm -rf "$t"; return 1; }
+  $CC $p_cflags $objs -o "$mdir/build/$tname" $LDLIBS || { rm -rf "$t"; return 1; }
   [ -n "$CLEVERC_KEEP_C" ] && { mkdir -p "$CLEVERC_KEEP_C"; cp "$t"/*.c "$t"/*.h "$CLEVERC_KEEP_C"/; }
   if [ -z "$p_nocache" ]; then mkdir -p "$BCACHE/l1/$l1"; cp "$mdir/build/$tname" "$BCACHE/l1/$l1/$tname"; fi
   echo "built $tname ($p_prof, $nu units: $((nu - nc)) cached, $nc compiled)"
@@ -325,7 +329,7 @@ case "$cmd" in
         mkdir -p "$cache/lto"
         if [ "$(uname)" = Darwin ]; then ltoc="-Wl,-cache_path_lto,$cache/lto"; else ltoc="-Wl,--thinlto-cache-dir=$cache/lto"; fi;;
       esac
-      st=0; $CC $CFLAGS $objs $links $ltoc -o "$out" 2> "$tmp/link.err" || st=$?
+      st=0; $CC $CFLAGS $objs $links $ltoc -o "$out" $LDLIBS 2> "$tmp/link.err" || st=$?
       grep -v 'loop not unrolled' "$tmp/link.err" >&2 || true
       [ $st = 0 ] || exit $st
       [ -n "$CLEVERC_KEEP_C" ] && { mkdir -p "$CLEVERC_KEEP_C"; cp "$tmp"/*.c "$tmp"/*.h "$CLEVERC_KEEP_C"/; }
@@ -334,7 +338,7 @@ case "$cmd" in
       [ "$cmd" = harness ] && { sub=harness; extra="-DCLV_TRAP_STDOUT"; }
       (cd / && "$CORE" $sub $stdopt $files -o "$trel/prog.c") || exit $?
       [ -n "$CLEVERC_KEEP_C" ] && { mkdir -p "$CLEVERC_KEEP_C"; cp "$tmp"/*.c "$tmp"/*.h "$CLEVERC_KEEP_C"/; }
-      $CC $CFLAGS $extra -std=gnu11 -w -I"$RT" -I"$tmp" "$tmp/prog.c" "$tmp/clv_rt.c" $links -o "$out"
+      $CC $CFLAGS $extra -std=gnu11 -w -I"$RT" -I"$tmp" "$tmp/prog.c" "$tmp/clv_rt.c" $links -o "$out" $LDLIBS
       [ -n "$CLEVERC_KEEP_C" ] && { mkdir -p "$CLEVERC_KEEP_C"; cp "$tmp"/*.c "$tmp"/*.h "$CLEVERC_KEEP_C"/; }
     fi
     exit 0;;

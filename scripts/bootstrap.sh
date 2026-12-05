@@ -19,8 +19,8 @@ stage() { # stage N using core $1
   (cd / && "$core" split $srcs -o "$(rel "$here/out/stage$n/c")/")
   for u in $(cat "out/stage$n/c/units.txt"); do
     echo "$CC $CFLAGS -std=gnu11 -w -I$RT -Iout/stage$n/c -c out/stage$n/c/$u -o out/stage$n/o/${u%.c}.o"
-  done | tr '\n' '\0' | xargs -0 -n1 -P "$(sysctl -n hw.ncpu)" sh -c
-  $CC out/stage$n/o/*.o -o "out/stage$n/cleverc-core"
+  done | tr '\n' '\0' | xargs -0 -n1 -P "$(nproc 2>/dev/null || sysctl -n hw.ncpu)" sh -c
+  $CC out/stage$n/o/*.o -o "out/stage$n/cleverc-core" -lpthread -lm
   rm -f "out/stage$n/c/units.txt.bak"
 }
 echo "== stage 0: Lean clever -> out/stage1/cleverc-core"

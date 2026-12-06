@@ -200,7 +200,9 @@ partial fun Ctx.fileHeader(&mut this, f: U64, pkgs: &mut Buf<U32>, toks: &mut Bu
     val k = this.tkKind[t]
     if (k == TK_NL || k == TK_SEMI) {
       t = t + 1u64
-    } else if (k == TK_IDENT && (this.tkVal[t] == S_package || this.tkVal[t] == S_import)) {
+    } else if (k == TK_IDENT && (this.tkVal[t] == S_package || this.tkVal[t] == S_import ||
+        (this.tkVal[t] == S_public && t + 1u64 < n && this.tkKind[t + 1u64] == TK_IDENT && this.tkVal[t + 1u64] == S_import))) {
+      if (this.tkVal[t] == S_public) { t = t + 1u64 }
       val isPkg = this.tkVal[t] == S_package
       val start = t
       t = t + 1u64
@@ -296,18 +298,107 @@ partial fun Ctx.addDeps(&mut this, fs: &mut Fs, owner: U32, dir: &Bytes, deps: &
   }
 }
 
-// is the file at `path` already part of the build?
-partial fun Ctx.hasFile(&mut this, path: &Bytes): Bool {
+// index of `path` in `this.fName`, or `this.fName.len` when absent
+partial fun Ctx.fileIndex(&mut this, path: &Bytes): U64 {
   val s = this.intern(path, 0u64, path.len)
   for (f in 0u64 until this.fName.len) {
-    if (this.fName[f] == s) { return true }
+    if (this.fName[f] == s) { return f }
+  }
+  this.fName.len
+}
+
+// is the file at `path` already part of the build?
+partial fun Ctx.hasFile(&mut this, path: &Bytes): Bool = this.fileIndex(path) < this.fName.len
+
+// SPEC-v3 §8.10: module directory names are `[a-z][a-z0-9_]*`
+partial fun isValidModName(nm: &Bytes): Bool {
+  if (nm.len == 0u64) { return false }
+  val c0 = nm[0]
+  if (c0 < 97u8 || c0 > 122u8) { return false }
+  for (i in 1u64 until nm.len) {
+    val c = nm[i]
+    val ok = (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8) || c == 95u8
+    if (!ok) { return false }
+  }
+  true
+}
+
+// does directory `dir` directly hold any `.clvr`/`.clv` source file?
+partial fun hasFlatSource(fs: &mut Fs, dir: &Bytes): Bool {
+  var k = 0u64
+  while (true) {
+    var nm = Bytes.zeros(1024u64)
+    val n = fs.entry(dir, k, nm)
+    if (n == FS_FAIL) { return false }
+    if (n <= 1024u64) {
+      nm.truncate(n)
+      if (endsWith(nm, b".clvr") || endsWith(nm, b".clv")) { return true }
+    }
+    k = k + 1u64
   }
   false
 }
 
-// add every `.clvr` file of directory `dir` (sorted) to package `pkg`; false when `dir` is
-// not readable
+// does `fileDir` lie at or below `pkgDir/src`? If so, append its module path to `outMod`
+partial fun modPathUnderSrc(pkgDir: &Bytes, fileDir: &Bytes, outMod: &mut Buf<U8>): Bool {
+  val srcDir = pathJoin(pkgDir, b"src")
+  if (bytesEq(fileDir, srcDir)) { return true }
+  if (fileDir.len > srcDir.len && bytesEqAt(fileDir, 0u64, srcDir) && fileDir[srcDir.len] == 47u8) {
+    for (i in srcDir.len + 1u64 until fileDir.len) { outMod.push(fileDir[i]) }
+    return true
+  }
+  false
+}
+
+// add every `.clvr`/`.clv` file of package `pkg` rooted at `dir` (flat or `src/` directory
+// modules, SPEC-v3 §8.10); false when `dir` is not readable
 partial fun Ctx.addPackageDir(&mut this, fs: &mut Fs, dir: &Bytes, pkg: U32, root: Bool): Bool {
+  val srcDir = pathJoin(dir, b"src")
+  if (!hasFlatSource(fs, dir) && fs.isDir(srcDir) != 0u64) {
+    var wDir = newSL()
+    var wMod = newSL()
+    wDir.add(srcDir)
+    wMod.add(Bytes())
+    var wi = 0u64
+    var any = false
+    while (wi < wDir.size()) {
+      val curDir = wDir.at(wi)
+      val curMod = wMod.at(wi)
+      val modSym = this.intern(curMod, 0u64, curMod.len)
+      var k = 0u64
+      while (true) {
+        var nm = Bytes.zeros(1024u64)
+        val n = fs.entry(curDir, k, nm)
+        if (n == FS_FAIL) { break }
+        any = true
+        if (n <= 1024u64) {
+          nm.truncate(n)
+          if (endsWith(nm, b".clvr") || endsWith(nm, b".clv")) {
+            val p = pathJoin(curDir, nm)
+            var fi = this.fileIndex(p)
+            if (fi == this.fName.len) {
+              if (!this.addFile(fs, p)) { return false }
+              fi = this.fPkg.len - 1u64
+            }
+            this.fPkg[fi] = pkg
+            this.fMod[fi] = modSym
+            this.fRoot[fi] = if (root) { 1u8 } else { 0u8 }
+          } else if (isValidModName(nm)) {
+            val sub = pathJoin(curDir, nm)
+            if (fs.isDir(sub) != 0u64 && !fileExists(fs, pathJoin(sub, b"clever.toml"))) {
+              wDir.add(sub)
+              val nextMod = if (curMod.len == 0u64) { slice(nm, 0u64, nm.len) } else { pathJoin(curMod, nm) }
+              wMod.add(nextMod)
+            }
+          }
+        }
+        k = k + 1u64
+      }
+      wi = wi + 1u64
+    }
+    return any
+  }
+  val emptyMod = this.internLit(b"")
   var k = 0u64
   var any = false
   while (true) {
@@ -319,12 +410,14 @@ partial fun Ctx.addPackageDir(&mut this, fs: &mut Fs, dir: &Bytes, pkg: U32, roo
       nm.truncate(n)
       if (endsWith(nm, b".clvr") || endsWith(nm, b".clv")) {
         val p = pathJoin(dir, nm)
-        if (!this.hasFile(p)) {
+        var fi = this.fileIndex(p)
+        if (fi == this.fName.len) {
           if (!this.addFile(fs, p)) { return false }
-          val f = this.fPkg.len - 1u64
-          this.fPkg[f] = pkg
-          this.fRoot[f] = if (root) { 1u8 } else { 0u8 }
+          fi = this.fPkg.len - 1u64
         }
+        this.fPkg[fi] = pkg
+        this.fMod[fi] = emptyMod
+        this.fRoot[fi] = if (root) { 1u8 } else { 0u8 }
       }
     }
     k = k + 1u64

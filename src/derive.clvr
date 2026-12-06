@@ -1314,6 +1314,7 @@ partial fun synthesize(c: &mut Ctx, fs: &mut Fs, preludeDir: &Bytes, prog: U32):
       c.addSource(b"<derive>", chunks[q])
       val nf = c.fPkg.len - 1u64
       c.fPkg[nf] = c.fPkg[files[q]]
+      c.fMod[nf] = c.fMod[files[q]]
     }
   }
   if (c.regs[R_NERR] != 0u64) { return prog }

@@ -556,19 +556,50 @@ partial fun readMan(fs: &mut Fs, dir: &Bytes): Man {
 // ---- content hashes --------------------------------------------------------------------------
 
 // the files of a package directory that its content hash covers: clever.toml and the .clvr
-// files (and the link objects), sorted
+// files (flat or under `src/`, SPEC-v3 §8.10) and the link objects, sorted
 partial fun pkgFiles(fs: &mut Fs, dir: &Bytes, objects: &SL): SL {
   var names = newSL()
-  var k = 0u64
-  while (true) {
-    var nm = Bytes.zeros(1024u64)
-    val n = fs.entry(dir, k, nm)
-    if (n == FS_FAIL) { break }
-    if (n <= 1024u64) {
-      nm.truncate(n)
-      if (endsWith(nm, b".clvr") || endsWith(nm, b".clv") || bytesEq(nm, b"clever.toml")) { names.add(nm) }
+  val srcDir = pathJoin(dir, b"src")
+  if (!hasFlatSource(fs, dir) && fs.isDir(srcDir) != 0u64) {
+    if (fileExists(fs, pathJoin(dir, b"clever.toml"))) { names.add(b"clever.toml") }
+    var wRel = newSL()
+    wRel.add(b"src")
+    var wi = 0u64
+    while (wi < wRel.size()) {
+      val rel = wRel.at(wi)
+      val curDir = pathJoin(dir, rel)
+      var k = 0u64
+      while (true) {
+        var nm = Bytes.zeros(1024u64)
+        val n = fs.entry(curDir, k, nm)
+        if (n == FS_FAIL) { break }
+        if (n <= 1024u64) {
+          nm.truncate(n)
+          if (endsWith(nm, b".clvr") || endsWith(nm, b".clv")) {
+            names.add(pathJoin(rel, nm))
+          } else if (isValidModName(nm)) {
+            val sub = pathJoin(curDir, nm)
+            if (fs.isDir(sub) != 0u64 && !fileExists(fs, pathJoin(sub, b"clever.toml"))) {
+              wRel.add(pathJoin(rel, nm))
+            }
+          }
+        }
+        k = k + 1u64
+      }
+      wi = wi + 1u64
     }
-    k = k + 1u64
+  } else {
+    var k = 0u64
+    while (true) {
+      var nm = Bytes.zeros(1024u64)
+      val n = fs.entry(dir, k, nm)
+      if (n == FS_FAIL) { break }
+      if (n <= 1024u64) {
+        nm.truncate(n)
+        if (endsWith(nm, b".clvr") || endsWith(nm, b".clv") || bytesEq(nm, b"clever.toml")) { names.add(nm) }
+      }
+      k = k + 1u64
+    }
   }
   for (i in 0u64 until objects.size()) { names.add(objects.at(i)) }
   // insertion sort by bytes
@@ -1536,23 +1567,22 @@ partial fun Ctx.addDepsMan(&mut this, fs: &mut Fs, owner: U32, dir: &Bytes, m: &
   }
 }
 
-// rename the package of the import statement starting at token `t` to `iso` (its last path
-// component gets the `__<hash8>` suffix)
+// rename the package prefix `base` of the import statement starting at token `t` to `iso`
+// (the last component of `base` gets the `__<hash8>` suffix; any module path after it stays)
 partial fun Ctx.renameImport(&mut this, t: U64, base: &Bytes, iso: &Bytes) {
   val n = this.tkKind.len
   var k = t + 1u64
   var idents = Buf<U64>()
-  var star = false
   while (k < n && this.tkKind[k] != TK_NL && this.tkKind[k] != TK_EOF) {
     if (this.tkKind[k] == TK_IDENT) { idents.push(k) }
     if (this.tkKind[k] == TK_DOT && k + 1u64 < n && this.tkKind[k + 1u64] != TK_IDENT) {
-      star = true
       k = n
     } else { k = k + 1u64 }
   }
-  val plen = if (star || idents.len < 2u64) idents.len else idents.len - 1u64
-  if (plen == 0u64) { return }
-  val last = idents[plen - 1u64]
+  var dots = 1u64
+  for (i in 0u64 until base.len) { if (base[i] == 46u8) { dots = dots + 1u64 } }
+  if (dots == 0u64 || dots > idents.len) { return }
+  val last = idents[dots - 1u64]
   var nm = Bytes()
   this.appendSym(nm, this.tkVal[last])
   nm.append(slice(iso, base.len, iso.len))
@@ -1619,6 +1649,52 @@ partial fun Ctx.exposure(&mut this, r: U32, types: &Buf<U32>, fnOut: &mut Buf<U3
   NONE
 }
 
+// does dotted path `q` equal `pref` or start with `pref.`?
+partial fun dottedHasPrefix(q: &Bytes, pref: &Bytes): Bool =
+  pref.len > 0u64 && q.len >= pref.len && bytesEqAt(q, 0u64, pref) && (q.len == pref.len || q[pref.len] == 46u8)
+
+// split import target `q` (which may include a module path `P.M`, SPEC-v3 §8.10) into its
+// external package symbol, or NONE when it refers to the current package `p` (`self` or own name)
+partial fun resolveImportPkg(c: &mut Ctx, p: U32, q: U32, deps: &Buf<U32>, alias: &Buf<U32>, stdSym: U32, stdDir: &Bytes): U32 {
+  var qn = Bytes()
+  c.appendSym(qn, q)
+  if (dottedHasPrefix(qn, b"self")) { return NONE }
+  val ownSym = c.pkName[p.toU64()]
+  if (ownSym != NONE) {
+    var ownBytes = Bytes()
+    c.appendSym(ownBytes, ownSym)
+    val ownBase = baseName(ownBytes)
+    if (dottedHasPrefix(qn, ownBytes) || dottedHasPrefix(qn, ownBase)) { return NONE }
+  }
+  // try progressively shorter dot-separated prefixes of `qn` (longest first)
+  var end = qn.len
+  while (end > 0u64) {
+    val cand = c.intern(qn, 0u64, end)
+    var k = 0u64
+    while (k < alias.len) {
+      if (alias[k] == p && alias[k + 1u64] == cand) { return cand }
+      k = k + 3u64
+    }
+    k = 0u64
+    while (k < deps.len) {
+      if (deps[k] == p && deps[k + 1u64] == cand) { return cand }
+      k = k + 3u64
+    }
+    for (x in 0u64 until c.pkName.len) {
+      if (c.pkName[x] == cand) { return cand }
+    }
+    if (cand == stdSym && stdDir.len > 0u64) { return cand }
+    var prev = end
+    var foundDot = false
+    while (prev > 0u64 && !foundDot) {
+      prev = prev - 1u64
+      if (qn[prev] == 46u8) { foundDot = true }
+    }
+    if (foundDot) { end = prev } else { end = 0u64 }
+  }
+  q
+}
+
 // find and add the packages of the build, resolving conflicts (see the top of this file)
 partial fun pkgLoad(c: &mut Ctx, fs: &mut Fs, stdDir: &Bytes, store: &Bytes) {
   if (c.fName.len == 0u64) { return }
@@ -1641,6 +1717,38 @@ partial fun pkgLoad(c: &mut Ctx, fs: &mut Fs, stdDir: &Bytes, store: &Bytes) {
     if (rm.flags[MAN_FOUND] == 1u64) {
       c.addDepsMan(fs, 0u32, dir0, rm, store, deps)
       if (c.fName.len == 1u64) { c.addPackageDir(fs, dir0, 0u32, true) }
+    } else {
+      // `src/` directory module layout: walk up to find `clever.toml` above `src/`
+      var d = pathDir(dir0)
+      var guard = 0u64
+      while (guard < 64u64) {
+        guard = guard + 1u64
+        val m = readMan(fs, d)
+        if (m.flags[MAN_FOUND] == 1u64) {
+          guard = 64u64
+          var mod0 = Bytes()
+          if (modPathUnderSrc(d, dir0, mod0)) {
+            rootDir = slice(d, 0u64, d.len)
+            val ds = c.intern(d, 0u64, d.len)
+            c.pkDir[0] = ds
+            rm = m
+            if (rm.err.len > 0u64) { c.errorAt(0u64, rm.err) }
+            c.addDepsMan(fs, 0u32, d, rm, store, deps)
+            for (fi in 0u64 until c.fName.len) {
+              var mf = Bytes()
+              if (modPathUnderSrc(d, pathDir(c.fileName(fi)), mf)) {
+                val ms = c.intern(mf, 0u64, mf.len)
+                c.fMod[fi] = ms
+              }
+            }
+            if (c.fName.len == 1u64) { c.addPackageDir(fs, d, 0u32, true) }
+          }
+        } else if (d.len == 0u64) {
+          guard = 64u64
+        } else {
+          d = pathDir(d)
+        }
+      }
     }
   } else if (imps.len > 0u64) {
     // the nearest manifest at or above the file's directory
@@ -1689,8 +1797,8 @@ partial fun pkgLoad(c: &mut Ctx, fs: &mut Fs, stdDir: &Bytes, store: &Bytes) {
     c.fileHeader(f, ps, ts)
     val p = c.fPkg[f]
     for (i in 0u64 until ps.len) {
-      val q = ps[i]
-      if (q != c.pkName[p.toU64()]) {
+      val q = resolveImportPkg(c, p, ps[i], deps, alias, stdSym, stdDir)
+      if (q != NONE && q != c.pkName[p.toU64()]) {
         var idx = NONE
         var k = 0u64
         while (k < alias.len) {

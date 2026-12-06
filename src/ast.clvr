@@ -104,6 +104,7 @@ const FL_ACTOR: U32 = 262144u32    // an `actor class`
 const FL_HW: U32 = 524288u32
 const FL_CAPMODEL: U32 = 268435456u32 // a `cap class` alias, and the record it models
 const FL_PARLOOP: U32 = 1048576u32 // a `par for` / `par(gpu) for` / `lanes for`       // a hardware intrinsic (`@hw`): takes and gives secrets
+const FL_PUBLIC: U32 = 2097152u32 // `public import` re-export (SPEC-v3 §8.10)
 const E_REDUCE: U8 = 36u8          // n0 index sym, n1 element sym, n2 source place, n3 body block, n4 grain expr | NONE
 const E_LOCKDEREF: U8 = 35u8       // n0 a handle (Locked / ActorRef / Atomic): its state, a place
 

@@ -123,10 +123,18 @@ uint64_t clever_fs_write(uint8_t *fs, uint64_t h, uint8_t *src, uint64_t n) {
   return n;
 }
 uint64_t clever_fs_close(uint8_t *fs, uint64_t h) { (void)fs; if (h == 0 || h > 64) return CLV_FAIL; clv_w_h[h - 1].file = 0; return 0; }
-uint64_t clever_fs_is_dir(uint8_t *fs, uint8_t *p, uint64_t n) { (void)fs; (void)p; (void)n; return 0; }
+uint64_t clever_fs_is_dir(uint8_t *fs, uint8_t *p, uint64_t n) {
+  (void)fs;
+  if (n == 0) return clv_w_nfiles > 0 ? 1 : 0;
+  for (int i = 0; i < clv_w_nfiles; i++) {
+    const char *q = clv_w_fs[i].path; uint64_t ql = strlen(q);
+    if (ql > n + 1 && memcmp(q, p, n) == 0 && q[n] == '/') return 1;
+  }
+  return 0;
+}
 uint64_t clever_fs_mkdir(uint8_t *fs, uint8_t *p, uint64_t n) { (void)fs; (void)p; (void)n; return 0; }
 uint64_t clever_fs_remove(uint8_t *fs, uint8_t *p, uint64_t n) { (void)fs; (void)p; (void)n; return CLV_FAIL; }
-/* the k-th entry (in byte order) of directory p: the files directly below it */
+/* the k-th entry (in byte order) of directory p: files and subdirectories directly below it */
 uint64_t clever_fs_entry(uint8_t *fs, uint8_t *p, uint64_t n, uint64_t k, uint8_t *name, uint64_t m) {
   (void)fs;
   const char *best = 0; uint64_t bestLen = 0; const char *prev = 0; uint64_t prevLen = 0;
@@ -134,10 +142,16 @@ uint64_t clever_fs_entry(uint8_t *fs, uint8_t *p, uint64_t n, uint64_t k, uint8_
     best = 0;
     for (int i = 0; i < clv_w_nfiles; i++) {
       const char *q = clv_w_fs[i].path; uint64_t ql = strlen(q);
-      if (ql <= n + 1 || memcmp(q, p, n) != 0 || q[n] != '/') continue;
-      const char *e = q + n + 1; uint64_t el = ql - n - 1;
-      int nested = 0; for (uint64_t t = 0; t < el; t++) if (e[t] == '/') nested = 1;
-      if (nested) continue;
+      const char *e; uint64_t el;
+      if (n == 0) {
+        if (ql == 0) continue;
+        e = q; el = ql;
+      } else {
+        if (ql <= n + 1 || memcmp(q, p, n) != 0 || q[n] != '/') continue;
+        e = q + n + 1; el = ql - n - 1;
+      }
+      for (uint64_t t = 0; t < el; t++) if (e[t] == '/') { el = t; break; }
+      if (el == 0) continue;
       if (prev) { /* strictly after prev */
         uint64_t mn = el < prevLen ? el : prevLen; int c = memcmp(e, prev, mn);
         if (c < 0 || (c == 0 && el <= prevLen)) continue;

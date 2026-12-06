@@ -46,6 +46,7 @@ data Ctx(
   val lst: Buf<U32>,
   val fTok: Buf<U32>,
   val fPkg: Buf<U32>,
+  val fMod: Buf<U32>,
   val fRoot: Buf<U8>,
   val pkName: Buf<U32>,
   val pkDir: Buf<U32>,
@@ -82,7 +83,7 @@ partial fun newCtx(): Ctx {
     Buf<U32>(), tab, Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U64>(), Buf<U64>(),
     Buf<U8>(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(),
     Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(),
-    Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>())
+    Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>())
 }
 
 // the `decreases (..)` measure of function `f`, or NONE

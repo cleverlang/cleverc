@@ -47,6 +47,8 @@ partial fun Ctx.addFile(&mut this, fs: &mut Fs, path: &Bytes): Bool {
   this.fEnd.push(stop.truncU32())
   this.fTok.push(this.tkKind.len.truncU32())
   this.fPkg.push(0u32)
+  val emptyMod = this.internLit(b"")
+  this.fMod.push(emptyMod)
   this.fRoot.push(1u8)
   lexRange(this, 64u64, start, stop, true)
   true

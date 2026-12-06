@@ -25,6 +25,8 @@ partial fun Ctx.addSource(&mut this, name: &Bytes, text: &Bytes) {
   this.fEnd.push(stop.truncU32())
   this.fTok.push(this.tkKind.len.truncU32())
   this.fPkg.push(0u32)
+  val emptyMod = this.internLit(b"")
+  this.fMod.push(emptyMod)
   this.fRoot.push(2u8)
   lexRange(this, 64u64, start, stop, true)
 }

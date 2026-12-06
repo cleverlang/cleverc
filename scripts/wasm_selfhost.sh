@@ -12,7 +12,7 @@ W=out/wasm
 wasm/build.sh
 T=$W/selftest; rm -rf "$T"; mkdir -p "$T/w" "$T/n"
 echo "node $(node --version), $(wc -c < $W/cleverc.wasm | tr -d ' ') bytes of wasm"
-CLEVERC_WASM_TIME=1 node wasm/run.mjs c src/*.clvr -o "$T/w/cleverc.c"
+CLEVERC_WASM_TIME=1 node wasm/run.mjs c src/main.clvr -o "$T/w/cleverc.c"
 cmp "$T/w/cleverc.c" "$W/cleverc.c" && echo "self: wasm C == native C ($(wc -c < "$W/cleverc.c" | tr -d ' ') bytes, sha256 $(shasum -a 256 "$W/cleverc.c" | cut -d' ' -f1))"
 n=0; same=0
 for t in vec_ops std_strings poly_stored gen_functor conc_parlet adt_rec_tree heap_map_tree sec_agg; do

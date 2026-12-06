@@ -31,20 +31,43 @@ const addFile = (f) => {
   const d = fs.readFileSync(f); const pb = enc(f);
   x.w_fs_put(put(pb), pb.length, put(d), d.length);
 };
+const addTree = (dir) => {
+  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return;
+  for (const e of fs.readdirSync(dir)) {
+    const p = path.join(dir, e);
+    const st = fs.statSync(p);
+    if (st.isDirectory()) {
+      if (e !== '.git' && e !== 'out' && e !== 'node_modules') addTree(p);
+    } else if (e.endsWith('.clvr') || e === 'clever.toml') {
+      addFile(p);
+    }
+  }
+};
 let outFile = null;
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   if (a === '-o') { outFile = argv[i + 1]; }
   else if (a === '--std' || a === '--prelude') {
-    // a library directory: every source file of it
-    const dir = argv[i + 1];
-    for (const e of fs.readdirSync(dir)) if (e.endsWith('.clvr') || e === 'clever.toml') addFile(path.join(dir, e));
+    // a library directory: every source file of it (including nested src/ modules)
+    addTree(argv[i + 1]);
   }
   else if (i > 0 && argv[i - 1] !== '-o' && argv[i - 1] !== '--std' && argv[i - 1] !== '--prelude') {
     addFile(a);
-    // a package directory (it has a clever.toml): its other files too
-    const dir = path.dirname(a);
-    if (fs.existsSync(path.join(dir, 'clever.toml'))) for (const e of fs.readdirSync(dir)) if (e.endsWith('.clvr') || e === 'clever.toml') addFile(path.join(dir, e));
+    // a package directory (clever.toml in dir or above src/): its files too
+    let dir = path.dirname(a);
+    let pkgRoot = null;
+    for (let depth = 0; depth < 8; depth++) {
+      if (fs.existsSync(path.join(dir, 'clever.toml'))) { pkgRoot = dir; break; }
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+    if (pkgRoot) {
+      addFile(path.join(pkgRoot, 'clever.toml'));
+      const srcDir = path.join(pkgRoot, 'src');
+      if (fs.existsSync(srcDir) && fs.statSync(srcDir).isDirectory()) addTree(srcDir);
+      else addTree(pkgRoot);
+    }
   }
   const ab = enc(a); x.w_arg(put(ab), ab.length);
 }

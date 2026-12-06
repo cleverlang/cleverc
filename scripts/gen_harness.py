@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""src/js/harness.js -> src/wir_harness.clvr (appendHarnessJs: the same text, line by line)."""
+"""src/js/harness.js -> src/wasm/wir_harness.clvr (appendHarnessJs: the same text, line by line)."""
 import os
 here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 js = open(os.path.join(here, 'src/js/harness.js')).read().split('\n')
@@ -12,4 +12,4 @@ for l in js:
     e = l.replace('\\', '\\\\').replace('"', '\\"')
     out.append('  out.append(b"%s\\n")' % e)
 out += ['}', '']
-open(os.path.join(here, 'src/wir_harness.clvr'), 'w').write('\n'.join(out))
+open(os.path.join(here, 'src/wasm/wir_harness.clvr'), 'w').write('\n'.join(out))

@@ -15,5 +15,5 @@ echo "== clever check (package cleverc)"
 "$CLEVER" check src/main.clvr
 echo "== clever prove src/laws.clvr"
 "$CLEVER" prove src/laws.clvr -o out/cleverc.proofs.json
-echo "== clever c --require-noabort ($(grep -c '@noabort(strict)' src/*.clvr | awk -F: '{s+=$2} END {print s}') @noabort(strict) functions)"
+echo "== clever c --require-noabort ($(grep -rn '@noabort(strict)' src/ | wc -l | tr -d ' ') @noabort(strict) functions)"
 "$CLEVER" c src/main.clvr --require-noabort -o out/noabort-check.c && echo "ok: no trap site survives in any @noabort(strict) function"

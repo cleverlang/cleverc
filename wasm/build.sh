@@ -9,8 +9,8 @@ cd "$here"
 CORE=${CLEVERC_CORE:-$here/out/stage2/cleverc-core}
 W=out/wasm
 rm -rf "$W"; mkdir -p "$W"
-srcs=""; for f in src/*.clvr; do srcs="$srcs $(printf '%s' "$here/$f" | sed 's|^/||')"; done
-(cd / && "$CORE" c $srcs -o "$(printf '%s' "$here/$W/cleverc.c" | sed 's|^/||')")
+entry=$(printf '%s' "$here/src/main.clvr" | sed 's|^/||')
+(cd / && "$CORE" c "$entry" -o "$(printf '%s' "$here/$W/cleverc.c" | sed 's|^/||')")
 clang --target=wasm32 -O2 -nostdlib -ffreestanding -fno-builtin -mbulk-memory -w \
   -I wasm/include -I "$W" -Wl,--no-entry -Wl,-z,stack-size=16777216 -Wl,--initial-memory=33554432 \
   -o "$W/cleverc.wasm" "$W/cleverc.c" "$W/clv_rt.c"

@@ -11,12 +11,12 @@ CC=${CC:-clang}
 CFLAGS=${CFLAGS:--O2}
 CFLAGS="$CFLAGS -ffp-contract=off"
 rel() { printf '%s' "$1" | sed 's|^/||'; }
-srcs=""; for f in src/*.clvr; do srcs="$srcs $(rel "$here/$f")"; done
+entry=$(rel "$here/src/main.clvr")
 stage() { # stage N using core $1
   n=$1; core=$2
   rm -rf "out/stage$n"; mkdir -p "out/stage$n/c" "out/stage$n/o"
   t0=$(date +%s.%N 2>/dev/null || date +%s)
-  (cd / && "$core" split $srcs -o "$(rel "$here/out/stage$n/c")/")
+  (cd / && "$core" split "$entry" -o "$(rel "$here/out/stage$n/c")/")
   for u in $(cat "out/stage$n/c/units.txt"); do
     echo "$CC $CFLAGS -std=gnu11 -w -I$RT -Iout/stage$n/c -c out/stage$n/c/$u -o out/stage$n/o/${u%.c}.o"
   done | tr '\n' '\0' | xargs -0 -n1 -P "$(nproc 2>/dev/null || sysctl -n hw.ncpu)" sh -c

@@ -1,5 +1,11 @@
 package cleverc
 
+import self.base.*
+import self.parse.*
+import self.pkg.*
+import self.check.*
+import self.emit.*
+
 // Laws about cleverc's own lexer / type-table helpers, proven by the Lean 4 trust root
 // (`clever prove src/main.clvr`, see scripts/prove.sh). They are total `fun`s (no loops), so
 // they are in the logic fragment; cleverc parses these declarations and skips them when

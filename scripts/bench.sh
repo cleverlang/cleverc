@@ -21,19 +21,19 @@ best() { # best wall time of N runs of "$@"
   echo "$b"
 }
 rel() { printf '%s' "$1" | sed 's|^/||'; }
-srcs=""; for f in src/*.clvr; do srcs="$srcs $(rel "$here/$f")"; done
-lines=$(cat src/*.clvr | wc -l | tr -d ' ')
-cfront() { (cd / && "$CORE" c $srcs -o "$(rel "$B/self.c")"); }
-csplit() { (cd / && "$CORE" split $srcs -o "$(rel "$B/split")/"); }
+srcs=$(rel "$here/src/main.clvr")
+lines=$(find src -name '*.clvr' -exec cat {} + | wc -l | tr -d ' ')
+cfront() { (cd / && "$CORE" c "$srcs" -o "$(rel "$B/self.c")"); }
+csplit() { (cd / && "$CORE" split "$srcs" -o "$(rel "$B/split")/"); }
 mkdir -p "$B/split"
 lfront() { "$CLEVER" c src/main.clvr -o "$B/lean.c"; }
 lexe() { "$CLEVER" c src/main.clvr --exe -o "$B/lean-exe"; }
-ledit() { t=$(now); perl -pi -e "s/unterminated block comment[^\"]*\"/unterminated block comment $t\"/" src/lex.clvr; lexe; }
-cbuild() { CLEVERC_CORE=$CORE "$here/bin/cleverc" build src/*.clvr -o "$B/cleverc-exe"; }
+ledit() { t=$(now); perl -pi -e "s/unterminated block comment[^\"]*\"/unterminated block comment $t\"/" src/parse/lex.clvr; lexe; }
+cbuild() { CLEVERC_CORE=$CORE "$here/bin/cleverc" build src/main.clvr -o "$B/cleverc-exe"; }
 cbuild_cold() { rm -rf "$B/cache"; CLEVERC_CACHE=$B/cache cbuild; }
 cbuild_warm() { CLEVERC_CACHE=$B/cache cbuild; }
 echo "load average at start: $(sysctl -n vm.loadavg)"
-echo "machine: $(sysctl -n machdep.cpu.brand_string), $(sysctl -n hw.ncpu) cores; cleverc source: $lines lines in $(ls src/*.clvr | wc -l | tr -d ' ') files"
+echo "machine: $(sysctl -n machdep.cpu.brand_string), $(sysctl -n hw.ncpu) cores; cleverc source: $lines lines in $(find src -name '*.clvr' | wc -l | tr -d ' ') files"
 echo
 echo "## 1. cleverc compiling itself"
 a=$(best cfront); b=$(best lfront)
@@ -46,11 +46,11 @@ cbuild_warm >/dev/null 2>&1
 a=$(best cbuild_warm)
 echo "  native exe, no-op rebuild    cleverc ${a}s   (every unit's .o from the content cache)"
 # a one-line code edit in one file (an error message of the lexer): its unit recompiles
-cp src/lex.clvr "$B/lex.bak"
-edit() { t=$(now); perl -pi -e "s/unterminated block comment[^\"]*\"/unterminated block comment $t\"/" src/lex.clvr; cbuild_warm; }
+cp src/parse/lex.clvr "$B/lex.bak"
+edit() { t=$(now); perl -pi -e "s/unterminated block comment[^\"]*\"/unterminated block comment $t\"/" src/parse/lex.clvr; cbuild_warm; }
 a=$(best edit)
 b=$(best ledit)
-cp "$B/lex.bak" src/lex.clvr
+cp "$B/lex.bak" src/parse/lex.clvr
 echo "  native exe, 1-line edit      cleverc ${a}s   Lean clever ${b}s   speedup $(perl -e "printf '%.1f', $b / $a")x"
 echo
 echo "## 2. the differential test programs that pass (receipts/cases_stage2.txt)"
@@ -96,7 +96,7 @@ j_lobj() { j_lfront && clang -O2 -w -c "$B/json-l.c" -o "$B/json-l.o"; }
 a=$(best j_cobj); b=$(best j_lobj)
 echo "  clever-json .clvr -> .o (clang -O2) cleverc ${a}s   Lean clever ${b}s   speedup $(perl -e "printf '%.1f', $b / $a")x"
 if [ -f out/wasm/cleverc.wasm ] && command -v node >/dev/null; then
-  w_self() { node "$here/wasm/run.mjs" c src/*.clvr -o "$B/wasm-self.c"; }
+  w_self() { node "$here/wasm/run.mjs" c src/main.clvr -o "$B/wasm-self.c"; }
   a=$(best w_self)
   echo
   echo "## 4. cleverc as WebAssembly (node $(node --version)): cleverc itself, .clvr -> C   ${a}s (node start included)"

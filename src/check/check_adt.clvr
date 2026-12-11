@@ -730,7 +730,7 @@ partial fun adtEqOperands(c: &mut Ctx, e: &mut Em, k: &Ck, n: U32) {
     typeName(c, e, 100u64, m, t)
     m.append(b": add `@derive(Eq)` to its declaration")
     c.errorNode(n, m)
-  } else if (tk == K_DATA && !userEq && declAttr(c, e.ta(t), b"derive") == NONE.toU64() && isHeap(c, e, 100u64, t)) {
+  } else if (tk == K_DATA && !userEq && !derivesTrait(c, e.ta(t), b"Eq") && isHeap(c, e, 100u64, t)) {
     heapEqFields(c, e, k, t, c.a1(n), 8u64)
   }
 }
@@ -769,8 +769,9 @@ partial fun heapEqFields(c: &mut Ctx, e: &mut Em, k: &Ck, t: U32, at: U32, depth
       }
       if (fk == K_DATA && isHeap(c, e, 100u64, ft)) {
         val hd = c.a0(e.ta(ft))
-        val ue = tabGet(e.symFun, c.memberSym(hd, c.internLit(b"eq"))) != NONE
-        if (!ue && declAttr(c, e.ta(ft), b"derive") == NONE.toU64() && heapEqFields(c, e, k, ft, at, depth - 1u64)) { return true }
+        val eqs = c.internLit(b"eq")
+        val ue = tabGet(e.symFun, c.memberSym(hd, eqs)) != NONE
+        if (!ue && !derivesTrait(c, e.ta(ft), b"Eq") && heapEqFields(c, e, k, ft, at, depth - 1u64)) { return true }
       }
     }
   }

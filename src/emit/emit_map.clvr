@@ -74,9 +74,11 @@ partial fun ensureCmp(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32) decreases
   val k = e.tk(t)
   // the program's `impl Ord`: through its `compare` (maps, sets and `<` follow the written order)
   var uc = NONE
-  if (k == K_DATA || k == K_ENUM) {
-    val f = tabGet(e.symFun, c.memberSym(c.a0(e.ta(t)), c.internLit(b"compare")))
-    if (f != NONE && c.a4(f) != NONE && c.listLen(c.a2(f)) == 2u64) { uc = f }
+  if ((k == K_DATA || k == K_ENUM) && !derivesTrait(c, e.ta(t), b"Ord")) {
+    val cs = c.internLit(b"compare")
+    val f = tabGet(e.symFun, c.memberSym(c.a0(e.ta(t)), cs))
+    val fr = if (f == NONE) NONE else c.a3(f)
+    if (f != NONE && c.a4(f) != NONE && c.listLen(c.a2(f)) == 2u64 && fr != NONE && c.kindOf(fr) == T_NAMED && c.symIs(c.a0(fr), b"Ordering")) { uc = f }
   }
   val ordSym = c.internLit(b"Ordering")
   val oed = tabGet(e.symEnum, ordSym)

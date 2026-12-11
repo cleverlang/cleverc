@@ -780,7 +780,10 @@ partial fun implRules(c: &mut Ctx, e: &mut Em, k: &Ck, prog: U32, im: U32, idx: 
     return
   }
   val td = traitDecl(c, prog, tr)
-  if (td == NONE) { return }
+  if (td == NONE) {
+    preludeImplSigs(c, im, tr, h)
+    return
+  }
   // members against the trait
   val tms = c.a1(td)
   val ims = c.a2(im)
@@ -921,6 +924,50 @@ partial fun implRules(c: &mut Ctx, e: &mut Em, k: &Ck, prog: U32, im: U32, idx: 
 }
 
 // the signature of a member (parameters after `this`, and the result) as text, `This` -> `h`
+// `impl Eq` / `impl Ord` of the prelude: `eq(&this, other: &T): Bool`, `compare(&this, other: &T):
+// Ordering` (Elab.lean: "`m` of `impl Tr for T` has the signature ..; trait `Tr` declares ..")
+partial fun preludeImplSigs(c: &mut Ctx, im: U32, tr: U32, h: U32) {
+  val isEq = c.symIs(tr, b"Eq")
+  val isOrd = c.symIs(tr, b"Ord")
+  if (!isEq && !isOrd) { return }
+  val want = if (isEq) b"Bool" else b"Ordering"
+  val ims = c.a2(im)
+  for (i in 0u64 until c.listLen(ims)) {
+    val f = c.listAt(ims, i)
+    if ((isEq && c.symIs(c.a0(f), b"eq")) || (isOrd && c.symIs(c.a0(f), b"compare"))) {
+      val rt = c.a3(f)
+      val okRet = rt != NONE && c.kindOf(rt) == T_NAMED && c.symIs(c.a0(rt), want)
+      if (!okRet || c.listLen(c.a2(f)) != 2u64) {
+        var m = Bytes()
+        msgSym(c, m, c.a0(f))
+        m.append(b" of ")
+        appendImplName(c, m, im)
+        m.append(b" has the signature (")
+        val ps = c.a2(f)
+        for (j in 0u64 until c.listLen(ps)) {
+          val p = c.listAt(ps, j)
+          if (j > 0u64) { m.append(b", ") }
+          if (c.a1(p) == 1u32) { m.append(b"&") }
+          if (c.a1(p) == 2u32) { m.append(b"&mut ") }
+          if (c.a0(p) == S_this) { c.appendSym(m, h) } else { typeTextThis(c, c.a2(p), h, m, 16u64) }
+        }
+        m.append(b"): ")
+        if (rt == NONE) { m.append(b"Unit") } else { typeTextThis(c, rt, h, m, 16u64) }
+        m.append(b"; trait `")
+        c.appendSym(m, tr)
+        m.append(b"` declares (&")
+        c.appendSym(m, h)
+        m.append(b", &")
+        c.appendSym(m, h)
+        m.append(b"): ")
+        m.append(want)
+        c.errorNode(f, m)
+        return
+      }
+    }
+  }
+}
+
 partial fun sigText(c: &Ctx, f: U32, h: U32, out: &mut Buf<U8>) {
   out.append(b"(")
   val ps = c.a2(f)
@@ -1219,6 +1266,21 @@ partial fun sliceIs(t: &Bytes, a: U64, b: U64, s: &Bytes): Bool {
 }
 
 // does the declaration derive or implement trait `tr` (by name)?
+// does declaration `dn` derive trait `tr` (`@derive(.., Tr, ..)`)?
+partial fun derivesTrait(c: &Ctx, dn: U32, tr: &Bytes): Bool {
+  val p = declAttr(c, dn, b"derive")
+  if (p == NONE.toU64()) { return false }
+  var t = Bytes()
+  attrArg(c, p, t)
+  var ss = Buf<U64>()
+  var es = Buf<U64>()
+  deriveItems(t, ss, es)
+  for (i in 0u64 until ss.len) {
+    if (sliceIs(t, ss[i], es[i], tr)) { return true }
+  }
+  false
+}
+
 partial fun hasTrait(c: &Ctx, k: &Ck, dn: U32, tr: &Bytes): Bool {
   val p = declAttr(c, dn, b"derive")
   if (p != NONE.toU64()) {

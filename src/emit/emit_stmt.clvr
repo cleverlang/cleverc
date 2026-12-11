@@ -657,6 +657,7 @@ partial fun xLet(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U3
     out.append(v)
     out.append(b";\n")
     e.declLocal(name, t, mode)
+    e.setLocalTn(if (c.a1(s) != NONE) c.a1(s) else genericTn(c, e, c.a2(s), 8u64))
     return TY_UNIT
   }
   val lsec = secOf(c, e, d - 1u64, c.a2(s))
@@ -674,6 +675,7 @@ partial fun xLet(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U3
     c.errorNode(c.a2(s), m)
   }
   val cid = e.declLocal(name, t, mode)
+  e.setLocalTn(if (c.a1(s) != NONE) c.a1(s) else genericTn(c, e, c.a2(s), 8u64))
   if (c.a1(s) != NONE) {
     val dsec = secOfType(c, e, c.a1(s), 16u64)
     if (!typeHasParam(c, e, c.a1(s), 16u64)) {

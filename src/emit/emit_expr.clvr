@@ -383,23 +383,57 @@ partial fun xInt(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, neg: Bool, 
   t
 }
 
-// is `x` a parameter whose declared type is a type parameter of the function being emitted?
-partial fun tparamTyped(c: &Ctx, e: &Em, x: U32): Bool {
-  if (c.kindOf(x) != E_IDENT) { return false }
-  val fi = e.regs[X_CURFI]
-  if (fi >= e.fiNode.len) { return false }
-  val decl = e.fiNode[fi]
-  val tps = c.a5(decl)
-  if (tps == NONE || c.listLen(tps) == 0u64) { return false }
-  val ps = c.a2(decl)
-  for (i in 0u64 until c.listLen(ps)) {
-    val p = c.listAt(ps, i)
-    val pt = c.a2(p)
-    if (c.a0(p) == c.a0(x) && pt != NONE && c.kindOf(pt) == T_NAMED) {
-      for (j in 0u64 until c.listLen(tps)) {
-        if (c.a0(c.listAt(tps, j)) == c.a0(pt)) { return true }
+// the declared type node of expression `x` before substitution, where it follows from the
+// declarations: a local's, a record field's (its type arguments put in), an element's
+partial fun genericTn(c: &Ctx, e: &Em, x: U32, depth: U64): U32 decreases (depth) {
+  if (depth == 0u64 || x == NONE) { return NONE }
+  val k = c.kindOf(x)
+  if (k == E_IDENT) {
+    val li = e.findLocal(c.a0(x))
+    return if (li == NONE.toU64()) NONE else e.localTn(li)
+  }
+  if (k == E_INDEX) {
+    val rt = genericTn(c, e, c.a0(x), depth - 1u64)
+    if (rt == NONE) { return NONE }
+    if (c.kindOf(rt) == T_ARRAY) { return c.a0(rt) }
+    if (c.kindOf(rt) == T_APP && c.listLen(c.a1(rt)) == 1u64) { return c.listAt(c.a1(rt), 0u64) }
+    return NONE
+  }
+  if (k == E_FIELD) {
+    val rt = genericTn(c, e, c.a0(x), depth - 1u64)
+    if (rt == NONE || (c.kindOf(rt) != T_APP && c.kindOf(rt) != T_NAMED)) { return NONE }
+    val dd = tabGet(e.symData, c.a0(rt))
+    if (dd == NONE) { return NONE }
+    val fs = c.a1(dd)
+    for (i in 0u64 until c.listLen(fs)) {
+      val fd = c.listAt(fs, i)
+      if (c.a0(fd) == c.a1(x)) {
+        val ft = c.a1(fd)
+        // a field of the record's type parameter `U`: the receiver's type argument for it
+        val tps = c.a5(dd)
+        if (ft != NONE && c.kindOf(ft) == T_NAMED && tps != NONE && c.kindOf(rt) == T_APP) {
+          for (j in 0u64 until c.listLen(tps)) {
+            if (c.a0(c.listAt(tps, j)) == c.a0(ft) && j < c.listLen(c.a1(rt))) { return c.listAt(c.a1(rt), j) }
+          }
+        }
+        return ft
       }
     }
+    return NONE
+  }
+  NONE
+}
+
+// is `x`'s declared type (before substitution) a type parameter of the function being emitted?
+partial fun tparamTyped(c: &Ctx, e: &Em, x: U32): Bool {
+  val fi = e.regs[X_CURFI]
+  if (fi >= e.fiNode.len) { return false }
+  val tps = c.a5(e.fiNode[fi])
+  if (tps == NONE || c.listLen(tps) == 0u64) { return false }
+  val tn = genericTn(c, e, x, 8u64)
+  if (tn == NONE || c.kindOf(tn) != T_NAMED) { return false }
+  for (j in 0u64 until c.listLen(tps)) {
+    if (c.a0(c.listAt(tps, j)) == c.a0(tn)) { return true }
   }
   false
 }

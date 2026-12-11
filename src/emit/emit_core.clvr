@@ -20,8 +20,17 @@ partial fun Em.pushScope(&mut this) {
   this.castMark.push(this.castSym.len)
 }
 
+// the declared type node (before substitution) of the local declared last
+partial fun Em.setLocalTn(&mut this, tn: U32) {
+  while (this.lTn.len < this.lSym.len) { this.lTn.push(NONE) }
+  if (this.lSym.len > 0u64) { this.lTn[this.lSym.len - 1u64] = tn }
+}
+
+partial fun Em.localTn(&this, li: U64): U32 = if (li < this.lTn.len) this.lTn[li] else NONE
+
 partial fun Em.popScope(&mut this) {
   val m = this.lMark[this.lMark.len - 1u64]
+  if (this.lTn.len > m) { this.lTn.truncate(m) }
   this.lMark.pop()
   while (this.lSym.len > m) {
     this.lSym.pop()

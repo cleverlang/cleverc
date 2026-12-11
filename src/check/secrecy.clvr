@@ -420,7 +420,9 @@ partial fun isReservedIntrinsic(c: &Ctx, s: U32): Bool =
   c.symIs(s, b"shuffle2") || c.symIs(s, b"interleave3") || c.symIs(s, b"interleave4") ||
   c.symIs(s, b"deinterleave3") || c.symIs(s, b"deinterleave4") || c.symIs(s, b"mulWideLo") ||
   c.symIs(s, b"mulWideHi") || c.symIs(s, b"mulHiDbl") || c.symIs(s, b"mulHiDblRound") || c.symIs(s, b"countBits") ||
-  c.symIs(s, b"lowHalf") || c.symIs(s, b"highHalf")
+  c.symIs(s, b"lowHalf") || c.symIs(s, b"highHalf") || c.symIs(s, b"mla") || c.symIs(s, b"mls") ||
+  c.symIs(s, b"mulLane") || c.symIs(s, b"mlaLane") || c.symIs(s, b"mlsLane") || c.symIs(s, b"mulHiDblRoundLane") ||
+  c.symIs(s, b"mulWideSLo") || c.symIs(s, b"mulWideSHi") || c.symIs(s, b"mlaWideSLo") || c.symIs(s, b"mlaWideSHi")
 
 // does the type node mention `Vec<..>` / a tuple type (at any depth)?
 partial fun typeMentions(c: &Ctx, tn: U32, vec: Bool, depth: U64): Bool decreases (depth) {

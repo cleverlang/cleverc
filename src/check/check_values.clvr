@@ -269,7 +269,52 @@ partial fun isOnceFnType(c: &Ctx, tn: U32): Bool {
   j > 0u64 && c.tk(j - 1u64) == TK_IDENT && c.symIs(c.tv(j - 1u64), b"once")
 }
 
+// the first token of declaration `f`, its modifiers included (`export fun`, `  inline fun`)
+partial fun declStartTok(c: &Ctx, f: U32): U64 {
+  var t = c.tokOf(f)
+  while (t > 0u64 && c.tk(t - 1u64) == TK_IDENT && isModifierWord(c, c.tv(t - 1u64))) { t = t - 1u64 }
+  t
+}
+
+partial fun isModifierWord(c: &Ctx, s: U32): Bool =
+  c.symIs(s, b"export") || c.symIs(s, b"extern") || c.symIs(s, b"inline") || c.symIs(s, b"partial") ||
+  c.symIs(s, b"const") || c.symIs(s, b"operator") || c.symIs(s, b"suspend") || c.symIs(s, b"private") ||
+  c.symIs(s, b"pure") || c.symIs(s, b"unsafe") || c.symIs(s, b"internal") || c.symIs(s, b"kernel") ||
+  c.symIs(s, b"comptime") || c.symIs(s, b"native")
+
+// a function with a function-typed parameter is a template (Elab.lean checkTemplate)
+partial fun templateRules(c: &mut Ctx, f: U32): Bool {
+  val ps = c.a2(f)
+  var tpl = false
+  for (i in 0u64 until c.listLen(ps)) {
+    val tn = c.a2(c.listAt(ps, i))
+    if (tn != NONE && c.kindOf(tn) == T_FN) { tpl = true }
+  }
+  if (!tpl) { return false }
+  val bad = FL_EXPORT | FL_EXTERN | FL_CONST | FL_NATIVE | FL_INLINE | FL_SUSPEND | FL_OPERATOR | FL_PARTIAL
+  if ((c.flags(f) & bad) != 0u32) {
+    var m = Bytes()
+    m.append(b"`")
+    c.appendSym(m, c.a0(f))
+    m.append(b"` takes a function, so it is a template (SPEC-v3 §3.5): only its copies at the call sites exist, and it cannot be `export`, `extern`, `const`, `inline`, `partial`, `suspend`, `kernel`, `comptime`, a macro or an operator")
+    c.errorTok(declStartTok(c, f), m)
+    return true
+  }
+  if (c.a3(f) == NONE && c.a4(f) != NONE && c.kindOf(c.a4(f)) != E_BLOCK) {
+    var m = Bytes()
+    m.append(b"template `")
+    c.appendSym(m, c.a0(f))
+    m.append(b"`: declare its result type (`fun ")
+    c.appendSym(m, c.a0(f))
+    m.append(b"(..): T = ..`)")
+    c.errorTok(declStartTok(c, f), m)
+    return true
+  }
+  false
+}
+
 partial fun funValueRules(c: &mut Ctx, e: &mut Em, k: &Ck, f: U32) {
+  if (templateRules(c, f)) { return }
   val ps = c.a2(f)
   for (i in 0u64 until c.listLen(ps)) {
     val p = c.listAt(ps, i)

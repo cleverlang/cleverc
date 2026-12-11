@@ -228,9 +228,14 @@ partial fun pType(c: &mut Ctx, d: U64): U32 decreases (d) {
   // `T.(A) -> R`, `Box<T>.(..) -> R`, `M.T.(..) -> R`, `T?.(..) -> R` (`?.` one token): an
   // owned receiver
   if (c.peekK() == TK_QDOT && c.tk(c.regs[R_POS] + 1u64) == TK_LPAREN && c.kindOf(t) != T_FN) {
-    t = pRecvFnTail(c, d - 1u64, rj, c.node(T_OPT, c.regs[R_POS], t, NONE, NONE), 0u32)
+    val ot = c.node(T_OPT, c.regs[R_POS], t, NONE, NONE)
+    t = pRecvFnTail(c, d - 1u64, rj, ot, 0u32)
   } else if (c.peekK() == TK_DOT && c.tk(c.regs[R_POS] + 1u64) == TK_LPAREN && c.kindOf(t) != T_FN) {
     t = pRecvFnTail(c, d - 1u64, rj, t, 0u32)
+  }
+  if (rj != j && c.kindOf(t) != T_FN && c.regs[R_NERR] == 0u64) {
+    c.perr(j, b"`once` must be followed by a function type `(..) -> R`")
+    return t
   }
   if (c.kindOf(t) == T_FN && c.a3(t) == 1u32 && ok == 0u64 && c.regs[R_NERR] == 0u64) {
     c.perr(j, b"a stored function cannot have a receiver: `(&mut T).(..) -> R` is only the type of a template parameter")
@@ -328,8 +333,12 @@ partial fun pTypeBase(c: &mut Ctx, d: U64): U32 decreases (d) {
     }
     c.expect(TK_RPAREN, b"`)`")
     c.setIgn(old)
-    if (items.len == 1u64 && c.peekK() == TK_DOT && c.tk(c.regs[R_POS] + 1u64) == TK_LPAREN) {
+    if (c.peekK() == TK_DOT && c.tk(c.regs[R_POS] + 1u64) == TK_LPAREN) {
       // `(&mut T).(A) -> R`: a receiver function type
+      if (items.len != 1u64) {
+        c.perr(j, b"a receiver function type takes exactly one receiver before `.(..)`: `(&mut T).(A) -> R`")
+        return NONE
+      }
       return pRecvFnTail(c, d - 1u64, j, items[0u64], modes[0u64])
     }
     if (c.peekK() == TK_ARROW) {
@@ -1633,6 +1642,7 @@ partial fun pField(c: &mut Ctx, d: U64): U32 {
     c.bump()
     priv = FL_PRIVATE
   }
+  if (c.atIdent(S_var)) { priv = priv | FL_VARFIELD }
   if (c.atIdent(S_val) || c.atIdent(S_var)) { c.bump() }
   else { c.perr(c.regs[R_POS], b"expected a record field (`val name: T`)") }
   val name = c.expectIdent(b"a field name")

@@ -27,6 +27,20 @@ partial fun checkAdt(c: &mut Ctx, e: &mut Em, k: &mut Ck) {
         adtFieldDefaults(c, e, dn, c.a1(v))
       }
     } else if (dk == D_DATA) {
+      // a plain record's fields are `val` (locked and actor classes hold `var` state)
+      if ((c.flags(dn) & (FL_LOCKED | FL_ACTOR)) == 0u32) {
+        for (j in 0u64 until c.listLen(c.a1(dn))) {
+          val f = c.listAt(c.a1(dn), j)
+          if ((c.flags(f) & FL_VARFIELD) != 0u32) {
+            var m = Bytes()
+            m.append(b"field `")
+            c.appendSym(m, c.a0(f))
+            m.append(b"`: `var` fields are not supported in v0 (fields are `val`)")
+            c.errorNode(f, m)
+            break
+          }
+        }
+      }
       adtDataCycle(c, e, dn)
       if (c.tv(c.tokOf(dn)) == S_value && c.listLen(c.a1(dn)) != 1u64) {
         var m = Bytes()
@@ -245,6 +259,16 @@ partial fun reprMax(c: &Ctx, tn: U32, lo: &mut U64): U64 {
 
 partial fun adtDiscriminants(c: &mut Ctx, dn: U32) {
   val vs = c.a1(dn)
+  var nd = 0u64
+  for (i in 0u64 until c.listLen(vs)) { if (c.a2(c.listAt(vs, i)) != NONE) { nd = nd + 1u64 } }
+  if (nd > 0u64 && nd != c.listLen(vs)) {
+    var m = Bytes()
+    m.append(b"`enum ")
+    c.appendSym(m, c.a0(dn))
+    m.append(b"`: give a discriminant to every variant or to none")
+    c.errorTok(declStartTok(c, dn), m)
+    return
+  }
   val repr = c.a2(dn)
   var lo = 0u64
   val max = reprMax(c, repr, lo)

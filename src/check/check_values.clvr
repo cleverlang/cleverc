@@ -1187,6 +1187,9 @@ partial fun assignTouchesRoot(c: &mut Ctx, e: &mut Em, k: &Ck, n: U32): Bool {
   }
   else if ((c.kindOf(bnd) == S_VAL || c.kindOf(bnd) == S_VAR) && c.a2(bnd) != NONE) { rt = quietType(c, e, 1000u64, c.a2(bnd), NONE) }
   if (rt == TY_ERR || !isHeap(c, e, 100u64, rt)) { return false }
+  // a borrowed `Bytes` parameter is a byte view, not a heap variable
+  if (c.kindOf(bnd) == P_PARAM && c.a1(bnd) != 0u32 && tn != NONE && c.kindOf(tn) == T_NAMED &&
+      (c.symIs(c.a0(tn), b"Bytes") || c.symIs(c.a0(tn), b"String"))) { return false }
   val h = e.headSym(c, rt)
   var ns = Buf<U32>()
   subtree(c, c.a2(n), ns)

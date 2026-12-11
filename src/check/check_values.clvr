@@ -274,6 +274,15 @@ partial fun funValueRules(c: &mut Ctx, e: &mut Em, k: &Ck, f: U32) {
   for (i in 0u64 until c.listLen(ps)) {
     val p = c.listAt(ps, i)
     val tn = c.a2(p)
+    // a function parameter is owned and has no default (Elab.lean)
+    if (tn != NONE && c.kindOf(tn) == T_FN && c.a1(p) == 0u32 && c.a3(p) != NONE) {
+      var m = Bytes()
+      m.append(b"function parameter `")
+      c.appendSym(m, c.a0(p))
+      m.append(b"` cannot have a default value")
+      c.errorNode(p, m)
+      return
+    }
     if (tn != NONE && c.kindOf(tn) == T_APP && c.a0(tn) == S_Slice && c.a1(p) == 0u32) {
       c.errorNode(p, b"a slice parameter is a borrow: write `&Slice<T>` or `&mut Slice<T>`")
       return
@@ -926,6 +935,43 @@ partial fun intName(m: &mut Buf<U8>, t: U32) {
   appendU64(m, intBits(t))
 }
 
+// a method taking `&mut this` whose receiver local `x` a lambda argument uses: "`x` is passed
+// as `&mut` to `m` and modified by another argument of the same call"
+partial fun recvLentToLambda(c: &mut Ctx, e: &mut Em, k: &Ck, n: U32, rt: U32): Bool {
+  val recv = c.a0(n)
+  val args = c.a2(n)
+  val h = e.headSym(c, rt)
+  if (h == NONE) { return false }
+  val f = e.memberFun(c, h, c.a1(n))
+  if (f == NONE || c.listLen(c.a2(f)) == 0u64) { return false }
+  val p0 = c.listAt(c.a2(f), 0u64)
+  if (c.a0(p0) != S_this || c.a1(p0) != 2u32) { return false }
+  val r = placeRoot(c, recv, 16u64)
+  if (r == NONE || e.findLocal(r) == NONE.toU64() || e.tk(e.lTy[e.findLocal(r)]) == K_FN) { return false }
+  val bnd = bindingNode(c, k, recv, r)
+  for (j in 0u64 until c.listLen(args)) {
+    val bj = c.listAt(args, j)
+    val bx = if (c.kindOf(bj) == A_ARG) c.a1(bj) else bj
+    if (c.kindOf(bx) == E_LAMBDA) {
+      var ns = Buf<U32>()
+      subtree(c, bx, ns)
+      for (z in 0u64 until ns.len) {
+        val y = ns[z]
+        if (c.kindOf(y) == E_IDENT && c.a0(y) == r && bindingNode(c, k, y, r) == bnd) {
+          var m = Bytes()
+          msgSym(c, m, r)
+          m.append(b" is passed as `&mut` to ")
+          msgSym(c, m, c.a0(f))
+          m.append(b" and modified by another argument of the same call")
+          c.errorNode(recv, m)
+          return true
+        }
+      }
+    }
+  }
+  false
+}
+
 partial fun methodValueRules(c: &mut Ctx, e: &mut Em, k: &Ck, n: U32) {
   val m0 = c.a1(n)
   val recv = c.a0(n)
@@ -936,6 +982,8 @@ partial fun methodValueRules(c: &mut Ctx, e: &mut Em, k: &Ck, n: U32) {
   }
   val rt = quietType(c, e, 1000u64, recv, NONE)
   if (rt == TY_ERR || rt == TY_NEVER) { return }
+  // `x.m { .. x .. }` with `m(&mut this, ..)`: the lambda must not touch `x`
+  if (recvLentToLambda(c, e, k, n, rt)) { return }
   if ((c.symIs(m0, b"encode") || c.symIs(m0, b"decode")) && (isIntTy(rt) || rt == TY_BOOL) && !genericRecv(c, k, recv) && codecUserImpl(c, k, rt)) {
     var m = Bytes()
     msgSym(c, m, m0)

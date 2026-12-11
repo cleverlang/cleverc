@@ -101,6 +101,11 @@ partial fun xMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mu
     val qd = tabGet(e.symData, ms)
     if (qd != NONE && tpv == NONE) { return xRecord(c, e, d - 1u64, n, qd, args, want, out) }
     var f = e.memberFun(c, stn, m)
+    // `T.m()` names the static member when an extension of that name takes `this`
+    if (f != NONE && c.listLen(c.a2(f)) > 0u64 && c.a0(c.listAt(c.a2(f), 0u64)) == S_this) {
+      val sf = tabGet(e.symFun, c.symJoin(ms, 33u8, S_This))
+      if (sf != NONE) { f = sf }
+    }
     // `Bytes` is `Buf<U8>`: the static members of `Buf<T>`'s impls apply
     if (f == NONE && stn == S_Bytes) { f = e.memberFun(c, S_Buf, m) }
     if (f != NONE && tabGet(e.symConst, tn) == NONE) {

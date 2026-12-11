@@ -75,6 +75,7 @@ const R_MCONSTS: U64 = 10u64  // the member constants of the last `pMembers` (a 
 const R_HEAPLIM: U64 = 11u64   // `@limits(heap = ..)` in bytes, 0 = the default 64 MiB
 const R_TCSTD: U64 = 12u64     // 1: `--std` names the toolchain's std, which replaces any `std` in [deps]
 const R_XDECLS: U64 = 13u64    // declarations a `pDecl` adds beyond its result (the methods of an inherent `impl`): a list, 0 = none
+const R_RECVOK: U64 = 14u64    // 1: the type being parsed is a parameter's, so it may be a receiver function type
 const R_COUNT: U64 = 16u64
 
 partial fun newCtx(): Ctx {

@@ -98,7 +98,8 @@ const X_HASOPS: U64 = 19u64    // the program declares an `operator fun`
 const X_MARKER: U64 = 20u64    // the marker of the trait family in effect (`Codec<Scale>`: Scale), NONE
 const X_MOVE: U64 = 21u64     // the node an owned use moves out of its local instead of sharing
 const X_NOC: U64 = 22u64       // 1: keep no emitted C (`check` reads none; it only needs the checks the emitter makes)
-const X_COUNT: U64 = 23u64
+const X_RECVLAM: U64 = 23u64  // 1: the lambda being emitted is the argument of a receiver function parameter
+const X_COUNT: U64 = 24u64
 
 // local modes
 const LM_VAL: U8 = 0u8       // an immutable local (C variable)
@@ -320,6 +321,13 @@ partial fun Em.addFun(&mut this, c: &mut Ctx, f: U32) {
     if (head != NONE) {
       val ms = c.memberSym(head, c.a0(f))
       tabSet(this.symFun, ms, f)
+      // a static member (no `this`) also under `T.m!`: `T.m()` still finds it when an
+      // extension `fun T.m(&this)` takes the plain name
+      val ps = c.a2(f)
+      if (c.listLen(ps) == 0u64 || c.a0(c.listAt(ps, 0u64)) != S_this) {
+        val sk = c.symJoin(ms, 33u8, S_This)
+        if (tabGet(this.symFun, sk) == NONE) { tabSet(this.symFun, sk, f) }
+      }
     }
   }
 }

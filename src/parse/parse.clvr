@@ -213,12 +213,85 @@ partial fun Ctx.looksTypeArgs(&this, j: U64): Bool {
 // ---- types -----------------------------------------------------------------------------------
 
 partial fun pType(c: &mut Ctx, d: U64): U32 decreases (d) {
+  // a receiver function type is only the type of a function parameter (R_RECVOK, set by pParam)
+  val ok = c.regs[R_RECVOK]
+  c.regs[R_RECVOK] = 0u64
+  val j = c.regs[R_POS]
+  // the receiver function's token follows `once` (isOnceFnType reads the token before it)
+  val rj = if (c.tk(j) == TK_IDENT && c.symIs(c.tv(j), b"once")) j + 1u64 else j
   var t = pTypeBase(c, d - 1u64)
   while (c.peekK() == TK_QUESTION) {
-    val j = c.bump()
-    t = c.node(T_OPT, j, t, NONE, NONE)
+    val q = c.bump()
+    t = c.node(T_OPT, q, t, NONE, NONE)
+  }
+  // `T.(A) -> R`, `Box<T>.(..) -> R`, `M.T.(..) -> R`, `T?.(..) -> R` (`?.` one token): an
+  // owned receiver
+  if (c.peekK() == TK_QDOT && c.tk(c.regs[R_POS] + 1u64) == TK_LPAREN && c.kindOf(t) != T_FN) {
+    t = pRecvFnTail(c, d - 1u64, rj, c.node(T_OPT, c.regs[R_POS], t, NONE, NONE), 0u32)
+  } else if (c.peekK() == TK_DOT && c.tk(c.regs[R_POS] + 1u64) == TK_LPAREN && c.kindOf(t) != T_FN) {
+    t = pRecvFnTail(c, d - 1u64, rj, t, 0u32)
+  }
+  if (c.kindOf(t) == T_FN && c.a3(t) == 1u32 && ok == 0u64 && c.regs[R_NERR] == 0u64) {
+    c.perr(j, b"a stored function cannot have a receiver: `(&mut T).(..) -> R` is only the type of a template parameter")
   }
   t
+}
+
+// "a borrowed receiver in a function type needs parentheses: write `(&mut T).(..) -> R`" at token
+// `aj` (the `&`); the receiver's text runs from token `tj` to `dj` (the `.`), the rest to here
+partial fun missingRecvParens(c: &mut Ctx, aj: U64, md: U32, tj: U64, dj: U64, prefix: &Bytes) {
+  var m = Bytes()
+  m.append(b"a borrowed receiver in a function type needs parentheses: write `")
+  m.append(prefix)
+  m.append(if (md == 2u32) b"(&mut " else b"(&")
+  val s0 = c.tkStart[tj].toU64()
+  val s1 = c.tkStart[dj].toU64()
+  for (i in s0 until s1) { m.push(c.src[i]) }
+  while (m.len > 0u64 && m[m.len - 1u64] == 32u8) { m.pop() }
+  m.append(b")")
+  val e0 = s1
+  val e1 = if (c.regs[R_POS] < c.tkStart.len) c.tkStart[c.regs[R_POS]].toU64() else c.src.len
+  var rest = Bytes()
+  for (i in e0 until e1) { rest.push(c.src[i]) }
+  while (rest.len > 0u64 && (rest[rest.len - 1u64] == 32u8 || rest[rest.len - 1u64] == 10u8 || rest[rest.len - 1u64] == 44u8 || rest[rest.len - 1u64] == 41u8)) { rest.pop() }
+  m.append(rest)
+  m.append(b"`")
+  c.perr(aj, m)
+}
+
+// `.(A, &B) -> R` after the receiver type `recv` (borrowed as `mode`): a function type whose
+// first parameter is the receiver (n3 = 1)
+partial fun pRecvFnTail(c: &mut Ctx, d: U64, j: U64, recv: U32, mode: U32): U32 decreases (d) {
+  c.bump()
+  c.expect(TK_LPAREN, b"`(`")
+  val old = c.setIgn(1u64)
+  var items = Buf<U32>()
+  var modes = Buf<U32>()
+  items.push(recv)
+  modes.push(mode)
+  while (c.peekK() != TK_RPAREN && c.peekK() != TK_EOF && c.regs[R_NERR] == 0u64) {
+    var md = 0u32
+    if (c.peekK() == TK_AMP) {
+      c.bump()
+      md = 1u32
+      if (c.atIdent(S_mut)) {
+        c.bump()
+        md = 2u32
+      }
+    }
+    modes.push(md)
+    items.push(pType(c, d - 1u64))
+    if (c.peekK() == TK_COMMA) { c.bump() }
+  }
+  c.expect(TK_RPAREN, b"`)`")
+  c.setIgn(old)
+  c.expect(TK_ARROW, b"`->` and the result type of the receiver function")
+  val r = pType(c, d - 1u64)
+  val l = c.makeList(items)
+  val ml = c.makeList(modes)
+  val n = c.node(T_FN, j, l, r, ml)
+  c.setN3(n, 1u32)
+  n
 }
 
 partial fun pTypeArg(c: &mut Ctx, d: U64): U32 decreases (d) {
@@ -254,6 +327,10 @@ partial fun pTypeBase(c: &mut Ctx, d: U64): U32 decreases (d) {
     }
     c.expect(TK_RPAREN, b"`)`")
     c.setIgn(old)
+    if (items.len == 1u64 && c.peekK() == TK_DOT && c.tk(c.regs[R_POS] + 1u64) == TK_LPAREN) {
+      // `(&mut T).(A) -> R`: a receiver function type
+      return pRecvFnTail(c, d - 1u64, j, items[0u64], modes[0u64])
+    }
     if (c.peekK() == TK_ARROW) {
       c.bump()
       val r = pType(c, d - 1u64)
@@ -269,6 +346,26 @@ partial fun pTypeBase(c: &mut Ctx, d: U64): U32 decreases (d) {
   val onceSym = c.internLit(b"once")
   if (k == TK_IDENT && c.peekV() == onceSym) {
     c.bump()
+    if (c.peekK() == TK_AMP) {
+      // `once &mut T.() -> R`: a borrowed receiver written without its parentheses
+      val aj = c.regs[R_POS]
+      c.bump()
+      var md = 1u32
+      if (c.atIdent(S_mut)) {
+        c.bump()
+        md = 2u32
+      }
+      val tj = c.regs[R_POS]
+      val t = pTypeBase(c, d - 1u64)
+      if (c.peekK() == TK_DOT && c.tk(c.regs[R_POS] + 1u64) == TK_LPAREN) {
+        val dj = c.regs[R_POS]
+        val f = pRecvFnTail(c, d - 1u64, aj, t, md)
+        missingRecvParens(c, aj, md, tj, dj, b"once ")
+        return f
+      }
+      c.perr(aj, b"expected a type")
+      return t
+    }
     return pTypeBase(c, d - 1u64)
   }
   val name = c.expectIdent(b"a type")
@@ -1191,6 +1288,7 @@ partial fun pParam(c: &mut Ctx, d: U64): U32 {
   val name = c.expectIdent(b"a parameter name")
   c.expect(TK_COLON, b"`:` and a type after the parameter")
   var mode = 0u32
+  val aj = c.regs[R_POS]
   if (c.peekK() == TK_AMP) {
     c.bump()
     mode = 1u32
@@ -1199,7 +1297,22 @@ partial fun pParam(c: &mut Ctx, d: U64): U32 {
       mode = 2u32
     }
   }
+  val tj = c.regs[R_POS]
+  c.regs[R_RECVOK] = 1u64
   val ty = pType(c, d - 1u64)
+  if (mode != 0u32 && c.kindOf(ty) == T_FN && c.a3(ty) == 1u32 && c.regs[R_NERR] == 0u64) {
+    // `&mut Ui.() -> R`: the `.` after the receiver
+    var dj = tj
+    var depth = 0u64
+    while (dj < c.regs[R_POS]) {
+      val k2 = c.tk(dj)
+      if (k2 == TK_LT || k2 == TK_LPAREN) { depth = depth + 1u64 }
+      if ((k2 == TK_GT || k2 == TK_RPAREN) && depth > 0u64) { depth = depth - 1u64 }
+      if (depth == 0u64 && k2 == TK_DOT && c.tk(dj + 1u64) == TK_LPAREN) { break }
+      dj = dj + 1u64
+    }
+    missingRecvParens(c, aj, mode, tj, dj, b"")
+  }
   var def = NONE
   if (c.peekK() == TK_ASSIGN) {
     c.bump()

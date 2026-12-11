@@ -91,7 +91,53 @@ partial fun xLambda(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, escapes:
   val ps = c.a0(n)
   val np = e.fnArity(want)
   val itSym = c.internLit(b"it")
-  if (ps != NONE && c.listLen(ps) != np) {
+  // the argument of a receiver function parameter: its first parameter is `this`, and `it`
+  // stands for a single other one
+  val rnode = if (e.regs[X_RECVLAM] != 0u64) (e.regs[X_RECVLAM] - 1u64).truncU32() else NONE
+  e.regs[X_RECVLAM] = 0u64
+  val off = if (rnode != NONE && np > 0u64) 1u64 else 0u64
+  if (off == 1u64) {
+    val rest = np - 1u64
+    if (ps == NONE && rest >= 2u64) {
+      var m = Bytes()
+      m.append(b"a lambda for a receiver function ")
+      appendRecvFnType(c, m, rnode)
+      m.append(b" names its ")
+      appendU64(m, rest)
+      m.append(b" parameters: `{ ")
+      for (q in 0u64 until rest) {
+        if (q > 0u64) { m.append(b", ") }
+        m.push(97u8 + q.truncU8())
+      }
+      m.append(b" -> .. }`")
+      c.errorNode(n, m)
+      return TY_ERR
+    }
+    if (ps != NONE) {
+      // the parameter names follow `{`, separated by `,`
+      var k = c.skipNlFrom(c.tokOf(n) + 1u64)
+      for (q in 0u64 until c.listLen(ps)) {
+        if (c.listAt(ps, q) == S_this) {
+          c.errorTok(k, b"cannot name a lambda parameter `this`: `this` is already bound to the receiver")
+          return TY_ERR
+        }
+        k = c.skipNlFrom(k + 2u64)
+      }
+    }
+    if (ps != NONE && c.listLen(ps) != rest) {
+      var m = Bytes()
+      m.append(b"this lambda takes ")
+      appendU64(m, c.listLen(ps))
+      m.append(b" parameter(s), but a receiver function ")
+      appendRecvFnType(c, m, rnode)
+      m.append(b" takes ")
+      appendU64(m, rest)
+      m.append(b" (besides `this`)")
+      c.errorNode(n, m)
+      return TY_ERR
+    }
+  }
+  if (off == 0u64 && ps != NONE && c.listLen(ps) != np) {
     var m = Bytes()
     m.append(b"this lambda takes ")
     appendU64(m, c.listLen(ps))
@@ -111,7 +157,7 @@ partial fun xLambda(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, escapes:
   for (i in 0u64 until np) {
     val pt = e.fnParam(want, i)
     val mode = e.fnMode(want, i)
-    val s = if (ps != NONE) c.listAt(ps, i) else itSym
+    val s = if (off == 1u64 && i == 0u64) S_this else if (ps != NONE) c.listAt(ps, i - off) else itSym
     if (e.isVoid(pt)) {
       e.declLocal(s, pt, LM_VAL)
     } else {
@@ -168,6 +214,24 @@ partial fun xLambda(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, escapes:
   out.append(b"}))")
   e.setPlace(false)
   want
+}
+
+// a receiver function type as written: `(&mut T).(A, B) -> R`
+partial fun appendRecvFnType(c: &Ctx, m: &mut Buf<U8>, tn: U32) {
+  val l = c.a0(tn)
+  val ml = c.a2(tn)
+  val md0 = if (ml != NONE && c.listLen(ml) > 0u64) c.listAt(ml, 0u64) else 0u32
+  m.append(if (md0 == 2u32) b"(&mut " else if (md0 == 1u32) b"(&" else b"(")
+  appendTypeNode(c, m, c.listAt(l, 0u64), 16u64)
+  m.append(b").(")
+  for (i in 1u64 until c.listLen(l)) {
+    if (i > 1u64) { m.append(b", ") }
+    val md = if (ml != NONE && i < c.listLen(ml)) c.listAt(ml, i) else 0u32
+    if (md == 2u32) { m.append(b"&mut ") } else if (md == 1u32) { m.append(b"&") }
+    appendTypeNode(c, m, c.listAt(l, i), 16u64)
+  }
+  m.append(b") -> ")
+  appendTypeNode(c, m, c.a1(tn), 16u64)
 }
 
 // the named function `decl` as a value of function type `want` (NONE: its own type)

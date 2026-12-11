@@ -723,6 +723,20 @@ partial fun xAssign1(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>)
   val target = c.a0(s)
   val op = c.a1(s).truncU8()
   val value = c.a2(s)
+  // a field of `this` is read bare (`x`), but written only as `this.x = ..` (Elab.lean: an
+  // assignment's target name is a variable)
+  if (c.kindOf(target) == E_IDENT && e.findLocal(c.a0(target)) == NONE.toU64() && e.findLocal(S_this) != NONE.toU64()) {
+    val tt0 = e.lTy[e.findLocal(S_this)]
+    if (e.tk(tt0) == K_DATA && (c.flags(e.ta(tt0)) & (FL_LOCKED | FL_ACTOR)) == 0u32 &&
+        c.fieldIndex(e.fieldsOf(c, tt0, 0u64), c.a0(target)) != NONE.toU64()) {
+      var m = Bytes()
+      m.append(b"unknown variable `")
+      c.appendSym(m, c.a0(target))
+      m.append(b"`")
+      c.errorNode(target, m)
+      return TY_ERR
+    }
+  }
   val gotA = secOf(c, e, d - 1u64, value)
   val wantA = placeSec(c, e, d - 1u64, target)
   secFlow(c, s, gotA, wantA, b"secret value stored into public memory or a variable declared public")
@@ -925,7 +939,14 @@ partial fun xFor(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U3
 partial fun xForIn(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U32 decreases (d) {
   val loopTmp0 = e.regs[X_TMP]
   val vars = c.a0(s)
-  val src0 = c.a1(s)
+  var src0 = c.a1(s)
+  // `for (x in codepoints())` in a `this` scope: `this.codepoints()`
+  if (c.kindOf(src0) == E_CALL && tabGet(e.symFun, c.a0(src0)) == NONE && e.findLocal(c.a0(src0)) == NONE.toU64() &&
+      e.findLocal(S_this) != NONE.toU64() && thisHasMethod(c, e, d - 1u64, c.a0(src0))) {
+    val tn = c.node(E_IDENT, c.tokOf(src0), S_this, NONE, NONE)
+    src0 = c.node(E_METHOD, c.tokOf(src0), tn, c.a0(src0), c.a1(src0))
+    c.n1[s.toU64()] = src0
+  }
   if (c.kindOf(src0) == E_METHOD && c.symIs(c.a1(src0), b"codepoints") && c.listLen(c.a2(src0)) == 0u64 && c.listLen(vars) == 1u64) {
     return xCodepoints(c, e, d - 1u64, s, out)
   }

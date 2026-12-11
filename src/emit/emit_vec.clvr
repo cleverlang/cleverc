@@ -1212,7 +1212,7 @@ partial fun xVecIntrinsic(c: &mut Ctx, e: &mut Em, d: U64, n: U32, s: U32, args:
       if (vecOperand(c, e, d - 1u64, c.a1(c.listAt(args, 2u64)), t0, pre, cc) == TY_ERR) { return TY_ERR }
     }
     var ly = Bytes()
-    ly.append(if (isMulAcc) cc else b)
+    if (isMulAcc) { ly.append(cc) } else { ly.append(b) }
     ly.append(b".l[")
     if (indexed) {
       val i = laneIndex(c, e, d - 1u64, c.a1(c.listAt(args, arity)), cnt)

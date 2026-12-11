@@ -1890,7 +1890,8 @@ partial fun pInherentImpl(c: &mut Ctx, d: U64, tps: U32) {
     if (f != NONE) { ms.push(f) }
   }
   c.setIgn(old)
-  c.regs[R_XDECLS] = c.makeList(ms).toU64()
+  val ml = c.makeList(ms)
+  c.regs[R_XDECLS] = ml.toU64()
 }
 
 // `impl [<T>] Trait[<A>] for Type { members }`

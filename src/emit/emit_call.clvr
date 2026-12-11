@@ -1457,6 +1457,12 @@ partial fun xIntrinsic(c: &mut Ctx, e: &mut Em, d: U64, n: U32, s: U32, args: U3
       out.append(b"0")
       return TY_ERR
     }
+    if (c.symIs(s, b"arena") && na == 1u64) {
+      // `arena { body }` (SPEC-v3 §2.6) needs the arena allocator of the reference's runtime
+      c.errorNode(n, b"not implemented yet: `arena { .. }` (scoped arenas, SPEC-v3 §2.6)")
+      out.append(b"0")
+      return TY_ERR
+    }
     var m = Bytes()
     m.append(b"unknown function `")
     c.appendSym(m, s)

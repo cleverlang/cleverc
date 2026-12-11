@@ -251,7 +251,7 @@ partial fun emitInstance(c: &mut Ctx, e: &mut Em, d: U64, fi: U32) {
   e.regs[X_FRAME] = 0u64
   for (li in lbase until e.lSym.len) {
     val lm = e.lMode[li]
-    e.regs[X_FRAME] = e.regs[X_FRAME] + (if (lm == LM_REF || lm == LM_MUT) 8u64 else frameSlot(c, e, d - 1u64, e.lTy[li]))
+    if (lm == LM_REF || lm == LM_MUT) { e.regs[X_FRAME] = e.regs[X_FRAME] + 8u64 } else { frameBinding(c, e, e.lTy[li]) }
   }
   var proto = Bytes()
   proto.append(sig)
@@ -308,7 +308,7 @@ partial fun emitInstance(c: &mut Ctx, e: &mut Em, d: U64, fi: U32) {
   e.tpPop(mark)
   e.regs[X_SELFTY] = savedSelf
   while (e.fiFrame.len <= fi.toU64()) { e.fiFrame.push(0u64) }
-  e.fiFrame[fi.toU64()] = 32u64 + alignUpTo(e.regs[X_FRAME], 16u64)
+  e.fiFrame[fi.toU64()] = e.regs[X_FRAME]
   e.fiStart[fi.toU64()] = e.cFuns.len
   if (e.regs[X_NOC] == 0u64) { e.cFuns.append(body) }
   e.fiEnd[fi.toU64()] = e.cFuns.len
@@ -1249,9 +1249,17 @@ partial fun cachedBuf(c: &Ctx, e: &Em, n: U32): U32 {
 
 // ---- the abstract stack limit (SPEC-v3 §2.5; the reference's Core/StackCost, Flow/StackLimit) --
 
+// a binding of type `t` in the frame of the instance being emitted: sized after emission
+// (`stackLimits`), outside the emitter's recursion
+partial fun frameBinding(c: &Ctx, e: &mut Em, t: U32) {
+  if (c.regs[R_STKLIM] == 0u64) { return }
+  e.frFi.push(e.regs[X_CURFI].truncU32())
+  e.frTy.push(t)
+}
+
 // the bytes a binding of type `t` takes in the abstract frame
 partial fun frameSlot(c: &mut Ctx, e: &mut Em, d: U64, t: U32): U64 decreases (d) {
-  if (t == TY_ERR || t == TY_NEVER || d < 2u64 || c.regs[R_STKLIM] == 0u64) { return 0u64 }
+  if (t == TY_ERR || t == TY_NEVER || d < 2u64) { return 0u64 }
   if (t >= TY_FIXED && e.tk(t) == K_TUPLE) {
     var s = 0u64
     val l = e.ta(t)
@@ -1299,6 +1307,16 @@ partial fun stackLimits(c: &mut Ctx, e: &mut Em, start: &Buf<U64>, adj: &Buf<U32
   val n = e.fiNode.len
   val none = 0xFFFFFFFFFFFFFFFFu64
   val lim = c.regs[R_STKLIM]
+  // the frames: 32 + alignUp(the bindings, 16)
+  while (e.fiFrame.len < n) { e.fiFrame.push(0u64) }
+  for (q in 0u64 until e.frFi.len) {
+    val f = e.frFi[q].toU64()
+    if (f < n) {
+      val sz = frameSlot(c, e, 1000u64, e.frTy[q])
+      e.fiFrame[f] = e.fiFrame[f] + sz
+    }
+  }
+  for (i in 0u64 until n) { e.fiFrame[i] = 32u64 + alignUpTo(e.fiFrame[i], 16u64) }
   var memo = Buf<U64>()
   var nxt = Buf<U64>()
   for (i in 0u64 until n) {
@@ -1333,6 +1351,52 @@ partial fun stackLimits(c: &mut Ctx, e: &mut Em, start: &Buf<U64>, adj: &Buf<U32
             }
           }
         }
+      }
+    }
+  }
+  if (c.regs[R_NERR] != 0u64) { return }
+  // shapes the count does not follow yet (the reference's StackCost.unsupported)
+  var anyRec = false
+  for (i in 0u64 until n) { if (rec[i] == 1u8) { anyRec = true } }
+  if (anyRec) {
+    // a `suspend` function that reaches a recursive instance: its task starts a new count
+    var reach = Buf<U8>()
+    for (i in 0u64 until n) { reach.push(rec[i]) }
+    var changed = true
+    var fuel = n + 1u64
+    while (changed && fuel > 0u64) {
+      changed = false
+      fuel = fuel - 1u64
+      for (v in 0u64 until n) {
+        if (reach[v] == 0u8) {
+          for (q in start[v] until start[v + 1u64]) {
+            if (reach[adj[q].toU64()] == 1u8 && reach[v] == 0u8) {
+              reach[v] = 1u8
+              changed = true
+            }
+          }
+        }
+      }
+    }
+    for (i in 0u64 until n) {
+      val decl = e.fiNode[i]
+      if (reach[i] == 1u8 && (c.flags(decl) & FL_SUSPEND) != 0u32 && c.regs[R_NERR] == 0u64) {
+        var m = Bytes()
+        m.append(b"not implemented yet: `@limits(stack = ..)` where the task or `suspend` function `")
+        c.appendSym(m, c.a0(decl))
+        m.append(b"` reaches a recursive function (SPEC-v3 §2.5)")
+        c.errorTok(declStartTok(c, decl), m)
+      }
+    }
+    // actors and locked classes: their bodies run on other threads
+    val prog = c.regs[R_PROG].truncU32()
+    for (i in 0u64 until c.listLen(prog)) {
+      val dn = c.listAt(prog, i)
+      if (c.kindOf(dn) == D_DATA && (c.flags(dn) & (FL_LOCKED | FL_ACTOR)) != 0u32 && c.regs[R_NERR] == 0u64) {
+        // at the class's first method, as the reference reports it
+        val ms = c.a2(dn)
+        val msg = b"not implemented yet: `@limits(stack = ..)` in a program with recursion and actors or locked classes (SPEC-v3 §2.5)"
+        if (ms != NONE && c.listLen(ms) > 0u64) { c.errorTok(declStartTok(c, c.listAt(ms, 0u64)), msg) } else { c.errorNode(dn, msg) }
       }
     }
   }

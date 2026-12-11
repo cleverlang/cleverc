@@ -72,6 +72,8 @@ data Em(
   val viewCid: Buf<U32>,
   val cacheMut: Buf<U32>,
   val fiFrame: Buf<U64>,  // per instance: its abstract frame in bytes (`@limits(stack = ..)`)
+  val frFi: Buf<U32>,     // the typed bindings of the frames: instance, type (sized after emission)
+  val frTy: Buf<U32>,
   val rg: Rg
 )
 
@@ -119,7 +121,7 @@ partial fun newEm(): Em {
     Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(),
     Buf<U64>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(),
     Buf<U64>(), Buf<U32>(), Buf<U32>(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(),
-    Buf<U32>(), Buf<U64>(), Buf<U64>(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U64>(), newRg())
+    Buf<U32>(), Buf<U64>(), Buf<U64>(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), newRg())
 }
 
 // ---- symbol-indexed tables -------------------------------------------------------------------

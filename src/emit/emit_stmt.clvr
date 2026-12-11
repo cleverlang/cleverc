@@ -353,7 +353,7 @@ partial fun xStmt(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U
   if (k == S_VAL || k == S_VAR) {
     val lt = xLet(c, e, d - 1u64, s, out)
     val li = e.findLocal(c.a0(s))
-    if (li != NONE.toU64()) { e.regs[X_FRAME] = e.regs[X_FRAME] + frameSlot(c, e, d - 1u64, e.lTy[li]) }
+    if (li != NONE.toU64()) { frameBinding(c, e, e.lTy[li]) }
     return lt
   }
   if (k == S_ASSIGN) { return xAssign(c, e, d - 1u64, s, out) }
@@ -465,13 +465,16 @@ partial fun xStmt(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U
       if (c.a4(s) != NONE) {
         val oq = c.regs[R_QUIET]
         c.regs[R_QUIET] = 1u64
-        vt = resolveType(c, e, 1000u64, c.a4(s))
+        vt = resolveType(c, e, d - 1u64, c.a4(s))
         c.regs[R_QUIET] = oq
       } else {
-        vt = quietType(c, e, 1000u64, c.a1(s), NONE)
+        vt = quietType(c, e, d - 1u64, c.a1(s), NONE)
       }
       e.regs[X_FRAME] = e.regs[X_FRAME] + (if (isIntTy(vt)) intBits(vt) / 8u64 else 8u64)
-    } else if (k == S_CHUNKS) {
+    } else if (k == S_FORIN && c.regs[R_STKLIM] != 0u64) {
+      // the reference lowers `for (x in b)` to a counted loop: its index
+      e.regs[X_FRAME] = e.regs[X_FRAME] + 8u64
+    } else if (k == S_CHUNKS && c.regs[R_STKLIM] != 0u64) {
       e.regs[X_FRAME] = e.regs[X_FRAME] + 8u64 + 8u64 * c.listLen(c.a1(s))
     }
     val rr = if (pf) TY_UNIT else if (k == S_FOR) xFor(c, e, d - 1u64, s, out) else if (k == S_FORIN) xForIn(c, e, d - 1u64, s, out) else xChunks(c, e, d - 1u64, s, out)
@@ -488,7 +491,7 @@ partial fun xStmt(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U
       val nm = c.listAt(ns, i)
       if (nm != NONE) {
         val li = e.findLocal(nm)
-        if (li != NONE.toU64()) { e.regs[X_FRAME] = e.regs[X_FRAME] + frameSlot(c, e, d - 1u64, e.lTy[li]) }
+        if (li != NONE.toU64()) { frameBinding(c, e, e.lTy[li]) }
       }
     }
     return vt
@@ -1087,6 +1090,7 @@ partial fun xForIn(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): 
       if (vi == 0u64) { src2.append(b".f0") } else { src2.append(b".f1") }
     }
     val cid = e.declLocal(name, vt, LM_VAL)
+    frameBinding(c, e, vt)
     if (anySec(secOf(c, e, d - 1u64, srcN))) { e.setLastSec(SEC_LEAF) }
     if (!e.isVoid(vt)) {
       declC(c, e, d - 1u64, out, vt, cid, name)

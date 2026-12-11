@@ -1284,15 +1284,56 @@ partial fun pTypeArgsSkip(c: &mut Ctx, d: U64) {
 }
 
 // a function after its modifiers (at `fun`); `recvName` for members of a data/enum body
-partial fun pFun(c: &mut Ctx, d: U64, flags: U32, recvName: U32): U32 {
+partial fun pFun(c: &mut Ctx, d: U64, flags: U32, recvName: U32): U32 = pFunR(c, d, flags, recvName, NONE, NONE)
+
+// `fun ..` with, for a method of an inherent `impl Head { .. }`, the receiver type `recvTy`
+// and the impl's type parameters `implTps` (a list or NONE) placed before the method's own
+partial fun pFunR(c: &mut Ctx, d: U64, flags: U32, recvName: U32, recvTy: U32, implTps: U32): U32 {
   val j = c.regs[R_POS]
   if (!c.atIdent(S_fun)) { c.perr(j, b"expected `fun`") }
   c.bump()
-  val tps = pTypeParams(c, d - 1u64)
+  var tps = pTypeParams(c, d - 1u64)
   val nj = c.regs[R_POS]
   var name = c.expectIdent(b"a function name")
   var recv = NONE
-  if (c.peekK() == TK_LT) {
+  if (recvTy != NONE) {
+    if (c.peekK() == TK_LT || c.peekK() == TK_DOT) {
+      var m = Bytes()
+      m.append(b"inside `")
+      c.appendSym(m, name)
+      m.append(b"`'s body or `impl ")
+      c.appendSym(m, name)
+      m.append(b"`, write `fun m(..)` without repeating `")
+      c.appendSym(m, name)
+      m.append(b".`")
+      c.perr(nj, m)
+      return NONE
+    }
+    recv = recvTy
+    if (implTps != NONE) {
+      var all = Buf<U32>()
+      for (i in 0u64 until c.listLen(implTps)) { all.push(c.listAt(implTps, i)) }
+      if (tps != NONE) {
+        for (i in 0u64 until c.listLen(tps)) {
+          val tp = c.listAt(tps, i)
+          for (k in 0u64 until c.listLen(implTps)) {
+            if (c.a0(c.listAt(implTps, k)) == c.a0(tp)) {
+              var m = Bytes()
+              m.append(b"method `")
+              c.appendSym(m, name)
+              m.append(b"` redeclares type parameter `")
+              c.appendSym(m, c.a0(tp))
+              m.append(b"` from `impl`")
+              c.perr(c.tokOf(tp), m)
+              return NONE
+            }
+          }
+          all.push(tp)
+        }
+      }
+      tps = c.makeList(all)
+    }
+  } else if (c.peekK() == TK_LT) {
     // `fun Box<T>.m(..)`: a receiver type with arguments
     c.setPos(nj)
     recv = pType(c, d - 1u64)
@@ -1305,7 +1346,13 @@ partial fun pFun(c: &mut Ctx, d: U64, flags: U32, recvName: U32): U32 {
   } else if (recvName != NONE) {
     recv = c.node(T_NAMED, nj, recvName, NONE, NONE)
   }
+  val pj = c.regs[R_POS]
   val params = pParams(c, d - 1u64)
+  if (recvTy != NONE && c.regs[R_NERR] == 0u64 && (c.listLen(params) == 0u64 || c.a0(c.listAt(params, 0u64)) != S_this)) {
+    c.perr(if (c.listLen(params) == 0u64) pj + 1u64 else c.tokOf(c.listAt(params, 0u64)),
+      b"the first parameter of a member is the receiver `this`, `&this` or `&mut this`")
+    return NONE
+  }
   var ret = NONE
   val rp = c.pastNl()
   if (c.tk(rp) == TK_COLON) {
@@ -1771,10 +1818,89 @@ partial fun pTrait(c: &mut Ctx, d: U64): U32 {
   n
 }
 
+// is the `impl` head at the current token inherent (`impl Head { .. }`, a type then `{`)
+// rather than `impl Trait for Head`? `for` or `{` outside brackets decides
+partial fun implIsInherent(c: &Ctx): Bool {
+  var q = c.regs[R_POS]
+  var depth = 0u64
+  while (q < c.tkKind.len) {
+    val k = c.tk(q)
+    if (k == TK_EOF) { return false }
+    if (k == TK_LT || k == TK_LPAREN || k == TK_LBRACKET) { depth = depth + 1u64 }
+    else if (k == TK_GT || k == TK_RPAREN || k == TK_RBRACKET) { if (depth > 0u64) { depth = depth - 1u64 } }
+    else if (k == TK_SHR) { depth = if (depth > 1u64) depth - 2u64 else 0u64 }
+    else if (depth == 0u64 && k == TK_IDENT && c.tv(q) == S_for) { return false }
+    else if (depth == 0u64 && k == TK_LBRACE) { return true }
+    q = q + 1u64
+  }
+  false
+}
+
+// inherent `impl [<T>] Head { methods }` (Parser.lean parseInherentImplMethod): every method is
+// `fun [<T>] Head.m(..)`; the methods go to R_XDECLS
+partial fun pInherentImpl(c: &mut Ctx, d: U64, tps: U32) {
+  val hj = c.regs[R_POS]
+  val head = pType(c, d - 1u64)
+  if (c.regs[R_NERR] != 0u64) { return }
+  val hk = c.kindOf(head)
+  if (hk == T_NAMED && tps != NONE) {
+    for (i in 0u64 until c.listLen(tps)) {
+      if (c.a0(c.listAt(tps, i)) == c.a0(head)) {
+        var m = Bytes()
+        m.append(b"`impl<..> ")
+        c.appendSym(m, c.a0(head))
+        m.append(b"` with `")
+        c.appendSym(m, c.a0(head))
+        m.append(b"` a type parameter is not allowed; implement methods on a concrete or generic type")
+        c.perr(hj, m)
+        return
+      }
+    }
+  }
+  if (hk != T_NAMED && hk != T_APP && hk != T_ARRAY) {
+    c.perr(hj, b"expected a type name (such as `Ui`, `Box<T>`, or `Array<U8, 32>`) in `impl`")
+    return
+  }
+  c.skipNls()
+  c.expect(TK_LBRACE, b"`{` and the methods of the `impl`")
+  val old = c.setIgn(0u64)
+  var ms = Buf<U32>()
+  while (c.regs[R_NERR] == 0u64) {
+    c.skipSeps()
+    val k = c.peekK()
+    if (k == TK_RBRACE) {
+      c.bump()
+      break
+    }
+    if (k == TK_EOF) {
+      c.perr(c.regs[R_POS], b"expected `}` to close the `impl`")
+      break
+    }
+    val mj = c.regs[R_POS]
+    if (k == TK_IDENT && (c.peekV() == S_private || c.peekV() == S_internal || c.peekV() == S_transparent)) {
+      c.perr(mj, b"visibility modifiers apply to top-level named declarations, not to methods inside `impl`")
+      break
+    }
+    val fl = pModifiers(c, d - 1u64)
+    if (!c.atIdent(S_fun)) {
+      c.perr(c.regs[R_POS], b"expected `fun` or `}` in the `impl`")
+      break
+    }
+    val f = pFunR(c, d - 1u64, fl, NONE, head, tps)
+    if (f != NONE) { ms.push(f) }
+  }
+  c.setIgn(old)
+  c.regs[R_XDECLS] = c.makeList(ms).toU64()
+}
+
 // `impl [<T>] Trait[<A>] for Type { members }`
 partial fun pImpl(c: &mut Ctx, d: U64): U32 {
   val j = c.bump()
   val tps = pTypeParams(c, d - 1u64)
+  if (implIsInherent(c)) {
+    pInherentImpl(c, d - 1u64, tps)
+    return NONE
+  }
   val tr = c.expectIdent(b"a trait name")
   val marker = pMarker(c, d - 1u64)
   if (!c.atIdent(S_for)) { c.perr(c.regs[R_POS], b"expected `for` in `impl Trait for Type`") }
@@ -2079,8 +2205,14 @@ partial fun parseProgram(c: &mut Ctx): U32 {
       if (nx >= c.tkKind.len) { break }
       c.setPos(nx)
     } else {
+      c.regs[R_XDECLS] = 0u64
       val n = pDecl(c, 100000u64)
       if (n != NONE) { ds.push(n) }
+      val xs = c.regs[R_XDECLS].truncU32()
+      if (xs != 0u32) {
+        for (i in 0u64 until c.listLen(xs)) { ds.push(c.listAt(xs, i)) }
+        c.regs[R_XDECLS] = 0u64
+      }
       val after = c.peekK()
       if (after != TK_NL && after != TK_SEMI && after != TK_EOF) {
         c.perr(c.regs[R_POS], b"expected a newline after the declaration")

@@ -133,11 +133,22 @@ partial fun expandInstances(c: &mut Ctx, prog: U32): U32 {
           c.skipSeps()
           if (c.regs[R_POS] >= bodyEnd || c.peekK() == TK_EOF) { break }
           val s0 = c.nk.len
+          c.regs[R_XDECLS] = 0u64
           val dn = pDecl(c, 100000u64)
           if (dn != NONE) {
             decls.push(dn)
             dStart.push(s0)
             dEnd.push(c.nk.len)
+          }
+          val xs = c.regs[R_XDECLS].truncU32()
+          if (xs != 0u32) {
+            // the methods of an inherent `impl`: one node range, renamed once
+            for (i in 0u64 until c.listLen(xs)) {
+              decls.push(c.listAt(xs, i))
+              dStart.push(if (i == 0u64) s0 else c.nk.len)
+              dEnd.push(c.nk.len)
+            }
+            c.regs[R_XDECLS] = 0u64
           }
         }
         for (t in 0u64 until savedKind.len) {

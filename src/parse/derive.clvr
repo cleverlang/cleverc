@@ -1177,8 +1177,14 @@ partial fun parseFrom(c: &mut Ctx, t0: U64, ds: &mut Buf<U32>) {
       if (nx >= c.tkKind.len) { break }
       c.setPos(nx)
     } else {
+      c.regs[R_XDECLS] = 0u64
       val n = pDecl(c, 100000u64)
       if (n != NONE) { ds.push(n) }
+      val xs = c.regs[R_XDECLS].truncU32()
+      if (xs != 0u32) {
+        for (i in 0u64 until c.listLen(xs)) { ds.push(c.listAt(xs, i)) }
+        c.regs[R_XDECLS] = 0u64
+      }
       val after = c.peekK()
       if (after != TK_NL && after != TK_SEMI && after != TK_EOF) {
         c.perr(c.regs[R_POS], b"expected a newline after the declaration")

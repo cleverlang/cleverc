@@ -766,6 +766,27 @@ partial fun xBufMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, want: U3
     ensureType(c, e, d - 1u64, ot)
     var pre = Bytes()
     var bp = Bytes()
+    val rk = c.kindOf(recv)
+    if (rk == E_CALL || rk == E_METHOD) {
+      // a temporary buffer: hoisted into a local that drops it at the end of the scope
+      var v = Bytes()
+      xOperand(c, e, d - 1u64, recv, t, v, pre, true)
+      out.append(b"({ ")
+      out.append(pre)
+      out.append(b"clv_buf **p_ = &(")
+      out.append(v)
+      out.append(b"); clv_buf_unique(p_, sizeof(")
+      e.cType(out, el)
+      out.append(b"), ")
+      elemDupFn(c, e, d - 1u64, out, t)
+      out.append(b"); ")
+      e.cType(out, ot)
+      out.append(b" r_ = { .some = false }; if (clv_len(*p_)) { r_.some = true; r_.v = ((")
+      e.cType(out, el)
+      out.append(b" *)CLV_DATA(*p_))[--(*p_)->len]; } r_; })")
+      e.setPlace(false)
+      return ot
+    }
     xMutPlace(c, e, d - 1u64, recv, bp, pre)
     out.append(b"({ ")
     out.append(pre)

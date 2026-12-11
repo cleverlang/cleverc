@@ -1471,6 +1471,7 @@ partial fun xIntrinsic(c: &mut Ctx, e: &mut Em, d: U64, n: U32, s: U32, args: U3
         out.append(b" __attribute__((cleanup(clv_arena_cl))) = clv_arena_enter_x(); ")
         val oldA = e.regs[X_ARENA]
         e.regs[X_ARENA] = e.lTy.len + 1u64
+        e.regs[X_ARENAUSED] = 1u64
         val bt = xStmtExpr(c, e, d - 1u64, ab, want, out)
         e.regs[X_ARENA] = oldA
         out.append(b"; })")

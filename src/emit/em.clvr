@@ -107,7 +107,8 @@ const X_NOC: U64 = 22u64       // 1: keep no emitted C (`check` reads none; it o
 const X_RECVLAM: U64 = 23u64  // 1: the lambda being emitted is the argument of a receiver function parameter
 const X_FRAME: U64 = 24u64    // the abstract frame of the instance being emitted, so far
 const X_ARENA: U64 = 25u64    // 1 + the locals declared outside the innermost open `arena`, 0 outside every arena
-const X_COUNT: U64 = 26u64
+const X_ARENAUSED: U64 = 26u64 // 1 once an `arena` is emitted: the runtime takes the arena allocator
+const X_COUNT: U64 = 27u64
 
 // local modes
 const LM_VAL: U8 = 0u8       // an immutable local (C variable)

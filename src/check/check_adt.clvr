@@ -743,13 +743,51 @@ partial fun adtEqOperands(c: &mut Ctx, e: &mut Em, k: &Ck, n: U32) {
     typeName(c, e, 100u64, m, t)
     m.append(b": add `@derive(Eq)` to its declaration")
     c.errorNode(n, m)
-  } else if (tk == K_DATA && isHeap(c, e, 100u64, t) && !userEq) {
-    var m = Bytes()
-    m.append(b"not implemented yet: `==` on ")
-    typeName(c, e, 100u64, m, t)
-    m.append(b", a record holding heap values")
-    c.errorNode(n, m)
+  } else if (tk == K_DATA && !userEq && declAttr(c, e.ta(t), b"derive") == NONE.toU64() && isHeap(c, e, 100u64, t)) {
+    heapEqFields(c, e, k, t, c.a1(n), 8u64)
   }
+}
+
+// `==` on a heap record compares field by field (Elab.lean heapEqSyntax): every field needs an
+// `==`; an optional heap field is not built. True when reported
+partial fun heapEqFields(c: &mut Ctx, e: &mut Em, k: &Ck, t: U32, at: U32, depth: U64): Bool {
+  if (depth == 0u64) { return false }
+  val fl = e.fieldsOf(c, t, 0u64)
+  for (i in 0u64 until c.listLen(fl)) {
+    val ft = fieldTy(c, e, 100u64, t, 0u64, i)
+    if (ft != TY_ERR && ft >= TY_FIXED) {
+      val fk = e.tk(ft)
+      var bad = 0u8
+      if (fk == K_MAP || fk == K_SET) { bad = 1u8 }
+      else if (fk == K_OPT && isHeap(c, e, 100u64, e.ta(ft))) { bad = 2u8 }
+      else if (fk == K_ENUM && isHeap(c, e, 100u64, ft) && !implementsEqOrd(c, e, k, ft, false, 16u64)) { bad = 3u8 }
+      if (bad != 0u8) {
+        var m = Bytes()
+        if (bad == 2u8) { m.append(b"not implemented yet: ") }
+        m.append(b"`==` on ")
+        typeName(c, e, 100u64, m, t)
+        if (bad == 2u8) { m.append(b": its field `") } else { m.append(b" needs `==` on its field `") }
+        c.appendSym(m, c.a0(c.listAt(fl, i)))
+        if (bad == 2u8) {
+          m.append(b"` is an optional heap value (")
+          typeName(c, e, 100u64, m, ft)
+          m.append(b")")
+        } else {
+          m.append(b"` of type ")
+          typeName(c, e, 100u64, m, ft)
+          if (bad == 3u8) { m.append(b" (`@derive(Eq)` on it, or an `Eq` impl)") }
+        }
+        c.errorNode(at, m)
+        return true
+      }
+      if (fk == K_DATA && isHeap(c, e, 100u64, ft)) {
+        val hd = c.a0(e.ta(ft))
+        val ue = tabGet(e.symFun, c.memberSym(hd, c.internLit(b"eq"))) != NONE
+        if (!ue && declAttr(c, e.ta(ft), b"derive") == NONE.toU64() && heapEqFields(c, e, k, ft, at, depth - 1u64)) { return true }
+      }
+    }
+  }
+  false
 }
 
 // `val x = r.f` with `f` a heap field of a local record or enum value: a field cannot be moved

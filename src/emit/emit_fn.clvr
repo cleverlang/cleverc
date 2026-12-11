@@ -21,7 +21,14 @@ partial fun fnSignature(c: &mut Ctx, e: &mut Em, d: U64, fi: U32, out: &mut Buf<
   var np = 0u64
   val ext = extAbi(c, e, d - 1u64, fi)
   val kinds = extKinds(c, e, d - 1u64, fi)
+  // `@variadic(N) extern fun` with no model: the host's C prototype ends in `...` after the N
+  // fixed parameters (the weak stand-in only traps, so the rest are never named)
+  val nVar = if ((c.flags(decl) & FL_EXTERN) != 0u32 && c.a4(decl) == NONE && c.a1(decl) == NONE) variadicN(c, decl) else 0u64
   for (i in 0u64 until c.listLen(ps)) {
+    if (nVar != 0u64 && i == nVar) {
+      out.append(b", ...")
+      break
+    }
     val p = c.listAt(ps, i)
     val pt = resolveType(c, e, d - 1u64, c.a2(p))
     val mode = c.a1(p)

@@ -155,10 +155,10 @@ partial fun knownAttr(c: &Ctx, s: U32): Bool =
   c.symIs(s, b"align") || c.symIs(s, b"budget") || c.symIs(s, b"cold") || c.symIs(s, b"consensus") ||
   c.symIs(s, b"derive") || c.symIs(s, b"hw") || c.symIs(s, b"inline") || c.symIs(s, b"limits") ||
   c.symIs(s, b"musttail") || c.symIs(s, b"native") || c.symIs(s, b"noabort") || c.symIs(s, b"sandbox") ||
-  c.symIs(s, b"symbol") || c.symIs(s, b"world") || c.symIs(s, b"unroll") || c.symIs(s, b"rolled")
+  c.symIs(s, b"symbol") || c.symIs(s, b"variadic") || c.symIs(s, b"world") || c.symIs(s, b"unroll") || c.symIs(s, b"rolled")
 
-// `@sandbox(connect = [443, 80], listen = [8080])` (SPEC-v3 sandbox, Parser.lean): given once per
-// program, the keys `connect` and `listen` once each, TCP ports 1 to 65535, each listed once
+// `@sandbox(connect = [443, 80], listen = [8080], read = ["/etc"])` (Parser.lean): given once per
+// program, each key once, TCP ports 1 to 65535 and normalized absolute paths, each listed once
 partial fun sandboxRules(c: &mut Ctx, k: &Ck) {
   var first = NONE.toU64()
   for (i in 0u64 until k.decls.len) {
@@ -184,6 +184,135 @@ partial fun sandboxRules(c: &mut Ctx, k: &Ck) {
   }
 }
 
+// the plain text of the string literal starting at token `q` into `out`, and the token after
+// it; NONE when it is not a plain string literal
+partial fun plainStringAt(c: &Ctx, q: U64, out: &mut Buf<U8>): U64 {
+  if (c.tk(q) != TK_STR_BEGIN) { return NONE.toU64() }
+  var r = q + 1u64
+  while (c.tk(r) == TK_STR_PART) {
+    val lid = c.tv(r).toU64()
+    val off = c.litOff[lid].toU64()
+    for (i in 0u64 until c.litLen[lid].toU64()) { out.push(c.lit[off + i]) }
+    r = r + 1u64
+  }
+  if (c.tk(r) != TK_STR_END) { return NONE.toU64() }
+  r + 1u64
+}
+
+// Lean's String.quote
+partial fun appendQuoted(m: &mut Buf<U8>, p: &Bytes) {
+  m.push(34u8)
+  for (i in 0u64 until p.len) {
+    val ch = p[i]
+    if (ch == 34u8) { m.append(b"\\\"") }
+    else if (ch == 92u8) { m.append(b"\\\\") }
+    else if (ch == 10u8) { m.append(b"\\n") }
+    else if (ch == 9u8) { m.append(b"\\t") }
+    else if (ch == 13u8) { m.append(b"\\r") }
+    else if (ch < 32u8 || ch == 127u8) {
+      m.append(b"\\x")
+      val hx = b"0123456789abcdef"
+      m.push(hx[(ch >> 4).toU64()])
+      m.push(hx[(ch & 15u8).toU64()])
+    } else { m.push(ch) }
+  }
+  m.push(34u8)
+}
+
+// why the `read` path `p` is refused (Parser.lean sandboxReadPathError), or nothing
+partial fun sandboxPathError(p: &Bytes, m: &mut Buf<U8>): Bool {
+  if (p.len == 0u64) {
+    m.append(b"a path of `read` cannot be empty")
+    return true
+  }
+  if (p[0] != 47u8) {
+    m.append(b"a path of `read` is absolute (starts with `/`), not \"")
+    m.append(p)
+    m.append(b"\": the kernel sandbox does not know the run's directory")
+    return true
+  }
+  for (i in 0u64 until p.len) {
+    val ch = p[i]
+    if (ch < 32u8 || ch >= 127u8 || ch == 34u8 || ch == 92u8) {
+      m.append(b"a path of `read` is printable ASCII without `\"` or `\\`, not ")
+      appendQuoted(m, p)
+      return true
+    }
+  }
+  if (p.len > 1u64) {
+    // the components after the leading `/`, a trailing `/` dropped
+    val end = if (p[p.len - 1u64] == 47u8) p.len - 1u64 else p.len
+    var start = 1u64
+    var bad = false
+    var i = 1u64
+    while (i <= end) {
+      if (i == end || p[i] == 47u8) {
+        val n = i - start
+        if (n == 0u64 || (n == 1u64 && p[start] == 46u8) || (n == 2u64 && p[start] == 46u8 && p[start + 1u64] == 46u8)) { bad = true }
+        start = i + 1u64
+      }
+      i = i + 1u64
+    }
+    if (bad) {
+      m.append(b"a path of `read` is normalized (no empty, `.` or `..` component), not \"")
+      m.append(p)
+      m.append(b"\"")
+      return true
+    }
+  }
+  false
+}
+
+// the paths of `read = [..]` from token `q` (after `[`): the token after `]`, or NONE on an error
+partial fun sandboxPaths(c: &mut Ctx, q0: U64): U64 {
+  var q = q0
+  var seenAll = Bytes()
+  var seenOff = Buf<U64>()
+  var seenLen = Buf<U64>()
+  if (c.tk(q) != TK_RBRACKET) {
+    for (g in 0u64 until 65536u64) {
+      var p = Bytes()
+      val nx = plainStringAt(c, q, p)
+      if (nx == NONE.toU64()) {
+        c.errorTok(q, b"expected an absolute path such as `\"/etc\"` (a plain string literal)")
+        return NONE.toU64()
+      }
+      var m = Bytes()
+      if (sandboxPathError(p, m)) {
+        c.errorTok(q, m)
+        return NONE.toU64()
+      }
+      var norm = Bytes()
+      val keep = if (p.len > 1u64 && p[p.len - 1u64] == 47u8) p.len - 1u64 else p.len
+      for (i in 0u64 until keep) { norm.push(p[i]) }
+      for (k in 0u64 until seenOff.len) {
+        var same = seenLen[k] == norm.len
+        if (same) {
+          for (i in 0u64 until norm.len) { if (seenAll[seenOff[k] + i] != norm[i]) { same = false } }
+        }
+        if (same) {
+          var m2 = Bytes()
+          m2.append(b"path \"")
+          m2.append(norm)
+          m2.append(b"\" is listed twice in `read`")
+          c.errorTok(q, m2)
+          return NONE.toU64()
+        }
+      }
+      seenOff.push(seenAll.len)
+      seenLen.push(norm.len)
+      seenAll.append(norm)
+      q = nx
+      if (c.tk(q) == TK_COMMA) { q = q + 1u64 } else { break }
+    }
+  }
+  if (c.tk(q) != TK_RBRACKET) {
+    c.errorTok(q, b"expected `]` to close the paths of `read`")
+    return NONE.toU64()
+  }
+  q + 1u64
+}
+
 partial fun sandboxArgs(c: &mut Ctx, p0: U64): Bool {
   var q = p0
   if (c.tk(q) != TK_LPAREN) {
@@ -193,23 +322,25 @@ partial fun sandboxArgs(c: &mut Ctx, p0: U64): Bool {
   q = q + 1u64
   var seenConnect = false
   var seenListen = false
+  var seenRead = false
   if (c.tk(q) == TK_RPAREN) { return true }
   for (guard in 0u64 until 64u64) {
     if (c.tk(q) != TK_IDENT) {
-      c.errorTok(q, b"expected `connect` or `listen` in `@sandbox(..)`")
+      c.errorTok(q, b"expected `connect`, `listen` or `read` in `@sandbox(..)`")
       return false
     }
     val key = c.tv(q)
     val isC = c.symIs(key, b"connect")
-    if (!isC && !c.symIs(key, b"listen")) {
+    val isR = c.symIs(key, b"read")
+    if (!isC && !isR && !c.symIs(key, b"listen")) {
       var m = Bytes()
-      m.append(b"`@sandbox` sets `connect` and `listen` (TCP ports), not `")
+      m.append(b"`@sandbox` sets `connect` and `listen` (TCP ports) and `read` (paths), not `")
       c.appendSym(m, key)
       m.append(b"`")
       c.errorTok(q, m)
       return false
     }
-    if ((isC && seenConnect) || (!isC && seenListen)) {
+    if ((isC && seenConnect) || (isR && seenRead) || (!isC && !isR && seenListen)) {
       var m = Bytes()
       m.append(b"`")
       c.appendSym(m, key)
@@ -217,7 +348,7 @@ partial fun sandboxArgs(c: &mut Ctx, p0: U64): Bool {
       c.errorTok(q, m)
       return false
     }
-    if (isC) { seenConnect = true } else { seenListen = true }
+    if (isC) { seenConnect = true } else if (isR) { seenRead = true } else { seenListen = true }
     q = q + 1u64
     if (c.tk(q) != TK_ASSIGN) {
       c.errorTok(q, b"expected `=` after the key of `@sandbox(..)`")
@@ -225,12 +356,16 @@ partial fun sandboxArgs(c: &mut Ctx, p0: U64): Bool {
     }
     q = q + 1u64
     if (c.tk(q) != TK_LBRACKET) {
-      c.errorTok(q, b"expected `[` to start the ports")
+      c.errorTok(q, if (isR) b"expected `[` to start the paths of `read`" else b"expected `[` to start the ports")
       return false
     }
     q = q + 1u64
     val portsStart = q
-    if (c.tk(q) != TK_RBRACKET) {
+    if (isR) {
+      val r = sandboxPaths(c, q)
+      if (r == NONE.toU64()) { return false }
+      q = r - 1u64
+    } else if (c.tk(q) != TK_RBRACKET) {
       for (g2 in 0u64 until 65536u64) {
         if (c.tk(q) != TK_INT || c.intSuf[c.tv(q).toU64()] != 0u8) {
           c.errorTok(q, b"expected a TCP port such as `443`")
@@ -275,11 +410,156 @@ partial fun sandboxArgs(c: &mut Ctx, p0: U64): Bool {
   true
 }
 
+// the N of `@variadic(N)` on function `dn` (its first attribute of that name), 0 when none
+partial fun variadicN(c: &Ctx, dn: U32): U64 {
+  val j = c.tokOf(dn)
+  for (p in declHeadTok(c, j) until j) {
+    if (c.tk(p) == TK_ATTR && c.symIs(c.tv(p), b"variadic")) {
+      var arg = Bytes()
+      if (!attrArg(c, p, arg) || arg.len == 0u64) { return 0u64 }
+      var v = 0u64
+      for (i in 0u64 until arg.len) {
+        if (arg[i] < 48u8 || arg[i] > 57u8 || v > 1000000u64) { return 0u64 }
+        v = v * 10u64 + (arg[i] - 48u8).toU64()
+      }
+      return v
+    }
+  }
+  0u64
+}
+
+// `@variadic(N) extern fun` (issue #57; Parser.lean variadicCount, Elab.lean): N digits, at least
+// 1, on an extern, given once, at most the C parameters (a capability member's receiver not
+// counted); the parameters after the N fixed ones are integers of at most 64 bits, Bool,
+// RawPtr or borrows other than of slices
+partial fun variadicRules(c: &mut Ctx, k: &Ck) {
+  // the functions and the members of capability classes, with their class (or NONE)
+  var fs = Buf<U32>()
+  var owner = Buf<U32>()
+  for (i in 0u64 until k.decls.len) {
+    val dn = k.decls[i]
+    if (c.kindOf(dn) == D_FUN && k.parentOf(dn) == NONE) {
+      fs.push(dn)
+      owner.push(NONE)
+    } else if (c.kindOf(dn) == D_TYPEALIAS && (c.flags(dn) & FL_CAPMODEL) != 0u32) {
+      val ms = c.a2(dn)
+      for (q in 0u64 until c.listLen(ms)) {
+        fs.push(c.listAt(ms, q))
+        owner.push(dn)
+      }
+    }
+  }
+  for (i in 0u64 until fs.len) {
+    val dn = fs[i]
+    val par = owner[i]
+    if (c.kindOf(dn) == D_FUN && !c.isPreludeDecl(dn)) {
+      val j = c.tokOf(dn)
+      val h = declHeadTok(c, j)
+      var first = NONE.toU64()
+      var isExt = false
+      for (p in h until j) {
+        if (c.tk(p) == TK_IDENT && c.tv(p) == S_extern) { isExt = true }
+      }
+      for (p in h until j) {
+        if (c.tk(p) == TK_ATTR && c.symIs(c.tv(p), b"variadic")) {
+          if (first != NONE.toU64()) {
+            c.errorTok(p, b"`@variadic` is given twice")
+            return
+          }
+          first = p
+          var arg = Bytes()
+          if (!attrArg(c, p, arg)) {
+            c.errorTok(p, b"`@variadic` needs the number of fixed parameters: `@variadic(N)`, as `@variadic(2)` for C's `int open(const char *, int, ...)`")
+            return
+          }
+          var digits = arg.len > 0u64 && arg.len < 10u64
+          for (q in 0u64 until arg.len) { if (arg[q] < 48u8 || arg[q] > 57u8) { digits = false } }
+          if (!digits) {
+            var m = Bytes()
+            m.append(b"`@variadic(N)`: N is the number of fixed parameters (digits), not `")
+            m.append(arg)
+            m.append(b"`")
+            c.errorTok(p, m)
+            return
+          }
+          if (variadicN(c, dn) == 0u64) {
+            c.errorTok(p, b"`@variadic(0)`: a C variadic function has at least one fixed parameter before `...`")
+            return
+          }
+        }
+      }
+      if (first != NONE.toU64()) {
+        val isCap = par != NONE
+        if (!isExt) {
+          c.errorTok(if (par == NONE) j else first, if (par == NONE) b"`@variadic(N)` must be followed by an `extern fun` (or `pure extern fun`)" else b"`@variadic(N)` declares the C prototype of an `extern fun`")
+          return
+        }
+        val n = variadicN(c, dn)
+        val ps = c.a2(dn)
+        val skip = if (isCap && c.listLen(ps) > 0u64) 1u64 else 0u64
+        val cnt = c.listLen(ps) - skip
+        if (n > cnt) {
+          var m = Bytes()
+          m.append(b"`@variadic(")
+          appendU64(m, n)
+          m.append(b")` on `extern fun ")
+          if (isCap) {
+            c.appendSym(m, c.a0(par))
+            m.append(b".")
+          }
+          c.appendSym(m, c.a0(dn))
+          m.append(b"`: it has ")
+          appendU64(m, cnt)
+          m.append(if (cnt == 1u64) b" parameter" else b" parameters")
+          if (isCap) { m.append(b" besides the receiver") }
+          m.append(b", so at most ")
+          appendU64(m, cnt)
+          m.append(b" can be fixed")
+          c.errorTok(first, m)
+          return
+        }
+        for (q in skip + n until c.listLen(ps)) {
+          val pn = c.listAt(ps, q)
+          val tn = c.a2(pn)
+          val own = c.a1(pn) == 0u32
+          var ok = true
+          if (own) {
+            ok = c.kindOf(tn) == T_NAMED && (c.symIs(c.a0(tn), b"Bool") || c.symIs(c.a0(tn), b"RawPtr") ||
+              c.symIs(c.a0(tn), b"U8") || c.symIs(c.a0(tn), b"U16") || c.symIs(c.a0(tn), b"U32") || c.symIs(c.a0(tn), b"U64") ||
+              c.symIs(c.a0(tn), b"I8") || c.symIs(c.a0(tn), b"I16") || c.symIs(c.a0(tn), b"I32") || c.symIs(c.a0(tn), b"I64"))
+          } else {
+            ok = !((c.kindOf(tn) == T_APP || c.kindOf(tn) == T_NAMED) && c.symIs(c.a0(tn), b"Slice"))
+          }
+          if (!ok) {
+            var m = Bytes()
+            m.append(b"variadic parameter `")
+            c.appendSym(m, c.a0(pn))
+            m.append(b": ")
+            if (!own) { m.append(b"&") }
+            appendTypeNode(c, m, tn, 16u64)
+            m.append(b"` of `extern fun ")
+            if (isCap) {
+              c.appendSym(m, c.a0(par))
+              m.append(b".")
+            }
+            c.appendSym(m, c.a0(dn))
+            m.append(b"`: a value passed through C `...` is an integer of at most 64 bits, a Bool, a RawPtr or a borrow of an array or record (not a float, a slice or a heap value)")
+            c.errorNode(pn, m)
+            return
+          }
+        }
+      }
+    }
+  }
+}
+
 partial fun checkTraits(c: &mut Ctx, e: &mut Em, k: &mut Ck) {
   val prog = k.regs[K_PROG].truncU32()
   consensusRules(c, e, k, prog)
   if (c.regs[R_NERR] != 0u64) { return }
   sandboxRules(c, k)
+  if (c.regs[R_NERR] != 0u64) { return }
+  variadicRules(c, k)
   if (c.regs[R_NERR] != 0u64) { return }
   for (i in 0u64 until k.decls.len) {
     if (c.regs[R_NERR] != 0u64) { return }

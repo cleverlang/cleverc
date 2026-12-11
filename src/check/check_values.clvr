@@ -780,6 +780,8 @@ partial fun astValueRules(c: &mut Ctx, e: &mut Em, k: &Ck, dn: U32, n: U32) {
         }
       }
     }
+  } else if (nk == S_ASSIGN && (c.kindOf(c.a0(n)) == E_INDEX || c.kindOf(c.a0(n)) == E_FIELD) && assignTouchesRoot(c, e, k, n)) {
+    return
   } else if (nk == S_ASSIGN && c.kindOf(c.a0(n)) == E_INDEX) {
     val r = placeRoot(c, c.a0(n), 16u64)
     if (r != NONE) {
@@ -1158,8 +1160,65 @@ partial fun intName(m: &mut Buf<U8>, t: U32) {
   appendU64(m, intBits(t))
 }
 
-// a method taking `&mut this` whose receiver local `x` a lambda argument uses: "`x` is passed
+// a method taking `&mut this` whose receiver local `x` a lambda argument uses, or another argument
+// modifies: "`x` is passed
 // as `&mut` to `m` and modified by another argument of the same call"
+// `r[i] = v` / `r.f = v` where `r` holds a heap value and `v` writes or moves `r`: "the value
+// assigned to an element of `r` changes `r`; compute it first" (Moves.lean stmt .assign)
+partial fun assignTouchesRoot(c: &mut Ctx, e: &mut Em, k: &Ck, n: U32): Bool {
+  var root = c.a0(n)
+  var fuel = 32u64
+  while (fuel > 0u64 && (c.kindOf(root) == E_INDEX || c.kindOf(root) == E_FIELD || c.kindOf(root) == E_TUPFIELD)) {
+    root = c.a0(root)
+    fuel = fuel - 1u64
+  }
+  if (c.kindOf(root) != E_IDENT) { return false }
+  val r = c.a0(root)
+  val bnd = bindingNode(c, k, root, r)
+  if (bnd == NONE) { return false }
+  // the binding's type: its declared type, else its initializer's
+  val tn = bindingTypeNode(c, bnd)
+  var rt = TY_ERR
+  if (tn != NONE) {
+    val oldQ = c.regs[R_QUIET]
+    c.regs[R_QUIET] = 1u64
+    rt = resolveType(c, e, 1000u64, tn)
+    c.regs[R_QUIET] = oldQ
+  }
+  else if ((c.kindOf(bnd) == S_VAL || c.kindOf(bnd) == S_VAR) && c.a2(bnd) != NONE) { rt = quietType(c, e, 1000u64, c.a2(bnd), NONE) }
+  if (rt == TY_ERR || !isHeap(c, e, 100u64, rt)) { return false }
+  val h = e.headSym(c, rt)
+  var ns = Buf<U32>()
+  subtree(c, c.a2(n), ns)
+  for (i in 0u64 until ns.len) {
+    val y = ns[i]
+    if (c.kindOf(y) == E_IDENT && c.a0(y) == r && bindingNode(c, k, y, r) == bnd) {
+      val uk = useKind(c, e, k, y)
+      if (uk == 1u8 || uk == 2u8 || (h != NONE && mutSelfCall(c, e, k, y, h))) {
+        var m = Bytes()
+        m.append(b"the value assigned to an element of ")
+        msgSym(c, m, r)
+        m.append(b" changes ")
+        msgSym(c, m, r)
+        m.append(b"; compute it first (`val v = ...`)")
+        c.errorNode(root, m)
+        return true
+      }
+    }
+  }
+  false
+}
+
+// is `y` the receiver of a call to a method of `h` taking `&mut this`?
+partial fun mutSelfCall(c: &mut Ctx, e: &mut Em, k: &Ck, y: U32, h: U32): Bool {
+  val p = k.parentOf(y)
+  if (p == NONE || c.kindOf(p) != E_METHOD || c.a0(p) != y) { return false }
+  val g = e.memberFun(c, h, c.a1(p))
+  if (g == NONE || c.listLen(c.a2(g)) == 0u64) { return false }
+  val q0 = c.listAt(c.a2(g), 0u64)
+  c.a0(q0) == S_this && c.a1(q0) == 2u32
+}
+
 partial fun recvLentToLambda(c: &mut Ctx, e: &mut Em, k: &Ck, n: U32, rt: U32): Bool {
   val recv = c.a0(n)
   val args = c.a2(n)
@@ -1175,12 +1234,14 @@ partial fun recvLentToLambda(c: &mut Ctx, e: &mut Em, k: &Ck, n: U32, rt: U32): 
   for (j in 0u64 until c.listLen(args)) {
     val bj = c.listAt(args, j)
     val bx = if (c.kindOf(bj) == A_ARG) c.a1(bj) else bj
-    if (c.kindOf(bx) == E_LAMBDA) {
+    val lam = c.kindOf(bx) == E_LAMBDA
+    // a lambda that uses the receiver, or an argument that modifies it (`c.f(c.g())`)
+    if (true) {
       var ns = Buf<U32>()
       subtree(c, bx, ns)
       for (z in 0u64 until ns.len) {
         val y = ns[z]
-        if (c.kindOf(y) == E_IDENT && c.a0(y) == r && bindingNode(c, k, y, r) == bnd) {
+        if (c.kindOf(y) == E_IDENT && c.a0(y) == r && bindingNode(c, k, y, r) == bnd && (lam || useKind(c, e, k, y) == 1u8 || mutSelfCall(c, e, k, y, h))) {
           var m = Bytes()
           msgSym(c, m, r)
           m.append(b" is passed as `&mut` to ")

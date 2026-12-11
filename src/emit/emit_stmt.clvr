@@ -288,18 +288,7 @@ partial fun xWhenSInto(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, sink:
     if (na > 0u64) { out.append(b" else ") }
     out.append(b"{\n")
     e.pushScope()
-    // `else` of a `when` over an optional with a `null` arm: the subject is not null
-    if (subjSym != NONE && e.tk(st) == K_OPT) {
-      var hasNull = false
-      for (i in 0u64 until na) {
-        val pats = c.a0(c.listAt(arms, i))
-        for (j in 0u64 until c.listLen(pats)) {
-          val p = c.listAt(pats, j)
-          if (c.kindOf(p) == PAT_NAME && c.a0(p) == S_null) { hasNull = true }
-        }
-      }
-      if (hasNull) { castSome(c, e, subjSym) }
-    }
+    // the `else` arm is not narrowed (Elab.lean elabWhenS: its narrowing is empty)
     e.setMoveState(wms0)
     e.rg.regs[RG_COND] = e.rg.regs[RG_COND] + 1u64
     val bt = xInto(c, e, d - 1u64, elseB, w, sink, out)

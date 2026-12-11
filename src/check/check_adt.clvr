@@ -506,6 +506,14 @@ partial fun boundaryType(c: &mut Ctx, e: &mut Em, tn: U32, isExtern: Bool, isRes
     c.errorNode(tn, m)
     return
   }
+  if (tk == K_ARRAY && isHeap(c, e, 100u64, e.ta(t))) {
+    var m = Bytes()
+    m.append(b"not implemented yet: ")
+    typeName(c, e, 100u64, m, t)
+    m.append(b", an array of heap values, at an export or extern boundary")
+    c.errorNode(tn, m)
+    return
+  }
   if (tk == K_DATA && isHeap(c, e, 100u64, t)) {
     var m = Bytes()
     m.append(b"not implemented yet: ")
@@ -578,9 +586,6 @@ partial fun adtHook(c: &mut Ctx, e: &mut Em, k: &mut Ck, n: U32) {
   } else if (nk == E_BIN) {
     val op = c.a0(n).truncU8()
     if (op == TK_EQEQ || op == TK_NE) { adtEqOperands(c, e, k, n) }
-  } else if (nk == E_ARRAY || nk == E_REPEAT) {
-    val t = quietType(c, e, 1000u64, n, NONE)
-    if (t != TY_ERR && t != TY_NEVER && e.tk(t) == K_ARRAY) { heapInArray(c, e, n, e.ta(t)) }
   } else if (nk == S_VAL || nk == S_VAR) {
     adtMoveOut(c, e, k, c.a2(n))
   }
@@ -615,26 +620,8 @@ partial fun adtReturnElem(c: &mut Ctx, e: &mut Em, body: U32) {
   c.errorNode(x, m)
 }
 
-partial fun adtBound(c: &mut Ctx, e: &mut Em, k: &mut Ck, s: U32, t: U32) {
-  if (c.a1(s) != NONE && t != TY_ERR && e.tk(t) == K_ARRAY) { heapInArray(c, e, c.a1(s), e.ta(t)) }
-}
+partial fun adtBound(c: &mut Ctx, e: &mut Em, k: &mut Ck, s: U32, t: U32) {}
 
-partial fun heapInArray(c: &mut Ctx, e: &mut Em, n: U32, el: U32) {
-  if (el == TY_ERR || !isHeap(c, e, 100u64, el)) { return }
-  if (e.tk(el) == K_DATA) {
-    var m = Bytes()
-    m.append(b"not implemented yet: a record holding heap values inside an array or a tuple (")
-    typeName(c, e, 100u64, m, el)
-    m.append(b")")
-    c.errorNode(n, m)
-  } else {
-    var m = Bytes()
-    m.append(b"not implemented yet: heap values in arrays (")
-    typeName(c, e, 100u64, m, el)
-    m.append(b")")
-    c.errorNode(n, m)
-  }
-}
 
 // the enum declaration a `when` pattern names (`E.A` / `is E.A`), with its variant
 partial fun patEnum(c: &Ctx, e: &Em, p: U32): U32 {

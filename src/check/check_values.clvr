@@ -255,23 +255,48 @@ partial fun tupleArg(c: &Ctx, args: U32): Bool {
   false
 }
 
-// an array of records holding heap values, or of vectors
+// a type written `Locked<..>` / `Atomic<..>`, or a record with such a field
+partial fun lockedIn(c: &Ctx, e: &Em, tn: U32, depth: U64): Bool {
+  if (tn == NONE || depth == 0u64) { return false }
+  val k = c.kindOf(tn)
+  if (k == T_APP && (c.symIs(c.a0(tn), b"Locked") || c.symIs(c.a0(tn), b"Atomic"))) { return true }
+  if (k == T_APP && c.symIs(c.a0(tn), b"Array") && c.listLen(c.a1(tn)) >= 1u64) { return lockedIn(c, e, c.listAt(c.a1(tn), 0u64), depth - 1u64) }
+  if (k == T_NAMED) {
+    val rec = tabGet(e.symData, c.a0(tn))
+    if (rec != NONE && c.kindOf(rec) == D_DATA) {
+      for (i in 0u64 until c.listLen(c.a1(rec))) {
+        if (lockedIn(c, e, c.a1(c.listAt(c.a1(rec), i)), depth - 1u64)) { return true }
+      }
+    }
+  }
+  false
+}
+
+// `Locked$C` / `Atomic$U64` (the reference's internal names), else the type as written
+partial fun lockedElemName(c: &Ctx, m: &mut Buf<U8>, tn: U32) {
+  if (c.kindOf(tn) == T_APP && (c.symIs(c.a0(tn), b"Locked") || c.symIs(c.a0(tn), b"Atomic")) && c.listLen(c.a1(tn)) == 1u64) {
+    c.appendSym(m, c.a0(tn))
+    m.append(b"$")
+    appendTypeNode(c, m, c.listAt(c.a1(tn), 0u64), 8u64)
+    return
+  }
+  appendTypeNode(c, m, tn, 8u64)
+}
+
+// an array of locked objects or atomics, or of vectors
 partial fun arrayElemRule(c: &mut Ctx, e: &mut Em, tn: U32, el: U32) {
   if (el == NONE) { return }
-  val h = typeHeadSym(c, el)
-  val rec = if (h == NONE) NONE else tabGet(e.symData, h)
-  if (rec != NONE && c.listLen(c.a5(rec)) == 0u64) {
-    val oldQ = c.regs[R_QUIET]
-    c.regs[R_QUIET] = 1u64
-    val t = resolveType(c, e, 1000u64, el)
-    c.regs[R_QUIET] = oldQ
-    if (t != TY_ERR && isHeap(c, e, 100u64, t)) {
-      var m = Bytes()
-      m.append(b"not implemented yet: a record holding heap values inside an array or a tuple (")
-      typeName(c, e, 100u64, m, t)
-      m.append(b")")
-      c.errorNode(tn, m)
-    }
+  if (lockedIn(c, e, el, 8u64)) {
+    val ln = if (c.kindOf(tn) == T_APP) (if (c.listLen(c.a1(tn)) >= 2u64) c.listAt(c.a1(tn), 1u64) else NONE) else c.a1(tn)
+    var m = Bytes()
+    m.append(b"not implemented yet: an array holding locked objects or atomics (Array<")
+    lockedElemName(c, m, el)
+    m.append(b", ")
+    if (ln != NONE && c.kindOf(ln) == E_INT) { appendU64(m, c.intLo[c.a0(ln).toU64()]) }
+    else if (ln != NONE) { appendTypeNode(c, m, ln, 8u64) }
+    m.append(b">)")
+    c.errorNode(tn, m)
+    return
   }
 }
 

@@ -41,7 +41,7 @@ partial fun checkContracts(c: &mut Ctx, e: &mut Em, k: &mut Ck) {
     } else if (dk == D_TYPEALIAS && (c.flags(dn) & FL_CAPMODEL) != 0u32) {
       capClassRules(c, e, k, prog, dn)
     } else if (dk == D_CONST) {
-      constInitRules(c, e, k, dn)
+      if (!heapConstRules(c, e, dn)) { constInitRules(c, e, k, dn) }
     } else if (dk == D_TYPEALIAS) {
       if ((c.flags(dn) & FL_CAPMODEL) == 0u32 && !inModuleBody(c, prog, c.tokOf(dn)) && c.symLength(c.a0(dn)) > 0u64 && !symHasDollar(c, c.a0(dn))) {
         var m = Bytes()
@@ -473,6 +473,107 @@ partial fun constFunRules(c: &mut Ctx, e: &mut Em, k: &Ck, f: U32) {
 }
 
 // the functions a constant's initializer reaches (through calls)
+// a heap constant is immortal static data (SPEC-v3 §7.3; Elab.lean): only `Bytes`, `String` and
+// fixed arrays of those, initialized by a literal; another constant's initializer does not read
+// one in place. True when an error was reported
+partial fun heapConstRules(c: &mut Ctx, e: &mut Em, dn: U32): Bool {
+  val tn = c.a1(dn)
+  val init = c.a2(dn)
+  if (tn != NONE) {
+    val oldQ = c.regs[R_QUIET]
+    c.regs[R_QUIET] = 1u64
+    val t = resolveType(c, e, 1000u64, tn)
+    c.regs[R_QUIET] = oldQ
+    if (t != TY_ERR && isHeap(c, e, 1000u64, t)) {
+      if (!heapConstTy(e, t)) {
+        var m = Bytes()
+        m.append(b"not implemented yet: constants of ")
+        typeName(c, e, 1000u64, m, t)
+        m.append(b" (only `Bytes`, `String` and fixed arrays of those are heap constants)")
+        c.errorNode(tn, m)
+        return true
+      }
+      if (init != NONE && !heapConstLit(c, e, init, 32u64)) {
+        var m = Bytes()
+        m.append(b"the initializer of the constant `")
+        c.appendSym(m, c.a0(dn))
+        m.append(b"` of type ")
+        typeName(c, e, 1000u64, m, t)
+        m.append(b" must be a literal (`b\"..\"`, `x\"..\"`, a string without `${..}`, or an array literal of those): a heap constant is immortal static data")
+        c.errorNode(init, m)
+        return true
+      }
+    }
+  }
+  if (init == NONE) { return false }
+  // the constants named whole, as the initializer or an element of its array literals
+  var whole = Buf<U32>()
+  litIdents(c, init, whole, 32u64)
+  var ns = Buf<U32>()
+  subtree(c, init, ns)
+  for (i in 0u64 until ns.len) {
+    val x = ns[i]
+    var isWhole = false
+    for (w in 0u64 until whole.len) { if (whole[w] == x) { isWhole = true } }
+    if (c.kindOf(x) == E_IDENT && !isWhole) {
+      val cd = tabGet(e.symConst, c.a0(x))
+      if (cd != NONE && cd != dn && c.a1(cd) != NONE) {
+        val oldQ = c.regs[R_QUIET]
+        c.regs[R_QUIET] = 1u64
+        val ct = resolveType(c, e, 1000u64, c.a1(cd))
+        c.regs[R_QUIET] = oldQ
+        if (ct != TY_ERR && isHeap(c, e, 1000u64, ct)) {
+          var m = Bytes()
+          m.append(b"not implemented yet: the heap constant `")
+          c.appendSym(m, c.a0(x))
+          m.append(b"` read in place outside a function body (in a function, a lambda or a task it can be indexed, sliced and borrowed)")
+          c.errorNode(x, m)
+          return true
+        }
+      }
+    }
+  }
+  false
+}
+
+partial fun heapConstTy(e: &Em, t: U32): Bool {
+  if (t == TY_BYTES || t == TY_STRING) { return true }
+  if (e.tk(t) == K_ARRAY) { return heapConstTy(e, e.ta(t)) }
+  false
+}
+
+partial fun litIdents(c: &Ctx, n: U32, out: &mut Buf<U32>, depth: U64) {
+  if (depth == 0u64) { return }
+  val k = c.kindOf(n)
+  if (k == E_IDENT) { out.push(n) }
+  if (k == E_ARRAY) {
+    for (i in 0u64 until c.listLen(c.a0(n))) { litIdents(c, c.listAt(c.a0(n), i), out, depth - 1u64) }
+  }
+}
+
+// `b".."`, `x".."`, `"text"` (no `${..}`), another constant, or an array literal of those
+partial fun heapConstLit(c: &Ctx, e: &Em, n: U32, depth: U64): Bool {
+  if (depth == 0u64) { return false }
+  val k = c.kindOf(n)
+  if (k == E_BYTES) { return true }
+  if (k == E_IDENT) { return tabGet(e.symConst, c.a0(n)) != NONE }
+  if (k == E_STR) {
+    val ps = c.a0(n)
+    for (i in 0u64 until c.listLen(ps)) {
+      if (c.kindOf(c.listAt(ps, i)) != E_BYTES) { return false }
+    }
+    return true
+  }
+  if (k == E_ARRAY) {
+    val es = c.a0(n)
+    for (i in 0u64 until c.listLen(es)) {
+      if (!heapConstLit(c, e, c.listAt(es, i), depth - 1u64)) { return false }
+    }
+    return true
+  }
+  false
+}
+
 partial fun constInitRules(c: &mut Ctx, e: &mut Em, k: &Ck, d: U32) {
   // the direct calls of the initializer, then everything they reach
   var todo = Buf<U32>()

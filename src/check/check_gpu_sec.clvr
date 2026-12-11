@@ -644,6 +644,17 @@ partial fun secHook(c: &mut Ctx, e: &mut Em, k: &mut Ck, n: U32) {
     if (f != NONE && c.kindOf(f) == D_FUN) { fnArgLabels(c, e, k, n, f) }
   }
   val decl = k.regs[K_FUN].truncU32()
+  // Metal has no `double`: an F64 operation in a `kernel fun` (Metal.lean checkKernelFun)
+  if ((nk == E_BIN || nk == E_UNARY) && decl != NONE && declHasMod(c, decl, S_kernel) && quietType(c, e, 1000u64, n, NONE) == TY_F64) {
+    var m = Bytes()
+    m.append(b"kernel fun ")
+    c.appendSym(m, c.a0(decl))
+    m.append(b": F64 is not available in Metal kernels (Apple GPUs have no `double`; SPEC-v3 §5.7) (in `")
+    c.appendSym(m, c.a0(decl))
+    m.append(b"`); this is outside the GPU kernel profile (SPEC-v1 §10.5)")
+    c.errorTok(declStartTok(c, decl), m)
+    return
+  }
   if (decl != NONE && c.a4(decl) == n) { tupleResultLabels(c, e, decl, n) }
   if (nk == S_RET && decl != NONE && c.a0(n) != NONE && k.ancestorKind(c, n, E_LAMBDA) == NONE) { tupleResultLabels(c, e, decl, c.a0(n)) }
 }

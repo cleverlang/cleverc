@@ -84,6 +84,28 @@ partial fun plainRecordField(c: &Ctx, e: &Em, tn: U32, depth: U64): Bool decreas
 }
 
 // rules on a written type: slices, maps, tuples, arrays of heap records, vectors in arrays
+// a map or set key of a record or enum type needs `Ord` (SPEC-v3 §2.2). True when reported
+partial fun keyOrdRule(c: &mut Ctx, e: &mut Em, k: &Ck, kt: U32, at: U32): Bool {
+  if (kt == NONE || c.kindOf(kt) != T_NAMED) { return false }
+  val oldQ = c.regs[R_QUIET]
+  c.regs[R_QUIET] = 1u64
+  val t = resolveType(c, e, 1000u64, kt)
+  c.regs[R_QUIET] = oldQ
+  if (t == TY_ERR || t < TY_FIXED) { return false }
+  val tk = e.tk(t)
+  if ((tk != K_DATA && tk != K_ENUM) || implementsEqOrd(c, e, k, t, true, 16u64)) { return false }
+  var m = Bytes()
+  m.append(b"map and set keys of type ")
+  typeName(c, e, 100u64, m, t)
+  m.append(b" need an `Ord` impl: `@derive(Ord)` on `")
+  c.appendSym(m, c.a0(kt))
+  m.append(b"`, or `impl Ord for ")
+  c.appendSym(m, c.a0(kt))
+  m.append(b"` (SPEC-v3 §2.2)")
+  c.errorNode(at, m)
+  true
+}
+
 partial fun valueTypeRules(c: &mut Ctx, e: &mut Em, k: &Ck, dn: U32, tn: U32, depth: U64, top: Bool) decreases (depth) {
   if (tn == NONE || depth == 0u64 || c.regs[R_NERR] != 0u64) { return }
   val tk = c.kindOf(tn)
@@ -121,6 +143,7 @@ partial fun valueTypeRules(c: &mut Ctx, e: &mut Em, k: &Ck, dn: U32, tn: U32, de
     }
     if ((c.symIs(s, b"Map") || c.symIs(s, b"Set")) && c.listLen(args) >= 1u64) {
       val kt = c.listAt(args, 0u64)
+      if (keyOrdRule(c, e, k, kt, tn)) { return }
       if (kt != NONE && c.kindOf(kt) == T_NAMED && (c.symIs(c.a0(kt), b"U128") || c.symIs(c.a0(kt), b"I128"))) {
         var m = Bytes()
         m.append(b"not implemented yet: map and set keys of type ")
@@ -313,8 +336,90 @@ partial fun templateRules(c: &mut Ctx, f: U32): Bool {
   false
 }
 
+// the bounds `bs` give `Share`: `Share` itself, or a trait of this program (which may extend it)
+partial fun boundsShare(c: &Ctx, bs: U32): Bool {
+  for (q in 0u64 until c.listLen(bs)) {
+    val b = c.listAt(bs, q)
+    if (c.symIs(b, b"Share") || !isPreludeTrait(c, b)) { return true }
+  }
+  false
+}
+
+// the top-level function whose declaration holds token `t` (the last one starting before it)
+partial fun enclosingFun(c: &Ctx, t: U64): U32 {
+  var best = NONE
+  val prog = c.regs[R_PROG].truncU32()
+  for (i in 0u64 until c.listLen(prog)) {
+    val d = c.listAt(prog, i)
+    if (c.kindOf(d) == D_FUN && c.tokOf(d) <= t && (best == NONE || c.tokOf(d) > c.tokOf(best))) { best = d }
+  }
+  best
+}
+
+// the local an argument moves or shares: `s`, `s.utf8`, `s.share()`; or NONE
+partial fun sharedLocal(c: &Ctx, x: U32): U32 {
+  val k = c.kindOf(x)
+  if (k == E_IDENT) { return c.a0(x) }
+  if (k == E_FIELD && c.kindOf(c.a0(x)) == E_IDENT && c.symIs(c.a1(x), b"utf8")) { return c.a0(c.a0(x)) }
+  if (k == E_METHOD && c.a1(x) == S_share && c.kindOf(c.a0(x)) == E_IDENT && c.listLen(c.a2(x)) == 0u64) { return c.a0(c.a0(x)) }
+  NONE
+}
+
+// the `cap class` named by the declared type of argument `a` (a parameter of the enclosing
+// function), or NONE
+partial fun argCapHead(c: &Ctx, e: &Em, callee: U32, a: U32): U32 {
+  if (c.kindOf(a) != E_IDENT) { return NONE }
+  val best = enclosingFun(c, c.tokOf(a))
+  if (best == NONE) { return NONE }
+  val ps = c.a2(best)
+  for (j in 0u64 until c.listLen(ps)) {
+    val p = c.listAt(ps, j)
+    if (c.a0(p) == c.a0(a) && c.a2(p) != NONE) {
+      val h = c.typeHead(c.a2(p))
+      if (h != NONE && capModelDecl(c, e, h) != NONE) { return h }
+    }
+  }
+  NONE
+}
+
+// `x.share()` on a type parameter `T` needs the bound `T: Share` (SPEC-v3 §2.3)
+partial fun genericShareRule(c: &mut Ctx, f: U32): Bool {
+  val tps = c.a5(f)
+  if (tps == NONE || c.listLen(tps) == 0u64 || c.a4(f) == NONE) { return false }
+  val ps = c.a2(f)
+  var ns = Buf<U32>()
+  subtree(c, c.a4(f), ns)
+  for (i in 0u64 until ns.len) {
+    val x = ns[i]
+    if (c.kindOf(x) == E_METHOD && c.a1(x) == S_share && c.listLen(c.a2(x)) == 0u64 && c.kindOf(c.a0(x)) == E_IDENT) {
+      val nm = c.a0(c.a0(x))
+      for (j in 0u64 until c.listLen(ps)) {
+        val p = c.listAt(ps, j)
+        val pt = c.a2(p)
+        if (c.a0(p) == nm && pt != NONE && c.kindOf(pt) == T_NAMED) {
+          for (z in 0u64 until c.listLen(tps)) {
+            val tp = c.listAt(tps, z)
+            if (c.a0(tp) == c.a0(pt) && !boundsShare(c, c.a1(tp))) {
+              var m = Bytes()
+              m.append(b"cannot call `share()` on `")
+              c.appendSym(m, c.a0(tp))
+              m.append(b"` without the bound `")
+              c.appendSym(m, c.a0(tp))
+              m.append(b": Share`")
+              c.errorNode(c.a0(x), m)
+              return true
+            }
+          }
+        }
+      }
+    }
+  }
+  false
+}
+
 partial fun funValueRules(c: &mut Ctx, e: &mut Em, k: &Ck, f: U32) {
   if (templateRules(c, f)) { return }
+  if (genericShareRule(c, f)) { return }
   val ps = c.a2(f)
   for (i in 0u64 until c.listLen(ps)) {
     val p = c.listAt(ps, i)
@@ -565,6 +670,7 @@ partial fun astValueRules(c: &mut Ctx, e: &mut Em, k: &Ck, dn: U32, n: U32) {
     val tl = c.a2(n)
     if ((c.symIs(c.a0(n), b"Map") || c.symIs(c.a0(n), b"Set")) && tl != NONE && c.listLen(tl) >= 1u64 && !bindsName(c, k, n, c.a0(n))) {
       val kt = c.listAt(tl, 0u64)
+      if (keyOrdRule(c, e, k, kt, n)) { return }
       if (kt != NONE && c.kindOf(kt) == T_NAMED && (c.symIs(c.a0(kt), b"U128") || c.symIs(c.a0(kt), b"I128"))) {
         var m = Bytes()
         m.append(b"not implemented yet: map and set keys of type ")
@@ -1291,8 +1397,24 @@ partial fun binValueRules(c: &mut Ctx, e: &mut Em, k: &Ck, n: U32) {
   }
   if (isOrderOp(op)) {
     val t = quietType(c, e, 1000u64, c.a1(n), NONE)
+    if (t != TY_ERR && t >= TY_FIXED && e.tk(t) == K_ARRAY && isHeap(c, e, 1000u64, e.ta(t))) {
+      var m = Bytes()
+      m.append(b"not implemented yet: `<` on ")
+      typeName(c, e, 100u64, m, t)
+      m.append(b", an array of heap values (compare the elements)")
+      c.errorNode(c.a1(n), m)
+      return
+    }
     if (t != TY_ERR && t >= TY_FIXED && !orderedInts(e, t, 16u64)) {
       val tk = e.tk(t)
+      if ((tk == K_DATA || tk == K_ENUM) && !implementsEqOrd(c, e, k, t, true, 16u64)) {
+        var m = Bytes()
+        m.append(b"`<` on ")
+        typeName(c, e, 100u64, m, t)
+        m.append(b" needs an `Ord` impl (`@derive(Ord)`)")
+        c.errorNode(c.a1(n), m)
+        return
+      }
       if (tk == K_BUF || tk == K_ARRAY || tk == K_TUPLE) {
         val bad = firstNonInt(e, t, 16u64)
         var m = Bytes()
@@ -1409,6 +1531,22 @@ partial fun callValueRules(c: &mut Ctx, e: &mut Em, k: &Ck, n: U32) {
             val bs = c.a1(tp)
             for (q in 0u64 until c.listLen(bs)) {
               val b = c.listAt(bs, q)
+              if (c.symIs(b, b"Share")) {
+                val a = c.listAt(args, i)
+                val at = quietType(c, e, 1000u64, if (c.kindOf(a) == A_ARG) c.a1(a) else a, NONE)
+                val ah = argCapHead(c, e, f, if (c.kindOf(a) == A_ARG) c.a1(a) else a)
+                if (at != TY_ERR && (e.isCap(at) || at == TY_PERM || ah != NONE)) {
+                  var m = Bytes()
+                  if (ah != NONE) { c.appendSym(m, ah) } else { typeName(c, e, 100u64, m, at) }
+                  m.append(b" does not implement trait `Share` (needed by `")
+                  c.appendSym(m, c.a0(tp))
+                  m.append(b": Share` of ")
+                  msgSym(c, m, c.a0(f))
+                  m.append(b")")
+                  c.errorNode(n, m)
+                  return
+                }
+              }
               if (c.symIs(b, b"Eq") || c.symIs(b, b"Ord")) {
                 val a = c.listAt(args, i)
                 val at = quietType(c, e, 1000u64, if (c.kindOf(a) == A_ARG) c.a1(a) else a, NONE)
@@ -1424,7 +1562,7 @@ partial fun callValueRules(c: &mut Ctx, e: &mut Em, k: &Ck, n: U32) {
                   m.append(b"` of ")
                   msgSym(c, m, c.a0(f))
                   m.append(b")")
-                  c.errorNode(a, m)
+                  c.errorNode(n, m)
                   return
                 }
               }
@@ -1442,12 +1580,46 @@ partial fun callValueRules(c: &mut Ctx, e: &mut Em, k: &Ck, n: U32) {
     val ax = if (c.kindOf(a) == A_ARG) c.a1(a) else a
     val p = c.listAt(ps, i)
     val md = c.a1(p)
+    // a string literal is a String temporary, not a place of `Bytes`
+    if (md != 0u32 && c.kindOf(ax) == E_STR && c.a2(p) != NONE && c.kindOf(c.a2(p)) == T_NAMED && c.symIs(c.a0(c.a2(p)), b"Bytes")) {
+      var m = Bytes()
+      m.append(b"argument for slice parameter `")
+      c.appendSym(m, c.a0(p))
+      m.append(b"` of ")
+      msgSym(c, m, c.a0(f))
+      m.append(b" must be a place (a variable, a parameter, or `X.sub(..)`)")
+      c.errorNode(ax, m)
+      return
+    }
     if (md == 0u32 && c.listLen(tps) == 0u64) {
       val oldQ = c.regs[R_QUIET]
       c.regs[R_QUIET] = 1u64
       val pt = resolveType(c, e, 1000u64, c.a2(p))
       c.regs[R_QUIET] = oldQ
       if (pt != TY_ERR && !e.isCap(pt) && isHeap(c, e, 100u64, pt)) {
+        val sl = sharedLocal(c, ax)
+        if (sl != NONE && c.kindOf(ax) != E_IDENT) {
+          // `s.utf8` / `s.share()` shares `s`, which another argument borrows
+          for (j in 0u64 until c.listLen(args)) {
+            if (j != i && j < c.listLen(ps) && c.a1(c.listAt(ps, j)) != 0u32) {
+              val bj = c.listAt(args, j)
+              val bx = if (c.kindOf(bj) == A_ARG) c.a1(bj) else bj
+              if (placeRoot(c, bx, 16u64) == sl) {
+                var m = Bytes()
+                msgSym(c, m, sl)
+                m.append(b" is borrowed by this call and moved or shared by another of its arguments; move or share it before the call")
+                val ef = enclosingFun(c, c.tokOf(n))
+                if (ef != NONE) {
+                  m.append(b" (in function ")
+                  msgSym(c, m, c.a0(ef))
+                  m.append(b")")
+                }
+                c.errorNode(n, m)
+                return
+              }
+            }
+          }
+        }
         if (c.kindOf(ax) == E_IDENT) {
           val li = e.findLocal(c.a0(ax))
           if (li != NONE.toU64() && (e.lMode[li] == LM_REF || e.lMode[li] == LM_MUT) && !e.isHandle(li)) {
@@ -1468,7 +1640,13 @@ partial fun callValueRules(c: &mut Ctx, e: &mut Em, k: &Ck, n: U32) {
               if (placeRoot(c, bx, 16u64) == c.a0(ax)) {
                 var m = Bytes()
                 msgSym(c, m, c.a0(ax))
-                m.append(b" is borrowed by this call and moved or shared by another of its arguments")
+                m.append(b" is borrowed by this call and moved or shared by another of its arguments; move or share it before the call")
+                val ef = enclosingFun(c, c.tokOf(n))
+                if (ef != NONE) {
+                  m.append(b" (in function ")
+                  msgSym(c, m, c.a0(ef))
+                  m.append(b")")
+                }
                 c.errorNode(n, m)
                 return
               }

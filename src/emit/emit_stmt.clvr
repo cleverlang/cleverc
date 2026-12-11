@@ -957,7 +957,9 @@ partial fun xForIn(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): 
   var src0 = c.a1(s)
   // `for (x in codepoints())` in a `this` scope: `this.codepoints()`
   if (c.kindOf(src0) == E_CALL && tabGet(e.symFun, c.a0(src0)) == NONE && e.findLocal(c.a0(src0)) == NONE.toU64() &&
-      e.findLocal(S_this) != NONE.toU64() && thisHasMethod(c, e, d - 1u64, c.a0(src0))) {
+      e.findLocal(S_this) != NONE.toU64() &&
+      ((c.symIs(c.a0(src0), b"codepoints") && c.listLen(c.a1(src0)) == 0u64 && e.lTy[e.findLocal(S_this)] == TY_STRING) ||
+       thisHasMethod(c, e, d - 1u64, src0))) {
     val tn = c.node(E_IDENT, c.tokOf(src0), S_this, NONE, NONE)
     src0 = c.node(E_METHOD, c.tokOf(src0), tn, c.a0(src0), c.a1(src0))
     c.n1[s.toU64()] = src0

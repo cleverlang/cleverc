@@ -255,10 +255,27 @@ partial fun matchArgs(c: &mut Ctx, n: U32, params: U32, args: U32, first: U64, s
   val np = c.listLen(params)
   while (slots.len < np) { slots.push(NONE) }
   var pos = first
+  // the last parameter takes a function: a trailing lambda is its argument
+  var lastFn = false
+  if (np > 0u64) {
+    val lp = c.listAt(params, np - 1u64)
+    // a parameter's type is its n2, a record field's its n1
+    val lt = if (c.kindOf(lp) == F_FIELD) c.a1(lp) else c.a2(lp)
+    lastFn = lt != NONE && (c.kindOf(lt) == T_FN || (c.kindOf(lt) == T_APP && c.symIs(c.a0(lt), b"Fn")))
+  }
   for (i in 0u64 until c.listLen(args)) {
     val a = c.listAt(args, i)
     val name = c.a0(a)
-    if (name == NONE) {
+    if (name == NONE && c.a2(a) == 1u32 && lastFn && np > first) {
+      if (slots[np - 1u64] != NONE) {
+        var m = Bytes()
+        m.append(b"argument `")
+        c.appendSym(m, c.a0(c.listAt(params, np - 1u64)))
+        m.append(b"` is given twice")
+        c.errorNode(a, m)
+      }
+      slots[np - 1u64] = c.a1(a)
+    } else if (name == NONE) {
       if (pos < np) { slots[pos] = c.a1(a) }
       else { c.errorNode(a, b"too many arguments") }
       pos = pos + 1u64
@@ -930,6 +947,10 @@ partial fun xWrapCtor(c: &mut Ctx, e: &mut Em, d: U64, n: U32, s: U32, args: U32
     e.setPlace(false)
     return t
   }
+  // `Result<T, E>?` expected: the Result (the caller makes it optional)
+  if (want != NONE && e.tk(want) == K_OPT && e.tk(e.ta(want)) == K_RESULT) {
+    return xWrapCtor(c, e, d - 1u64, n, s, args, e.ta(want), out)
+  }
   if (want == NONE || e.tk(want) != K_RESULT) {
     c.errorNode(n, b"`Ok` / `Err` need an expected Result type (annotate the type)")
     return TY_ERR
@@ -1252,6 +1273,32 @@ partial fun xCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut 
     e.setPlace(false)
     return TY_BOOL
   }
+  // `Buf()` with an expected type `Buf<T>` (SPEC-v3 §3.3)
+  if (s == S_Buf && targs == NONE && tabGet(e.symFun, s) == NONE && tabGet(e.symData, s) == NONE) {
+    if (c.listLen(args) != 0u64) {
+      c.errorNode(n, b"`Buf()` takes no arguments; use `Buf<T>.zeros(n)` or `Buf<T>.withCapacity(n)`")
+      out.append(b"0")
+      return TY_ERR
+    }
+    if (want != NONE && want != TY_ERR && e.isBufLike(want) && want != TY_STRING) {
+      ensureType(c, e, d - 1u64, want)
+      out.append(b"((clv_buf *)0)")
+      e.setPlace(false)
+      return want
+    }
+    if (want != NONE && want != TY_ERR) {
+      var m = Bytes()
+      m.append(b"type mismatch: expected ")
+      typeName(c, e, d - 1u64, m, want)
+      m.append(b", found `Buf()`")
+      c.errorNode(n, m)
+      out.append(b"0")
+      return TY_ERR
+    }
+    c.errorNode(n, b"cannot infer element type of `Buf()`: add a type annotation (e.g. `val b: Buf<U8> = Buf()`) or write `Buf<T>()`")
+    out.append(b"0")
+    return TY_ERR
+  }
   if (s == S_Bytes || s == S_String) {
     if (c.listLen(args) == 0u64) {
       out.append(b"((clv_buf *)0)")
@@ -1478,6 +1525,40 @@ partial fun xIntrinsic(c: &mut Ctx, e: &mut Em, d: U64, n: U32, s: U32, args: U3
   }
   if ((s == S_rotl || s == S_rotr) && na == 2u64 && anySec(secOf(c, e, d - 1u64, items[1u64]))) {
     secReject(c, n, b"no secret traps", b"rotation by a secret amount")
+  }
+  // `targetOs()` / `targetArch()`: the build's target, as the C compiler sees it (Platform.lean)
+  if (!oneArg && !twoArg && (c.symIs(s, b"targetOs") || c.symIs(s, b"targetArch"))) {
+    if (na != 0u64) {
+      var m = Bytes()
+      m.append(b"`")
+      c.appendSym(m, s)
+      m.append(b"()` takes no arguments")
+      c.errorNode(n, m)
+      out.append(b"0")
+      return TY_ERR
+    }
+    if (want != NONE && want != TY_STRING && want != TY_ERR) {
+      var m = Bytes()
+      m.append(b"type mismatch: expected ")
+      typeName(c, e, d - 1u64, m, want)
+      m.append(b", found String")
+      c.errorNode(n, m)
+    }
+    val isOs = c.symIs(s, b"targetOs")
+    out.append(b"({ static struct { clv_buf h; uint8_t d[8]; } lit_ = {\n")
+    if (isOs) {
+      out.append(b"#if defined(__APPLE__)\n{ INT64_C(1) << 62, 6u, 6u, 1u }, \"darwin\"\n")
+      out.append(b"#elif defined(__wasm__)\n{ INT64_C(1) << 62, 4u, 4u, 1u }, \"wasm\"\n")
+      out.append(b"#elif defined(_WIN32)\n{ INT64_C(1) << 62, 7u, 7u, 1u }, \"windows\"\n")
+      out.append(b"#else\n{ INT64_C(1) << 62, 5u, 5u, 1u }, \"linux\"\n#endif\n")
+    } else {
+      out.append(b"#if defined(__aarch64__) || defined(__arm64__)\n{ INT64_C(1) << 62, 7u, 7u, 1u }, \"aarch64\"\n")
+      out.append(b"#elif defined(__wasm32__)\n{ INT64_C(1) << 62, 6u, 6u, 1u }, \"wasm32\"\n")
+      out.append(b"#else\n{ INT64_C(1) << 62, 6u, 6u, 1u }, \"x86_64\"\n#endif\n")
+    }
+    out.append(b"}; &lit_.h; })")
+    e.setPlace(false)
+    return TY_STRING
   }
   if (!oneArg && !twoArg) {
     // `f(args)` in a `this` scope: `this.f(args)` when `this` has such a method (Elab.lean

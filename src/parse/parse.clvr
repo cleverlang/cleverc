@@ -207,7 +207,8 @@ partial fun Ctx.looksTypeArgs(&this, j: U64): Bool {
     if (t == TK_IDENT && this.tv(k) <= NKEYWORDS) { return false }
     k = k + 1u64
   }
-  this.tk(k) == TK_LPAREN
+  // `f<T>(..)`, or `f<T> { .. }` with only a trailing lambda
+  this.tk(k) == TK_LPAREN || (this.tk(k) == TK_LBRACE && this.regs[R_NOTRAIL] == 0u64)
 }
 
 // ---- types -----------------------------------------------------------------------------------
@@ -570,7 +571,8 @@ partial fun pTrailingLambda(c: &mut Ctx, d: U64, args: U32): U32 decreases (d) {
   }
   val j = c.regs[R_POS]
   val lam = pLambda(c, d - 1u64)
-  val a = c.node(A_ARG, j, NONE, lam, NONE)
+  // n2 = 1: a trailing lambda (it goes to the last parameter, Elab.lean matchArgs)
+  val a = c.node(A_ARG, j, NONE, lam, 1u32)
   var items = Buf<U32>()
   for (i in 0u64 until c.listLen(args)) { items.push(c.listAt(args, i)) }
   items.push(a)
@@ -814,6 +816,10 @@ partial fun pPrimary(c: &mut Ctx, d: U64): U32 decreases (d) {
       val args = pArgs(c, d - 1u64)
       val full = c.symJoin(s, 46u8, m)
       return c.node(E_CALL, j, full, args, tl)
+    }
+    if (c.peekK() == TK_LBRACE) {
+      val args3 = pTrailingLambda(c, d - 1u64, NONE)
+      return c.node(E_CALL, j, s, args3, tl)
     }
     val args = pArgs(c, d - 1u64)
     val args2 = pTrailingLambda(c, d - 1u64, args)
@@ -1369,6 +1375,60 @@ partial fun pTypeParams(c: &mut Ctx, d: U64): U32 {
   c.makeList(ps)
 }
 
+// `where T: Tr1 + Tr2, U: Codec<Scale>` after a `fun` or `impl` header (the `where` read): the
+// bounds join those of the type parameters `tps` / `tps2` (Parser.lean parseWhereBounds);
+// `what` names the declaration in the message for an unknown name
+partial fun pWhere(c: &mut Ctx, d: U64, tps: U32, tps2: U32, what: &Bytes) {
+  c.skipNls()
+  while (c.regs[R_NERR] == 0u64) {
+    val tj = c.regs[R_POS]
+    val tn = c.expectIdent(b"a type parameter name after `where`")
+    if (c.regs[R_NERR] != 0u64) { return }
+    var tp = NONE
+    for (i in 0u64 until c.listLen(tps)) {
+      if (c.a0(c.listAt(tps, i)) == tn) { tp = c.listAt(tps, i) }
+    }
+    for (i in 0u64 until c.listLen(tps2)) {
+      if (tp == NONE && c.a0(c.listAt(tps2, i)) == tn) { tp = c.listAt(tps2, i) }
+    }
+    if (tp == NONE) {
+      var m = Bytes()
+      m.append(b"unknown type parameter `")
+      c.appendSym(m, tn)
+      m.append(b"` in `where` clause of ")
+      m.append(what)
+      c.perr(tj, m)
+      return
+    }
+    var m2 = Bytes()
+    m2.append(b"`:` and a trait bound after `")
+    c.appendSym(m2, tn)
+    m2.append(b"` in `where` clause")
+    c.expect(TK_COLON, m2)
+    var bounds = Buf<U32>()
+    val old = c.a1(tp)
+    for (i in 0u64 until c.listLen(old)) { bounds.push(c.listAt(old, i)) }
+    var first = true
+    while (c.regs[R_NERR] == 0u64 && (first || c.peekK() == TK_PLUS)) {
+      if (!first) { c.bump() }
+      first = false
+      val b = c.expectIdent(if (bounds.len == 0u64) b"a trait name after `:`" else b"a trait name after `+`")
+      var dup = false
+      for (i in 0u64 until bounds.len) { if (bounds[i] == b) { dup = true } }
+      if (!dup) { bounds.push(b) }
+      val mk = pMarker(c, d - 1u64)
+      if (mk != NONE) { c.n2[tp.toU64()] = mk }
+    }
+    val bl = c.makeList(bounds)
+    c.n1[tp.toU64()] = bl
+    val nk = c.pastNl()
+    if (c.tk(nk) != TK_COMMA) { return }
+    c.setPos(nk + 1u64)
+    c.skipNls()
+    if (!(c.tk(c.regs[R_POS]) == TK_IDENT && c.tk(c.regs[R_POS] + 1u64) == TK_COLON)) { return }
+  }
+}
+
 // the marker type arguments of a trait reference (`Codec<Scale>`: the symbol `Scale`; several
 // arguments joined by `,`), or NONE without arguments
 partial fun pMarker(c: &mut Ctx, d: U64): U32 {
@@ -1486,6 +1546,13 @@ partial fun pFunR(c: &mut Ctx, d: U64, flags: U32, recvName: U32, recvTy: U32, i
       c.setPos(p + 1u64)
       model = c.expectIdent(b"a model function")
       modelTok = p + 1u64
+    } else if (pk == TK_IDENT && c.symIs(pv, b"where")) {
+      c.setPos(p + 1u64)
+      var w = Bytes()
+      w.append(b"`")
+      c.appendSym(w, name)
+      w.append(b"`")
+      pWhere(c, d - 1u64, tps, implTps, w)
     } else if (pk == TK_IDENT && pv == S_decreases) {
       c.setPos(p + 1u64)
       dec = pExpr(c, d - 1u64)
@@ -1706,6 +1773,7 @@ partial fun pValueClass(c: &mut Ctx, d: U64): U32 {
   val j = c.bump()
   c.bump()
   val name = c.expectIdent(b"a class name")
+  val tps = pTypeParams(c, d - 1u64)
   val fields = pFieldList(c, d - 1u64)
   var reqs = Buf<U32>()
   while (c.regs[R_NERR] == 0u64) {
@@ -1727,6 +1795,7 @@ partial fun pValueClass(c: &mut Ctx, d: U64): U32 {
     members = pMembers(c, d - 1u64, name)
   }
   val n = c.node(D_DATA, j, name, fields, members)
+  c.setN5(n, tps)
   if (reqs.len > 0u64) {
     val rl = c.makeList(reqs)
     c.nreq[n.toU64()] = rl
@@ -1955,6 +2024,15 @@ partial fun pInherentImpl(c: &mut Ctx, d: U64, tps: U32) {
   val hj = c.regs[R_POS]
   val head = pType(c, d - 1u64)
   if (c.regs[R_NERR] != 0u64) { return }
+  val wp = c.pastNl()
+  if (c.tk(wp) == TK_IDENT && c.symIs(c.tv(wp), b"where")) {
+    c.setPos(wp + 1u64)
+    var w = Bytes()
+    w.append(b"`impl ")
+    if (c.typeHead(head) != NONE) { c.appendSym(w, c.typeHead(head)) }
+    w.append(b"`")
+    pWhere(c, d - 1u64, tps, NONE, w)
+  }
   val hk = c.kindOf(head)
   if (hk == T_NAMED && tps != NONE) {
     for (i in 0u64 until c.listLen(tps)) {
@@ -2020,6 +2098,15 @@ partial fun pImpl(c: &mut Ctx, d: U64): U32 {
   if (!c.atIdent(S_for)) { c.perr(c.regs[R_POS], b"expected `for` in `impl Trait for Type`") }
   c.bump()
   val head = pType(c, d - 1u64)
+  val wp = c.pastNl()
+  if (c.tk(wp) == TK_IDENT && c.symIs(c.tv(wp), b"where")) {
+    c.setPos(wp + 1u64)
+    var w = Bytes()
+    w.append(b"`impl ")
+    c.appendSym(w, tr)
+    w.append(b"`")
+    pWhere(c, d - 1u64, tps, NONE, w)
+  }
   c.skipNls()
   var ms = NONE
   var cs = NONE

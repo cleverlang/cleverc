@@ -10,6 +10,7 @@ const CAST_VARIANT: U8 = 1u8   // an enum local known to be variant castVar
 const CAST_SOME: U8 = 2u8      // an optional local known to hold a value
 const CAST_OK: U8 = 3u8        // a Result local known to be Ok
 const CAST_ERR: U8 = 4u8       // a Result local known to be Err
+const CAST_VARSOME: U8 = 5u8   // a `var` optional tested not null: still `T?` (SPEC-v3 §1.2), noted for the message
 
 const SINK_NONE: U32 = 0xFFFFFFFFu32
 const SINK_RET: U32 = 0xFFFFFFFEu32

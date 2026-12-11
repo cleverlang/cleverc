@@ -553,6 +553,12 @@ partial fun xIdent(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut
       cLocal(c, p, cid, s)
     }
     val ci = e.findCast(cid)
+    if (ci != NONE.toU64() && e.castKind[ci] == CAST_VARSOME && e.tk(t) == K_OPT && want != NONE && want != TY_ERR &&
+        e.tk(want) != K_OPT && e.tk(want) != K_TPARAM) {
+      varCastErr(c, n, s)
+      out.append(b"0")
+      return TY_ERR
+    }
     if (ci != NONE.toU64() && e.castKind[ci] == CAST_SOME && e.tk(t) == K_OPT) {
       out.append(p)
       out.append(b".v")
@@ -578,6 +584,12 @@ partial fun xIdent(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut
   val ti = e.findLocal(S_this)
   if (ti != NONE.toU64()) {
     val tt = e.lTy[ti]
+    // `len` of a buffer, string or array receiver (Elab.lean elabThisMethod?)
+    if (s == S_len && tabGet(e.symConst, s) == NONE && (e.isBufLike(tt) || e.tk(tt) == K_ARRAY)) {
+      val tn = c.node(E_IDENT, c.tokOf(n), S_this, NONE, NONE)
+      val fn = c.node(E_FIELD, c.tokOf(n), tn, S_len, NONE)
+      return xE(c, e, d - 1u64, fn, want, out)
+    }
     if (e.tk(tt) == K_DATA && c.fieldIndex(e.fieldsOf(c, tt, 0u64), s) != NONE.toU64()) {
       val tn = c.node(E_IDENT, c.tokOf(n), S_this, NONE, NONE)
       val fn = c.node(E_FIELD, c.tokOf(n), tn, s, NONE)
@@ -985,6 +997,24 @@ partial fun xBin(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut B
   rt
 }
 
+// "smart cast impossible: x is mutable; bind it with val first" (Elab.lean)
+partial fun varCastErr(c: &mut Ctx, n: U32, s: U32) {
+  var m = Bytes()
+  m.append(b"smart cast impossible: ")
+  c.appendSym(m, s)
+  m.append(b" is mutable; bind it with val first")
+  c.errorNode(n, m)
+}
+
+// is `n` a `var` optional local tested not null (its payload wanted where it stays `T?`)?
+partial fun isVarCast(c: &Ctx, e: &Em, n: U32): Bool {
+  if (c.kindOf(n) != E_IDENT) { return false }
+  val li = e.findLocal(c.a0(n))
+  if (li == NONE.toU64() || e.tk(e.lTy[li]) != K_OPT) { return false }
+  val ci = e.findCast(e.lCid[li])
+  ci != NONE.toU64() && e.castKind[ci] == CAST_VARSOME
+}
+
 // push the smart casts implied by `cond` being `positive` (true) / false
 partial fun condCasts(c: &mut Ctx, e: &mut Em, d: U64, cond: U32, positive: Bool) decreases (d) {
   val k = c.kindOf(cond)
@@ -1034,7 +1064,8 @@ partial fun castSome(c: &mut Ctx, e: &mut Em, s: U32) {
   val li = e.findLocal(s)
   if (li == NONE.toU64()) { return }
   val t = e.lTy[li]
-  if (e.tk(t) == K_OPT) { e.pushCast(s, CAST_SOME, 0u32) }
+  // a `var` is never smart-cast: it may change between the test and the use
+  if (e.tk(t) == K_OPT) { e.pushCast(s, if (e.lMode[li] == LM_VAR) CAST_VARSOME else CAST_SOME, 0u32) }
 }
 
 // smart-cast local `s` by the pattern `is q1[.q2]`

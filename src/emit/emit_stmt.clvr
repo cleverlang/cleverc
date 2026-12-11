@@ -718,6 +718,21 @@ partial fun xAssign(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>):
 }
 
 partial fun xAssign1(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  // `x op= v` on a record with `operator fun`s: `x = x op v` (the target has no calls, so
+  // reading it twice is the same as once)
+  if (c.a1(s) != 0u32 && e.regs[X_HASOPS] != 0u64) {
+    val tg = c.a0(s)
+    val qt = quietType(c, e, 1000u64, tg, NONE)
+    if (qt != TY_ERR && qt >= TY_FIXED && (e.tk(qt) == K_DATA || e.tk(qt) == K_ENUM)) {
+      if (!rgNoCalls(c, tg)) {
+        c.errorNode(s, b"not implemented yet: a compound assignment through an operator function to a target with calls; bind the target first")
+        return TY_ERR
+      }
+      val bn = c.node(E_BIN, c.tokOf(s), c.a1(s), tg, c.a2(s))
+      val an = c.node(c.kindOf(s), c.tokOf(s), tg, 0u32, bn)
+      return xAssign1(c, e, d - 1u64, an, out)
+    }
+  }
   val os = xIndexSet(c, e, d - 1u64, s, out)
   if (os != NONE) { return os }
   val target = c.a0(s)

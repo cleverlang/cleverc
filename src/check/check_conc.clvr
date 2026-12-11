@@ -600,7 +600,7 @@ partial fun concParCall(c: &mut Ctx, e: &mut Em, k: &mut Ck, n: U32) {
         return
       }
     }
-    parBodyRules(c, e, k, comp, b"par(..)")
+    parBodyRules(c, e, k, comp, b"par(..)", c.tokOf(n))
     if (c.regs[R_NERR] != 0u64) { return }
   }
 }

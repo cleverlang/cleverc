@@ -1483,13 +1483,30 @@ partial fun xVecIntrinsic(c: &mut Ctx, e: &mut Em, d: U64, n: U32, s: U32, args:
     out.append(b"({ ")
     out.append(pre)
     e.cType(out, t0)
-    out.append(b" v_; memset(&v_, 0, sizeof v_); uint64_t c_ = 0; for (unsigned i_ = 0; i_ < ")
-    appendU64(out, cnt)
-    out.append(b"; i_++) if ((")
-    out.append(kp)
-    out.append(b" >> i_) & 1) v_.l[c_++] = ")
-    out.append(a)
-    out.append(b".l[i_]; ((")
+    out.append(b" v_; memset(&v_, 0, sizeof v_); uint64_t c_ = 0; ")
+    if (isCmpU16 || isCmpU32) {
+      // the operands may be secret: no branch on a mask bit and no store at a mask-dependent
+      // index. Lane i_ goes to every output lane j_ under the mask (keep and c_ == j_).
+      out.append(b"for (unsigned i_ = 0; i_ < ")
+      appendU64(out, cnt)
+      out.append(b"; i_++) { uint64_t k_ = (")
+      out.append(kp)
+      out.append(b" >> i_) & 1; for (unsigned j_ = 0; j_ < ")
+      appendU64(out, cnt)
+      out.append(b"; j_++) v_.l[j_] |= ")
+      out.append(a)
+      out.append(b".l[i_] & (")
+      e.cType(out, lane)
+      out.append(b")(0 - (k_ & (uint64_t)(c_ == j_))); c_ += k_; } ((")
+    } else {
+      out.append(b"for (unsigned i_ = 0; i_ < ")
+      appendU64(out, cnt)
+      out.append(b"; i_++) if ((")
+      out.append(kp)
+      out.append(b" >> i_) & 1) v_.l[c_++] = ")
+      out.append(a)
+      out.append(b".l[i_]; ((")
+    }
     e.cType(out, rt)
     out.append(b"){ .f0 = v_, .f1 = c_ }); })")
     return rt

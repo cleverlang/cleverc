@@ -960,6 +960,7 @@ partial fun Em.restoreFrom(&mut this, s: &Buf<U64>, done: &Buf<U8>, help: &Buf<U
     this.fiKey.truncate(nfi)
     this.unitFile.truncate(nfi)
     this.fiSelf.truncate(nfi)
+    if (this.fiRecv.len > nfi) { this.fiRecv.truncate(nfi) }
     for (i in 0u64 until this.symFi.len) {
       if (this.symFi[i] != NONE && this.symFi[i].toU64() >= nfi) { this.symFi[i] = NONE }
     }
@@ -967,6 +968,7 @@ partial fun Em.restoreFrom(&mut this, s: &Buf<U64>, done: &Buf<U8>, help: &Buf<U
   if (this.regs[X_NEXTFI] > nfi) { this.regs[X_NEXTFI] = nfi }
   this.callFrom.truncate(s[6u64])
   this.callTo.truncate(s[6u64])
+  this.callAt.truncate(s[6u64])
   this.measFi.truncate(s[8u64])
   for (i in 0u64 until this.tyDone.len) { this.tyDone[i] = if (i < done.len) done[i] else 0u8 }
   for (i in 0u64 until this.tyHelp.len) { this.tyHelp[i] = if (i < help.len) help[i] else 0u8 }

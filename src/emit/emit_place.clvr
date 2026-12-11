@@ -533,9 +533,24 @@ partial fun xElvis(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut
   if (want != NONE && e.tk(want) != K_OPT) { lw = e.mkOpt(c, want) }
   if (want != NONE && e.tk(want) == K_OPT) { lw = want }
   var lv = Bytes()
-  val lt = xVal(c, e, d - 1u64, c.a0(n), NONE, lv)
+  var lt = xVal(c, e, d - 1u64, c.a0(n), NONE, lv)
+  // a plain value where the result's type is known: lifted to `T?` (Elab.lean elabElvis types
+  // the left side against it)
+  if (lt != TY_ERR && e.tk(lt) != K_OPT && e.tk(lt) != K_RESULT && lw != NONE && e.ta(lw) == lt) {
+    var lv2 = Bytes()
+    val lt2 = xVal(c, e, d - 1u64, c.a0(n), lw, lv2)
+    if (e.tk(lt2) == K_OPT) {
+      lt = lt2
+      lv = lv2
+    }
+  }
   if (e.tk(lt) != K_OPT && e.tk(lt) != K_RESULT) {
-    if (lt != TY_ERR) { c.errorNode(n, b"`?:` needs an optional value on the left") }
+    if (lt != TY_ERR) {
+      var m = Bytes()
+      m.append(b"`?:` needs an optional value (T?) on its left, found ")
+      typeName(c, e, d - 1u64, m, lt)
+      c.errorNode(n, m)
+    }
     out.append(lv)
     return lt
   }
@@ -613,6 +628,7 @@ partial fun xTry(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>): U3
     out.append(v)
     return TY_ERR
   }
+  arenaRetRule(c, e, n, ret)
   val k = e.newTmp()
   ensureType(c, e, d - 1u64, t)
   ensureType(c, e, d - 1u64, ret)

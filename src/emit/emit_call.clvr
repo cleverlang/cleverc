@@ -255,10 +255,27 @@ partial fun matchArgs(c: &mut Ctx, n: U32, params: U32, args: U32, first: U64, s
   val np = c.listLen(params)
   while (slots.len < np) { slots.push(NONE) }
   var pos = first
+  // the last parameter takes a function: a trailing lambda is its argument
+  var lastFn = false
+  if (np > 0u64) {
+    val lp = c.listAt(params, np - 1u64)
+    // a parameter's type is its n2, a record field's its n1
+    val lt = if (c.kindOf(lp) == F_FIELD) c.a1(lp) else c.a2(lp)
+    lastFn = lt != NONE && (c.kindOf(lt) == T_FN || (c.kindOf(lt) == T_APP && c.symIs(c.a0(lt), b"Fn")))
+  }
   for (i in 0u64 until c.listLen(args)) {
     val a = c.listAt(args, i)
     val name = c.a0(a)
-    if (name == NONE) {
+    if (name == NONE && c.a2(a) == 1u32 && lastFn && np > first) {
+      if (slots[np - 1u64] != NONE) {
+        var m = Bytes()
+        m.append(b"argument `")
+        c.appendSym(m, c.a0(c.listAt(params, np - 1u64)))
+        m.append(b"` is given twice")
+        c.errorNode(a, m)
+      }
+      slots[np - 1u64] = c.a1(a)
+    } else if (name == NONE) {
       if (pos < np) { slots[pos] = c.a1(a) }
       else { c.errorNode(a, b"too many arguments") }
       pos = pos + 1u64
@@ -365,6 +382,7 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
   val fi = instFor(c, e, decl, tl)
   e.callFrom.push(e.regs[X_CURFI].truncU32())
   e.callTo.push(fi)
+  e.callAt.push(n)
   var bmodes = Buf<U32>()
   for (i in 0u64 until np) { bmodes.push(c.a1(c.listAt(params, i))) }
   checkCallBorrows(c, e, n, decl, slots, bmodes)
@@ -535,7 +553,15 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
         val tli = if (i == 0u64 && recv != NONE) NONE.toU64() else takeLocal(c, e, d - 1u64, a)
         val savedMove = e.regs[X_MOVE]
         if (tli != NONE.toU64()) { e.regs[X_MOVE] = a.toU64() }
-        if (c.kindOf(a) == E_LAMBDA) { xLambda(c, e, d - 1u64, a, pt, false, v) } else { xVal(c, e, d - 1u64, a, pt, v) }
+        // `f(x, { .. })`: a block given to a function parameter is a lambda without parameters
+        if (c.kindOf(a) == E_BLOCK && e.tk(pt) == K_FN) { a = c.node(E_LAMBDA, c.tokOf(a), NONE, c.a0(a), NONE) }
+        if (c.kindOf(a) == E_LAMBDA) {
+          // the lambda of a receiver function parameter `(&mut T).(..) -> R` binds `this`
+          val ptn = c.a2(c.listAt(params, i))
+          if (c.kindOf(ptn) == T_FN && c.a3(ptn) == 1u32) { e.regs[X_RECVLAM] = ptn.toU64() + 1u64 }
+          xLambda(c, e, d - 1u64, a, pt, false, v)
+          e.regs[X_RECVLAM] = 0u64
+        } else { xVal(c, e, d - 1u64, a, pt, v) }
         e.regs[X_MOVE] = savedMove
         if (tli != NONE.toU64()) { clearLocal(c, e, tli, post) }
         if (hoist && !c.isTrivial(a)) {
@@ -922,6 +948,10 @@ partial fun xWrapCtor(c: &mut Ctx, e: &mut Em, d: U64, n: U32, s: U32, args: U32
     e.setPlace(false)
     return t
   }
+  // `Result<T, E>?` expected: the Result (the caller makes it optional)
+  if (want != NONE && e.tk(want) == K_OPT && e.tk(e.ta(want)) == K_RESULT) {
+    return xWrapCtor(c, e, d - 1u64, n, s, args, e.ta(want), out)
+  }
   if (want == NONE || e.tk(want) != K_RESULT) {
     c.errorNode(n, b"`Ok` / `Err` need an expected Result type (annotate the type)")
     return TY_ERR
@@ -951,6 +981,103 @@ partial fun xWrapCtor(c: &mut Ctx, e: &mut Em, d: U64, n: U32, s: U32, args: U32
 }
 
 // `f(args)`: a function, a record, `Some/Ok/Err`, or an intrinsic
+// `toU32`, `truncI16`, `checkedU8`, `toF32`, `toF64`: a conversion method's name
+partial fun isConvName(c: &Ctx, s: U32): Bool {
+  if (c.symIs(s, b"toF32") || c.symIs(s, b"toF64")) { return true }
+  for (q in 0u64 until 3u64) {
+    for (w in 0u64 until 5u64) {
+      val bits = if (w == 0u64) 8u64 else if (w == 1u64) 16u64 else if (w == 2u64) 32u64 else if (w == 3u64) 64u64 else 128u64
+      var a = Bytes()
+      a.append(if (q == 0u64) b"to" else if (q == 1u64) b"trunc" else b"checked")
+      a.append(b"U")
+      appendU64(a, bits)
+      if (c.symIs(s, a)) { return true }
+      var b = Bytes()
+      b.append(if (q == 0u64) b"to" else if (q == 1u64) b"trunc" else b"checked")
+      b.append(b"I")
+      appendU64(b, bits)
+      if (c.symIs(s, b)) { return true }
+    }
+  }
+  false
+}
+
+// `f(args)` tried as `this.f(args)`: its type, or NONE when `this` has no method `f` (the
+// error it would give says so, which is dropped: the caller reports `f` unknown)
+partial fun xThisTrial(c: &mut Ctx, e: &mut Em, d: U64, n: U32, s: U32, want: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  if (e.findLocal(S_this) == NONE.toU64()) { return NONE }
+  val e0 = c.errs.len
+  val n0 = c.regs[R_NERR]
+  val q0 = c.regs[R_QERR]
+  var tmp = Bytes()
+  val t = xThisCall(c, e, d - 1u64, n, want, tmp)
+  if (c.regs[R_QUIET] != 0u64 && c.regs[R_QERR] > q0) {
+    c.regs[R_QERR] = q0
+    return NONE
+  }
+  if (c.regs[R_NERR] > n0) {
+    var line = Bytes()
+    var i = e0
+    while (i < c.errs.len && c.errs[i] != 10u8) {
+      line.push(c.errs[i])
+      i = i + 1u64
+    }
+    var um = Bytes()
+    um.append(b": unknown method `")
+    c.appendSym(um, s)
+    um.append(b"`")
+    var hm = Bytes()
+    hm.append(b" has no member `")
+    c.appendSym(hm, s)
+    hm.append(b"`")
+    var bm = Bytes()
+    bm.append(b" has no method `")
+    c.appendSym(bm, s)
+    bm.append(b"`")
+    var rm = Bytes()
+    rm.append(b".")
+    c.appendSym(rm, s)
+    rm.append(b"` has no receiver")
+    var ub = Bytes()
+    ub.append(b": unknown buffer method `")
+    c.appendSym(ub, s)
+    ub.append(b"`")
+    if (contains(line, um) || contains(line, hm) || contains(line, bm) || contains(line, rm) || contains(line, ub)) {
+      c.errs.truncate(e0)
+      c.regs[R_NERR] = n0
+      return NONE
+    }
+  }
+  out.append(tmp)
+  t
+}
+
+// the intrinsics and scalar primitives Elab.lean resolves before any declaration
+// (Intrinsic.ofName?, ScalarPrim.names)
+partial fun isPrimCallName(c: &Ctx, s: U32): Bool =
+  s == S_mulHi || s == S_rotl || s == S_rotr || s == S_uabs || s == S_clz || s == S_ctz ||
+  c.symIs(s, b"mulWide") || c.symIs(s, b"addCarry") || c.symIs(s, b"subBorrow") ||
+  c.symIs(s, b"byteSwap") || c.symIs(s, b"select") || s == S_likely || s == S_unlikely
+
+// `f(args)` as `this.f(args)`
+partial fun xThisCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  val tn = c.node(E_IDENT, c.tokOf(n), S_this, NONE, NONE)
+  val mn = c.node(E_METHOD, c.tokOf(n), tn, c.a0(n), c.a1(n))
+  xE(c, e, d - 1u64, mn, want, out)
+}
+
+// does the receiver `this` have the method a call `f(args)` (node `n`) names? A member or
+// extension function of its type, or a method `this.f(args)` types as quietly
+partial fun thisHasMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32): Bool decreases (d) {
+  val li = e.findLocal(S_this)
+  if (li == NONE.toU64()) { return false }
+  val h = e.headSym(c, e.lTy[li])
+  if (h != NONE && e.memberFun(c, h, c.a0(n)) != NONE) { return true }
+  val tn = c.node(E_IDENT, c.tokOf(n), S_this, NONE, NONE)
+  val mn = c.node(E_METHOD, c.tokOf(n), tn, c.a0(n), c.a1(n))
+  quietType(c, e, d - 1u64, mn, NONE) != TY_ERR
+}
+
 partial fun xCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut Buf<U8>): U32 decreases (d) {
   val s = c.a0(n)
   val args = c.a1(n)
@@ -967,14 +1094,26 @@ partial fun xCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut 
   var f = tabGet(e.symFun, s)
   // the global a local of the same name hides elsewhere in the declaration (`val f = f()`)
   if (f == NONE && c.a3(n) != NONE) { f = tabGet(e.symFun, c.a3(n)) }
+  // a member or extension function named unqualified inside a `this` scope (a member, an
+  // extension, an `impl` method or a receiver lambda): `f(x)` is `this.f(x)`; a top-level
+  // function of that name wins (Elab.lean)
+  if (f != NONE && c.a1(f) != NONE && e.findLocal(S_this) != NONE.toU64()) { return xThisCall(c, e, d - 1u64, n, want, out) }
+  // a `private` function of another package is not visible here: `this.f` when it exists
+  if (f != NONE && (c.flags(f) & FL_PRIVATE) != 0u32 && e.findLocal(S_this) != NONE.toU64() &&
+      c.fileOfNode(f) < c.fPkg.len && c.fileOfNode(n) < c.fPkg.len && c.fPkg[c.fileOfNode(f)] != c.fPkg[c.fileOfNode(n)] &&
+      thisHasMethod(c, e, d - 1u64, n)) {
+    return xThisCall(c, e, d - 1u64, n, want, out)
+  }
   if (f != NONE) { return xUserCall(c, e, d - 1u64, n, f, NONE, args, targs, want, out) }
   // inside a trait's default method: `encode(this, e)` / `decode(b, o)` are members of `This`
-  if (e.regs[X_SELFTY] != NONE.toU64() && e.regs[X_SELFTY] != 0u64) {
+  // (an intrinsic's name stays the intrinsic: Elab.lean resolves those before declarations)
+  if (e.regs[X_SELFTY] != NONE.toU64() && e.regs[X_SELFTY] != 0u64 && !isPrimCallName(c, s)) {
     val st = e.regs[X_SELFTY].truncU32()
     val sh = e.headSym(c, st)
     if (sh != NONE) {
       val mf = e.memberFun(c, sh, s)
-      if (mf != NONE && c.isMemberOfTraitCall(mf)) {
+      // arity-aware: `encode(this, e)` names the receiver; `encode(e)` is `this.encode(e)`
+      if (mf != NONE && c.isMemberOfTraitCall(mf) && c.listLen(args) == c.listLen(c.a2(mf))) {
         val savedSt = e.regs[X_STATICSELF]
         e.regs[X_STATICSELF] = st.toU64()
         val r = xUserCall(c, e, d - 1u64, n, mf, NONE, args, targs, want, out)
@@ -1015,6 +1154,32 @@ partial fun xCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut 
     out.append(if (isHeap(c, e, d - 1u64, pt)) b"false" else b"true")
     e.setPlace(false)
     return TY_BOOL
+  }
+  // `Buf()` with an expected type `Buf<T>` (SPEC-v3 §3.3)
+  if (s == S_Buf && targs == NONE && tabGet(e.symFun, s) == NONE && tabGet(e.symData, s) == NONE) {
+    if (c.listLen(args) != 0u64) {
+      c.errorNode(n, b"`Buf()` takes no arguments; use `Buf<T>.zeros(n)` or `Buf<T>.withCapacity(n)`")
+      out.append(b"0")
+      return TY_ERR
+    }
+    if (want != NONE && want != TY_ERR && e.isBufLike(want) && want != TY_STRING) {
+      ensureType(c, e, d - 1u64, want)
+      out.append(b"((clv_buf *)0)")
+      e.setPlace(false)
+      return want
+    }
+    if (want != NONE && want != TY_ERR) {
+      var m = Bytes()
+      m.append(b"type mismatch: expected ")
+      typeName(c, e, d - 1u64, m, want)
+      m.append(b", found `Buf()`")
+      c.errorNode(n, m)
+      out.append(b"0")
+      return TY_ERR
+    }
+    c.errorNode(n, b"cannot infer element type of `Buf()`: add a type annotation (e.g. `val b: Buf<U8> = Buf()`) or write `Buf<T>()`")
+    out.append(b"0")
+    return TY_ERR
   }
   if (s == S_Bytes || s == S_String) {
     if (c.listLen(args) == 0u64) {
@@ -1243,7 +1408,80 @@ partial fun xIntrinsic(c: &mut Ctx, e: &mut Em, d: U64, n: U32, s: U32, args: U3
   if ((s == S_rotl || s == S_rotr) && na == 2u64 && anySec(secOf(c, e, d - 1u64, items[1u64]))) {
     secReject(c, n, b"no secret traps", b"rotation by a secret amount")
   }
+  // `targetOs()` / `targetArch()`: the build's target, as the C compiler sees it (Platform.lean)
+  if (!oneArg && !twoArg && (c.symIs(s, b"targetOs") || c.symIs(s, b"targetArch"))) {
+    if (na != 0u64) {
+      var m = Bytes()
+      m.append(b"`")
+      c.appendSym(m, s)
+      m.append(b"()` takes no arguments")
+      c.errorNode(n, m)
+      out.append(b"0")
+      return TY_ERR
+    }
+    if (want != NONE && want != TY_STRING && want != TY_ERR) {
+      var m = Bytes()
+      m.append(b"type mismatch: expected ")
+      typeName(c, e, d - 1u64, m, want)
+      m.append(b", found String")
+      c.errorNode(n, m)
+    }
+    val isOs = c.symIs(s, b"targetOs")
+    out.append(b"({ static struct { clv_buf h; uint8_t d[8]; } lit_ = {\n")
+    if (isOs) {
+      out.append(b"#if defined(__APPLE__)\n{ INT64_C(1) << 62, 6u, 6u, 1u }, \"darwin\"\n")
+      out.append(b"#elif defined(__wasm__)\n{ INT64_C(1) << 62, 4u, 4u, 1u }, \"wasm\"\n")
+      out.append(b"#elif defined(_WIN32)\n{ INT64_C(1) << 62, 7u, 7u, 1u }, \"windows\"\n")
+      out.append(b"#else\n{ INT64_C(1) << 62, 5u, 5u, 1u }, \"linux\"\n#endif\n")
+    } else {
+      out.append(b"#if defined(__aarch64__) || defined(__arm64__)\n{ INT64_C(1) << 62, 7u, 7u, 1u }, \"aarch64\"\n")
+      out.append(b"#elif defined(__wasm32__)\n{ INT64_C(1) << 62, 6u, 6u, 1u }, \"wasm32\"\n")
+      out.append(b"#else\n{ INT64_C(1) << 62, 6u, 6u, 1u }, \"x86_64\"\n#endif\n")
+    }
+    out.append(b"}; &lit_.h; })")
+    e.setPlace(false)
+    return TY_STRING
+  }
   if (!oneArg && !twoArg) {
+    // `f(args)` in a `this` scope: `this.f(args)` when `this` has such a method (Elab.lean
+    // elabThisMethod?)
+    val tt = xThisTrial(c, e, d - 1u64, n, s, want, out)
+    if (tt != NONE) { return tt }
+    if (isConvName(c, s)) {
+      var m = Bytes()
+      m.append(b"`")
+      c.appendSym(m, s)
+      m.append(b"` is a method: write `x.")
+      c.appendSym(m, s)
+      m.append(b"()`")
+      c.errorNode(n, m)
+      out.append(b"0")
+      return TY_ERR
+    }
+    if (c.symIs(s, b"arena") && na == 1u64) {
+      val ab = c.a1(c.listAt(args, 0u64))
+      if (c.kindOf(ab) == E_BLOCK) {
+        // `arena { body }` (SPEC-v3 §2.6): the body's blocks come from a fresh arena of the
+        // heap runtime (runtime/clever_arena.h), released when the body ends; the handle is
+        // declared first, so its exit runs after the body's locals are dropped (also on
+        // `return` and `break`)
+        val k = e.newTmp()
+        out.append(b"({ uint32_t ")
+        cTmp(out, k)
+        out.append(b" __attribute__((cleanup(clv_arena_cl))) = clv_arena_enter_x(); ")
+        val oldA = e.regs[X_ARENA]
+        e.regs[X_ARENA] = e.lTy.len + 1u64
+        e.regs[X_ARENAUSED] = 1u64
+        val bt = xStmtExpr(c, e, d - 1u64, ab, want, out)
+        e.regs[X_ARENA] = oldA
+        out.append(b"; })")
+        if (bt != TY_ERR && bt != TY_NEVER && isHeap(c, e, 100u64, bt)) {
+          arenaTyErr(c, e, n, b"the value of an arena must be heap-free (a heap value would point into the arena, which is freed when it ends): it has type `", bt)
+        }
+        e.setPlace(false)
+        return bt
+      }
+    }
     var m = Bytes()
     m.append(b"unknown function `")
     c.appendSym(m, s)
@@ -1253,7 +1491,12 @@ partial fun xIntrinsic(c: &mut Ctx, e: &mut Em, d: U64, n: U32, s: U32, args: U3
     return TY_ERR
   }
   if ((oneArg && na != 1u64) || (twoArg && na != 2u64)) {
-    c.errorNode(n, b"wrong number of arguments")
+    var m = Bytes()
+    m.append(b"`")
+    c.appendSym(m, s)
+    m.append(if (oneArg) b"` takes 1 argument, got " else b"` takes 2 arguments, got ")
+    appendU64(m, na)
+    c.errorNode(n, m)
     return TY_ERR
   }
   var pre = Bytes()
@@ -1549,4 +1792,35 @@ partial fun wholeSliceArg(c: &mut Ctx, e: &mut Em, d: U64, a: U32, tn: U32, pt: 
   e.cType(vn, e.bufElem(pt))
   vn.append(b"))")
   true
+}
+
+// an arena rule's error ending in the type `t` (Arenas.lean)
+partial fun arenaTyErr(c: &mut Ctx, e: &mut Em, n: U32, msg: &Bytes, t: U32) {
+  var m = Bytes()
+  m.append(msg)
+  typeName(c, e, 64u64, m, t)
+  m.append(b"`")
+  c.errorNode(n, m)
+}
+
+// inside an arena, `return v` / `?` must not carry a heap value out (Arenas.lean)
+partial fun arenaRetRule(c: &mut Ctx, e: &mut Em, n: U32, t: U32) {
+  if (e.regs[X_ARENA] == 0u64 || t == TY_ERR || !isHeap(c, e, 100u64, t)) { return }
+  arenaTyErr(c, e, n, b"cannot return a heap value from inside an arena (it would point into the arena, which is freed when it ends): it has type `", t)
+}
+
+// inside an arena, `x = v` with `x` declared outside it: `v` must be heap-free (Arenas.lean)
+partial fun arenaAssignRule(c: &mut Ctx, e: &mut Em, d: U64, s: U32) decreases (d) {
+  if (e.regs[X_ARENA] == 0u64) { return }
+  val rn = placeRootNode(c, c.a0(s))
+  if (rn == NONE) { return }
+  val li = e.findLocal(c.a0(rn))
+  if (li != NONE.toU64() && li + 1u64 >= e.regs[X_ARENA]) { return }
+  val vt = quietType(c, e, d - 1u64, c.a2(s), NONE)
+  if (vt == TY_ERR || !isHeap(c, e, 100u64, vt)) { return }
+  var m = Bytes()
+  m.append(b"cannot assign a heap value to ")
+  msgSym(c, m, c.a0(rn))
+  m.append(b", declared outside the arena: it would point into the arena, which is freed when it ends")
+  c.errorNode(rn, m)
 }

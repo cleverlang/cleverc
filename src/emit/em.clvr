@@ -56,6 +56,8 @@ data Em(
   val lamAsg: Buf<U8>,
   val callFrom: Buf<U32>,
   val callTo: Buf<U32>,
+  val callAt: Buf<U32>,   // per call edge: the call's node
+  val fiRecv: Buf<U32>,   // per instance: the type of its `this`, or NONE
   val measFi: Buf<U32>,
   val tyPend: Buf<U32>,
   val lSec: Buf<U8>,
@@ -71,6 +73,10 @@ data Em(
   val cacheCid: Buf<U32>,
   val viewCid: Buf<U32>,
   val cacheMut: Buf<U32>,
+  val fiFrame: Buf<U64>,  // per instance: its abstract frame in bytes (`@limits(stack = ..)`)
+  val frFi: Buf<U32>,     // the typed bindings of the frames: instance, type (sized after emission)
+  val frTy: Buf<U32>,
+  val lTn: Buf<U32>,      // per local: its declared type node before substitution (NONE: unknown)
   val rg: Rg
 )
 
@@ -98,7 +104,11 @@ const X_HASOPS: U64 = 19u64    // the program declares an `operator fun`
 const X_MARKER: U64 = 20u64    // the marker of the trait family in effect (`Codec<Scale>`: Scale), NONE
 const X_MOVE: U64 = 21u64     // the node an owned use moves out of its local instead of sharing
 const X_NOC: U64 = 22u64       // 1: keep no emitted C (`check` reads none; it only needs the checks the emitter makes)
-const X_COUNT: U64 = 23u64
+const X_RECVLAM: U64 = 23u64  // 1: the lambda being emitted is the argument of a receiver function parameter
+const X_FRAME: U64 = 24u64    // the abstract frame of the instance being emitted, so far
+const X_ARENA: U64 = 25u64    // 1 + the locals declared outside the innermost open `arena`, 0 outside every arena
+const X_ARENAUSED: U64 = 26u64 // 1 once an `arena` is emitted: the runtime takes the arena allocator
+const X_COUNT: U64 = 27u64
 
 // local modes
 const LM_VAL: U8 = 0u8       // an immutable local (C variable)
@@ -111,12 +121,7 @@ const LM_ELEM: U8 = 5u8      // an element view of a buffer (type T): C `clv_buf
 partial fun newEm(): Em {
   var regs = Buf<U64>()
   for (i in 0u64 until X_COUNT) { regs.push(if (i == X_MOVE) NONE.toU64() else 0u64) }
-  Em(regs, Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U8>(), Buf<U8>(), Buf<U8>(),
-    Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Bytes(), Bytes(), Bytes(), Bytes(),
-    Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(),
-    Buf<U64>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(),
-    Buf<U64>(), Buf<U32>(), Buf<U32>(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(),
-    Buf<U32>(), Buf<U64>(), Buf<U64>(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), newRg())
+  Em(regs, Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U8>(), Buf<U8>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Bytes(), Bytes(), Bytes(), Bytes(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U64>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U64>(), Buf<U64>(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), newRg())
 }
 
 // ---- symbol-indexed tables -------------------------------------------------------------------
@@ -320,6 +325,13 @@ partial fun Em.addFun(&mut this, c: &mut Ctx, f: U32) {
     if (head != NONE) {
       val ms = c.memberSym(head, c.a0(f))
       tabSet(this.symFun, ms, f)
+      // a static member (no `this`) also under `T.m!`: `T.m()` still finds it when an
+      // extension `fun T.m(&this)` takes the plain name
+      val ps = c.a2(f)
+      if (c.listLen(ps) == 0u64 || c.a0(c.listAt(ps, 0u64)) != S_this) {
+        val sk = c.symJoin(ms, 33u8, S_This)
+        if (tabGet(this.symFun, sk) == NONE) { tabSet(this.symFun, sk, f) }
+      }
     }
   }
 }

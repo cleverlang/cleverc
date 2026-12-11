@@ -383,6 +383,61 @@ partial fun xInt(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, neg: Bool, 
   t
 }
 
+// the declared type node of expression `x` before substitution, where it follows from the
+// declarations: a local's, a record field's (its type arguments put in), an element's
+partial fun genericTn(c: &Ctx, e: &Em, x: U32, depth: U64): U32 decreases (depth) {
+  if (depth == 0u64 || x == NONE) { return NONE }
+  val k = c.kindOf(x)
+  if (k == E_IDENT) {
+    val li = e.findLocal(c.a0(x))
+    return if (li == NONE.toU64()) NONE else e.localTn(li)
+  }
+  if (k == E_INDEX) {
+    val rt = genericTn(c, e, c.a0(x), depth - 1u64)
+    if (rt == NONE) { return NONE }
+    if (c.kindOf(rt) == T_ARRAY) { return c.a0(rt) }
+    if (c.kindOf(rt) == T_APP && c.listLen(c.a1(rt)) == 1u64) { return c.listAt(c.a1(rt), 0u64) }
+    return NONE
+  }
+  if (k == E_FIELD) {
+    val rt = genericTn(c, e, c.a0(x), depth - 1u64)
+    if (rt == NONE || (c.kindOf(rt) != T_APP && c.kindOf(rt) != T_NAMED)) { return NONE }
+    val dd = tabGet(e.symData, c.a0(rt))
+    if (dd == NONE) { return NONE }
+    val fs = c.a1(dd)
+    for (i in 0u64 until c.listLen(fs)) {
+      val fd = c.listAt(fs, i)
+      if (c.a0(fd) == c.a1(x)) {
+        val ft = c.a1(fd)
+        // a field of the record's type parameter `U`: the receiver's type argument for it
+        val tps = c.a5(dd)
+        if (ft != NONE && c.kindOf(ft) == T_NAMED && tps != NONE && c.kindOf(rt) == T_APP) {
+          for (j in 0u64 until c.listLen(tps)) {
+            if (c.a0(c.listAt(tps, j)) == c.a0(ft) && j < c.listLen(c.a1(rt))) { return c.listAt(c.a1(rt), j) }
+          }
+        }
+        return ft
+      }
+    }
+    return NONE
+  }
+  NONE
+}
+
+// is `x`'s declared type (before substitution) a type parameter of the function being emitted?
+partial fun tparamTyped(c: &Ctx, e: &Em, x: U32): Bool {
+  val fi = e.regs[X_CURFI]
+  if (fi >= e.fiNode.len) { return false }
+  val tps = c.a5(e.fiNode[fi])
+  if (tps == NONE || c.listLen(tps) == 0u64) { return false }
+  val tn = genericTn(c, e, x, 8u64)
+  if (tn == NONE || c.kindOf(tn) != T_NAMED) { return false }
+  for (j in 0u64 until c.listLen(tps)) {
+    if (c.a0(c.listAt(tps, j)) == c.a0(tn)) { return true }
+  }
+  false
+}
+
 partial fun xStr(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>): U32 decreases (d) {
   val parts = c.a0(n)
   val np = c.listLen(parts)
@@ -417,7 +472,16 @@ partial fun xStr(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>): U3
       var v = Bytes()
       val t = xOperand(c, e, d - 1u64, p, NONE, v, pre, false)
       var stmt = Bytes()
-      if (t == TY_BYTES) {
+      // a value of a type parameter renders through its `Show` (a string quoted, bytes as
+      // `x".."`), as the reference's template does before the type is known
+      val viaShow = (t == TY_BYTES || t == TY_STRING) && tparamTyped(c, e, p)
+      if (viaShow) {
+        stmt.append(b"{ clv_buf **o = &")
+        cTmp(stmt, k)
+        stmt.append(b"; ")
+        showStmt(c, e, d - 1u64, stmt, t, v)
+        stmt.append(b"}")
+      } else if (t == TY_BYTES) {
         stmt.append(b"clv_bytes_append_hex(&")
         cTmp(stmt, k)
         stmt.append(b", ")
@@ -553,6 +617,12 @@ partial fun xIdent(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut
       cLocal(c, p, cid, s)
     }
     val ci = e.findCast(cid)
+    if (ci != NONE.toU64() && e.castKind[ci] == CAST_VARSOME && e.tk(t) == K_OPT && want != NONE && want != TY_ERR &&
+        e.tk(want) != K_OPT && e.tk(want) != K_TPARAM) {
+      varCastErr(c, n, s)
+      out.append(b"0")
+      return TY_ERR
+    }
     if (ci != NONE.toU64() && e.castKind[ci] == CAST_SOME && e.tk(t) == K_OPT) {
       out.append(p)
       out.append(b".v")
@@ -578,6 +648,12 @@ partial fun xIdent(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut
   val ti = e.findLocal(S_this)
   if (ti != NONE.toU64()) {
     val tt = e.lTy[ti]
+    // `len` of a buffer, string or array receiver (Elab.lean elabThisMethod?)
+    if (s == S_len && tabGet(e.symConst, s) == NONE && (e.isBufLike(tt) || e.tk(tt) == K_ARRAY)) {
+      val tn = c.node(E_IDENT, c.tokOf(n), S_this, NONE, NONE)
+      val fn = c.node(E_FIELD, c.tokOf(n), tn, S_len, NONE)
+      return xE(c, e, d - 1u64, fn, want, out)
+    }
     if (e.tk(tt) == K_DATA && c.fieldIndex(e.fieldsOf(c, tt, 0u64), s) != NONE.toU64()) {
       val tn = c.node(E_IDENT, c.tokOf(n), S_this, NONE, NONE)
       val fn = c.node(E_FIELD, c.tokOf(n), tn, s, NONE)
@@ -985,6 +1061,24 @@ partial fun xBin(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut B
   rt
 }
 
+// "smart cast impossible: x is mutable; bind it with val first" (Elab.lean)
+partial fun varCastErr(c: &mut Ctx, n: U32, s: U32) {
+  var m = Bytes()
+  m.append(b"smart cast impossible: ")
+  c.appendSym(m, s)
+  m.append(b" is mutable; bind it with val first")
+  c.errorNode(n, m)
+}
+
+// is `n` a `var` optional local tested not null (its payload wanted where it stays `T?`)?
+partial fun isVarCast(c: &Ctx, e: &Em, n: U32): Bool {
+  if (c.kindOf(n) != E_IDENT) { return false }
+  val li = e.findLocal(c.a0(n))
+  if (li == NONE.toU64() || e.tk(e.lTy[li]) != K_OPT) { return false }
+  val ci = e.findCast(e.lCid[li])
+  ci != NONE.toU64() && e.castKind[ci] == CAST_VARSOME
+}
+
 // push the smart casts implied by `cond` being `positive` (true) / false
 partial fun condCasts(c: &mut Ctx, e: &mut Em, d: U64, cond: U32, positive: Bool) decreases (d) {
   val k = c.kindOf(cond)
@@ -1034,7 +1128,8 @@ partial fun castSome(c: &mut Ctx, e: &mut Em, s: U32) {
   val li = e.findLocal(s)
   if (li == NONE.toU64()) { return }
   val t = e.lTy[li]
-  if (e.tk(t) == K_OPT) { e.pushCast(s, CAST_SOME, 0u32) }
+  // a `var` is never smart-cast: it may change between the test and the use
+  if (e.tk(t) == K_OPT) { e.pushCast(s, if (e.lMode[li] == LM_VAR) CAST_VARSOME else CAST_SOME, 0u32) }
 }
 
 // smart-cast local `s` by the pattern `is q1[.q2]`

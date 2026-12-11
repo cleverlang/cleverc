@@ -73,6 +73,10 @@ partial fun heapSite(c: &Ctx, k: &Ck, n: U32, what: &mut Buf<U8>): Bool {
       what.append(b"an `unsafe { .. }` block")
       return true
     }
+    if (c.symIs(s, b"arena") && !bindsName(c, k, n, s)) {
+      what.append(b"an allocation")
+      return true
+    }
   }
   false
 }
@@ -329,8 +333,16 @@ partial fun chunkLoopRules(c: &mut Ctx, e: &mut Em, k: &mut Ck, n: U32) {
     }
   }
   var bl = c.a2(n)
+  // the reference reports a `par for` body's heap work at the loop's `for`
+  var ft = c.tokOf(n)
+  var q = 0u64
+  while (q < 8u64 && !(c.tk(ft) == TK_IDENT && c.symIs(c.tv(ft), b"for"))) {
+    ft = ft + 1u64
+    q = q + 1u64
+  }
+  if (q == 8u64) { ft = c.tokOf(n) }
   for (i in 0u64 until c.listLen(bl)) {
-    parBodyRules(c, e, k, c.listAt(bl, i), b"par for")
+    parBodyRules(c, e, k, c.listAt(bl, i), b"par for", ft)
     if (c.regs[R_NERR] != 0u64) { return }
   }
 }
@@ -371,7 +383,7 @@ partial fun loopBetween(c: &Ctx, k: &Ck, x: U32, top: U32): Bool {
 }
 
 // the body (or a component) of a parallel region: no unsafe, no atomics, no heap work
-partial fun parBodyRules(c: &mut Ctx, e: &mut Em, k: &mut Ck, root: U32, what: &Bytes) {
+partial fun parBodyRules(c: &mut Ctx, e: &mut Em, k: &mut Ck, root: U32, what: &Bytes, atTok: U64) {
   var ns = Buf<U32>()
   subtree(c, root, ns)
   for (i in 0u64 until ns.len) {
@@ -403,7 +415,7 @@ partial fun parBodyRules(c: &mut Ctx, e: &mut Em, k: &mut Ck, root: U32, what: &
       m.append(b"par for bodies may not allocate (they read heap values through `&` but may not allocate, move, share or drop one: ")
       m.append(w)
       m.append(b"; SPEC-v3 §2.3)")
-      c.errorNode(x, m)
+      c.errorTok(atTok, m)
       return
     }
   }
@@ -644,6 +656,17 @@ partial fun secHook(c: &mut Ctx, e: &mut Em, k: &mut Ck, n: U32) {
     if (f != NONE && c.kindOf(f) == D_FUN) { fnArgLabels(c, e, k, n, f) }
   }
   val decl = k.regs[K_FUN].truncU32()
+  // Metal has no `double`: an F64 operation in a `kernel fun` (Metal.lean checkKernelFun)
+  if ((nk == E_BIN || nk == E_UNARY) && decl != NONE && declHasMod(c, decl, S_kernel) && quietType(c, e, 1000u64, n, NONE) == TY_F64) {
+    var m = Bytes()
+    m.append(b"kernel fun ")
+    c.appendSym(m, c.a0(decl))
+    m.append(b": F64 is not available in Metal kernels (Apple GPUs have no `double`; SPEC-v3 §5.7) (in `")
+    c.appendSym(m, c.a0(decl))
+    m.append(b"`); this is outside the GPU kernel profile (SPEC-v1 §10.5)")
+    c.errorTok(declStartTok(c, decl), m)
+    return
+  }
   if (decl != NONE && c.a4(decl) == n) { tupleResultLabels(c, e, decl, n) }
   if (nk == S_RET && decl != NONE && c.a0(n) != NONE && k.ancestorKind(c, n, E_LAMBDA) == NONE) { tupleResultLabels(c, e, decl, c.a0(n)) }
 }
@@ -726,7 +749,24 @@ partial fun placeIsSecret(c: &mut Ctx, e: &mut Em, x: U32): Bool {
   val r = placeRoot(c, x, 16u64)
   if (r == NONE) { return anySec(secOf(c, e, 100u64, x)) }
   val li = e.findLocal(r)
-  li != NONE.toU64() && e.localSec(li) != 0u8
+  if (li != NONE.toU64() && e.localSec(li) != 0u8) { return true }
+  // a record field declared Secret (`data D(val s: Array<Secret<U32>, N>)`) on the way from the
+  // place to its root (`res.s`, `res.s[i]`, `res.s.sub(o, n)`): secret memory whatever the label
+  // of the record's local
+  var p = x
+  for (step in 0u64 until 16u64) {
+    if (p == NONE) { return false }
+    val k = c.kindOf(p)
+    if (k == E_FIELD) {
+      if (anySec(secOf(c, e, 100u64, p))) { return true }
+      p = c.a0(p)
+    } else if (k == E_INDEX || k == E_TUPFIELD || isRangeView(c, p)) {
+      p = c.a0(p)
+    } else {
+      return false
+    }
+  }
+  false
 }
 
 // a function passed to a template parameter of another function type: the two agree on which

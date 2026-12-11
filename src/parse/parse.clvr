@@ -75,11 +75,60 @@ partial fun Ctx.perr(&mut this, j: U64, msg: &Bytes) {
   }
 }
 
+// `, got <token j>` as the reference describes a token (Token.lean `Tok.describe`)
+partial fun Ctx.appendGot(&this, j: U64, m: &mut Buf<U8>) {
+  m.append(b", got ")
+  val k = this.tk(j)
+  if (k == TK_EOF || j >= this.tkStart.len) { m.append(b"end of file"); return }
+  if (k == TK_NL) { m.append(b"newline"); return }
+  if (k == TK_STR_BEGIN || k == TK_STR_PART || k == TK_STR_END) { m.append(b"string literal"); return }
+  if (k == TK_BYTES) { m.append(b"byte-string literal"); return }
+  if (k == TK_PROOF) { m.append(b"proof text"); return }
+  var txt = Bytes()
+  for (i in this.tkStart[j].toU64() until this.tkEnd[j].toU64()) { txt.push(this.src[i]) }
+  if (k == TK_IDENT) {
+    if (!isLeanKeyword(txt)) { m.append(b"identifier ") }
+  } else if (k == TK_INT) {
+    m.append(b"integer ")
+  } else if (k == TK_FLOAT) {
+    m.append(b"float ")
+  } else if (k == TK_ATTR) {
+    m.append(b"attribute ")
+  }
+  m.push(96u8)
+  m.append(txt)
+  m.push(96u8)
+}
+
+// is token `j` one of the reference lexer's keywords?
+partial fun Ctx.lexKeywordAt(&this, j: U64): Bool {
+  if (this.tk(j) != TK_IDENT) { return false }
+  var txt = Bytes()
+  for (i in this.tkStart[j].toU64() until this.tkEnd[j].toU64()) { txt.push(this.src[i]) }
+  isLeanKeyword(txt)
+}
+
+partial fun isLeanKeyword(t: &Bytes): Bool =
+  t == b"const" || t == b"data" || t == b"fun" || t == b"export" || t == b"extern" || t == b"law" ||
+    t == b"val" || t == b"var" || t == b"if" || t == b"else" || t == b"when" || t == b"for" ||
+    t == b"in" || t == b"until" || t == b"return" || t == b"true" || t == b"false" || t == b"mut" ||
+    t == b"while" || t == b"break" || t == b"enum" || t == b"null" || t == b"is"
+
+// `expected <what>, got <token at j>`
+partial fun Ctx.perrExpected(&mut this, j: U64, what: &Bytes) {
+  var m = Bytes()
+  m.append(b"expected ")
+  m.append(what)
+  this.appendGot(j, m)
+  this.perr(j, m)
+}
+
 partial fun Ctx.expect(&mut this, k: U8, what: &Bytes): U64 {
   if (this.peekK() != k) {
     var m = Bytes()
     m.append(b"expected ")
     m.append(what)
+    this.appendGot(this.regs[R_POS], m)
     this.perr(this.regs[R_POS], m)
     return this.regs[R_POS]
   }
@@ -91,6 +140,7 @@ partial fun Ctx.expectIdent(&mut this, what: &Bytes): U32 {
     var m = Bytes()
     m.append(b"expected ")
     m.append(what)
+    this.appendGot(this.regs[R_POS], m)
     this.perr(this.regs[R_POS], m)
     return 0u32
   }
@@ -185,6 +235,82 @@ partial fun Ctx.canStartExpr(&this, j: U64): Bool {
     k == TK_MINUS || k == TK_BANG || k == TK_TILDE || k == TK_BYTES || k == TK_STR_BEGIN
 }
 
+// `@limits(heap = N unit, stack = N unit)` / `@budget(code = N unit)` from token `q` (after the
+// `(`): the shape the reference's parser takes, with its messages
+partial fun sizeAttrShape(c: &mut Ctx, isLim: Bool, q0: U64) {
+  var q = q0
+  var seenH = false
+  var seenS = false
+  var fuel = 4u64
+  while (c.regs[R_NERR] == 0u64 && fuel > 0u64) {
+    fuel = fuel - 1u64
+    // a keyword is no identifier for the reference's lexer
+    if (c.tk(q) != TK_IDENT || c.lexKeywordAt(q)) {
+      c.perrExpected(q, if (isLim) b"`heap` or `stack` in `@limits(..)`" else b"`code` in `@budget(..)`")
+      return
+    }
+    val key = c.tv(q)
+    val ok = if (isLim) c.symIs(key, b"heap") || c.symIs(key, b"stack") else c.symIs(key, b"code")
+    if (!ok) {
+      var m = Bytes()
+      m.append(if (isLim) b"`@limits` sets `heap` and `stack`, not `" else b"`@budget` sets `code`, not `")
+      c.appendSym(m, key)
+      m.append(b"`")
+      c.perr(q, m)
+      return
+    }
+    val isH = c.symIs(key, b"heap")
+    if (isLim && ((isH && seenH) || (!isH && seenS))) {
+      var m = Bytes()
+      m.append(b"`")
+      c.appendSym(m, key)
+      m.append(b"` is set twice in `@limits`")
+      c.perr(q, m)
+      return
+    }
+    if (isH) { seenH = true } else { seenS = true }
+    if (c.tk(q + 1u64) != TK_ASSIGN) {
+      var m = Bytes()
+      m.append(b"`=` after `")
+      c.appendSym(m, key)
+      m.append(b"`")
+      c.perrExpected(q + 1u64, m)
+      return
+    }
+    if (c.tk(q + 2u64) != TK_INT) {
+      c.perr(q + 2u64, if (isLim) b"expected a size such as `64 MiB`" else b"expected a size such as `200 KiB`")
+      return
+    }
+    if (c.tk(q + 3u64) != TK_IDENT) {
+      c.perrExpected(q + 3u64, b"a unit (`B`, `KiB` or `MiB`)")
+      return
+    }
+    val u = c.tv(q + 3u64)
+    if (!c.symIs(u, b"B") && !c.symIs(u, b"KiB") && !c.symIs(u, b"MiB")) {
+      var m = Bytes()
+      m.append(b"unknown unit `")
+      c.appendSym(m, u)
+      m.append(b"` (`B`, `KiB` or `MiB`)")
+      c.perr(q + 3u64, m)
+      return
+    }
+    q = q + 4u64
+    if (isLim && c.tk(q) == TK_COMMA) {
+      q = q + 1u64
+    } else {
+      if (c.tk(q) != TK_RPAREN) { c.perrExpected(q, if (isLim) b"`)` to close `@limits(..)`" else b"`)` to close `@budget(..)`") }
+      return
+    }
+  }
+}
+
+// `par for` runs chunk loops only (the reference's parser, at the `for`)
+partial fun parNeedsChunks(c: &mut Ctx, s: U32, pf: U32, forTok: U64) {
+  if (s == S_par && pf != NONE && c.kindOf(pf) != S_CHUNKS) {
+    c.perr(forTok, b"`par for` needs a chunk loop: `par for (i, c in X.chunksExact(N)) { ... }`")
+  }
+}
+
 partial fun Ctx.keywordLike(&this, s: U32): Bool =
   s == S_decreases || s == S_requires || s == S_ensures || s == S_models || s == S_by || s == S_it ||
     s == S_invariant
@@ -207,18 +333,97 @@ partial fun Ctx.looksTypeArgs(&this, j: U64): Bool {
     if (t == TK_IDENT && this.tv(k) <= NKEYWORDS) { return false }
     k = k + 1u64
   }
-  this.tk(k) == TK_LPAREN
+  // `f<T>(..)`, or `f<T> { .. }` with only a trailing lambda
+  this.tk(k) == TK_LPAREN || (this.tk(k) == TK_LBRACE && this.regs[R_NOTRAIL] == 0u64)
 }
 
 // ---- types -----------------------------------------------------------------------------------
 
 partial fun pType(c: &mut Ctx, d: U64): U32 decreases (d) {
+  // a receiver function type is only the type of a function parameter (R_RECVOK, set by pParam)
+  val ok = c.regs[R_RECVOK]
+  c.regs[R_RECVOK] = 0u64
+  val j = c.regs[R_POS]
+  // the receiver function's token follows `once` (isOnceFnType reads the token before it)
+  val rj = if (c.tk(j) == TK_IDENT && c.symIs(c.tv(j), b"once")) j + 1u64 else j
   var t = pTypeBase(c, d - 1u64)
   while (c.peekK() == TK_QUESTION) {
-    val j = c.bump()
-    t = c.node(T_OPT, j, t, NONE, NONE)
+    val q = c.bump()
+    t = c.node(T_OPT, q, t, NONE, NONE)
+  }
+  // `T.(A) -> R`, `Box<T>.(..) -> R`, `M.T.(..) -> R`, `T?.(..) -> R` (`?.` one token): an
+  // owned receiver
+  if (c.peekK() == TK_QDOT && c.tk(c.regs[R_POS] + 1u64) == TK_LPAREN && c.kindOf(t) != T_FN) {
+    val ot = c.node(T_OPT, c.regs[R_POS], t, NONE, NONE)
+    t = pRecvFnTail(c, d - 1u64, rj, ot, 0u32)
+  } else if (c.peekK() == TK_DOT && c.tk(c.regs[R_POS] + 1u64) == TK_LPAREN && c.kindOf(t) != T_FN) {
+    t = pRecvFnTail(c, d - 1u64, rj, t, 0u32)
+  }
+  if (rj != j && c.kindOf(t) != T_FN && c.regs[R_NERR] == 0u64) {
+    c.perr(j, b"`once` must be followed by a function type `(..) -> R`")
+    return t
+  }
+  if (c.kindOf(t) == T_FN && c.a3(t) == 1u32 && ok == 0u64 && c.regs[R_NERR] == 0u64) {
+    c.perr(j, b"a stored function cannot have a receiver: `(&mut T).(..) -> R` is only the type of a template parameter")
   }
   t
+}
+
+// "a borrowed receiver in a function type needs parentheses: write `(&mut T).(..) -> R`" at token
+// `aj` (the `&`); the receiver's text runs from token `tj` to `dj` (the `.`), the rest to here
+partial fun missingRecvParens(c: &mut Ctx, aj: U64, md: U32, tj: U64, dj: U64, prefix: &Bytes) {
+  var m = Bytes()
+  m.append(b"a borrowed receiver in a function type needs parentheses: write `")
+  m.append(prefix)
+  m.append(if (md == 2u32) b"(&mut " else b"(&")
+  val s0 = c.tkStart[tj].toU64()
+  val s1 = c.tkStart[dj].toU64()
+  for (i in s0 until s1) { m.push(c.src[i]) }
+  while (m.len > 0u64 && m[m.len - 1u64] == 32u8) { m.pop() }
+  m.append(b")")
+  val e0 = s1
+  val e1 = if (c.regs[R_POS] < c.tkStart.len) c.tkStart[c.regs[R_POS]].toU64() else c.src.len
+  var rest = Bytes()
+  for (i in e0 until e1) { rest.push(c.src[i]) }
+  while (rest.len > 0u64 && (rest[rest.len - 1u64] == 32u8 || rest[rest.len - 1u64] == 10u8 || rest[rest.len - 1u64] == 44u8 || rest[rest.len - 1u64] == 41u8)) { rest.pop() }
+  m.append(rest)
+  m.append(b"`")
+  c.perr(aj, m)
+}
+
+// `.(A, &B) -> R` after the receiver type `recv` (borrowed as `mode`): a function type whose
+// first parameter is the receiver (n3 = 1)
+partial fun pRecvFnTail(c: &mut Ctx, d: U64, j: U64, recv: U32, mode: U32): U32 decreases (d) {
+  c.bump()
+  c.expect(TK_LPAREN, b"`(`")
+  val old = c.setIgn(1u64)
+  var items = Buf<U32>()
+  var modes = Buf<U32>()
+  items.push(recv)
+  modes.push(mode)
+  while (c.peekK() != TK_RPAREN && c.peekK() != TK_EOF && c.regs[R_NERR] == 0u64) {
+    var md = 0u32
+    if (c.peekK() == TK_AMP) {
+      c.bump()
+      md = 1u32
+      if (c.atIdent(S_mut)) {
+        c.bump()
+        md = 2u32
+      }
+    }
+    modes.push(md)
+    items.push(pType(c, d - 1u64))
+    if (c.peekK() == TK_COMMA) { c.bump() }
+  }
+  c.expect(TK_RPAREN, b"`)`")
+  c.setIgn(old)
+  c.expect(TK_ARROW, b"`->` and the result type of the receiver function")
+  val r = pType(c, d - 1u64)
+  val l = c.makeList(items)
+  val ml = c.makeList(modes)
+  val n = c.node(T_FN, j, l, r, ml)
+  c.setN3(n, 1u32)
+  n
 }
 
 partial fun pTypeArg(c: &mut Ctx, d: U64): U32 decreases (d) {
@@ -254,6 +459,14 @@ partial fun pTypeBase(c: &mut Ctx, d: U64): U32 decreases (d) {
     }
     c.expect(TK_RPAREN, b"`)`")
     c.setIgn(old)
+    if (c.peekK() == TK_DOT && c.tk(c.regs[R_POS] + 1u64) == TK_LPAREN) {
+      // `(&mut T).(A) -> R`: a receiver function type
+      if (items.len != 1u64) {
+        c.perr(j, b"a receiver function type takes exactly one receiver before `.(..)`: `(&mut T).(A) -> R`")
+        return NONE
+      }
+      return pRecvFnTail(c, d - 1u64, j, items[0u64], modes[0u64])
+    }
     if (c.peekK() == TK_ARROW) {
       c.bump()
       val r = pType(c, d - 1u64)
@@ -269,6 +482,26 @@ partial fun pTypeBase(c: &mut Ctx, d: U64): U32 decreases (d) {
   val onceSym = c.internLit(b"once")
   if (k == TK_IDENT && c.peekV() == onceSym) {
     c.bump()
+    if (c.peekK() == TK_AMP) {
+      // `once &mut T.() -> R`: a borrowed receiver written without its parentheses
+      val aj = c.regs[R_POS]
+      c.bump()
+      var md = 1u32
+      if (c.atIdent(S_mut)) {
+        c.bump()
+        md = 2u32
+      }
+      val tj = c.regs[R_POS]
+      val t = pTypeBase(c, d - 1u64)
+      if (c.peekK() == TK_DOT && c.tk(c.regs[R_POS] + 1u64) == TK_LPAREN) {
+        val dj = c.regs[R_POS]
+        val f = pRecvFnTail(c, d - 1u64, aj, t, md)
+        missingRecvParens(c, aj, md, tj, dj, b"once ")
+        return f
+      }
+      c.perr(aj, b"expected a type")
+      return t
+    }
     return pTypeBase(c, d - 1u64)
   }
   val name = c.expectIdent(b"a type")
@@ -473,7 +706,8 @@ partial fun pTrailingLambda(c: &mut Ctx, d: U64, args: U32): U32 decreases (d) {
   }
   val j = c.regs[R_POS]
   val lam = pLambda(c, d - 1u64)
-  val a = c.node(A_ARG, j, NONE, lam, NONE)
+  // n2 = 1: a trailing lambda (it goes to the last parameter, Elab.lean matchArgs)
+  val a = c.node(A_ARG, j, NONE, lam, 1u32)
   var items = Buf<U32>()
   for (i in 0u64 until c.listLen(args)) { items.push(c.listAt(args, i)) }
   items.push(a)
@@ -524,7 +758,7 @@ partial fun pArgs(c: &mut Ctx, d: U64): U32 decreases (d) {
     items.push(pArg(c, d - 1u64))
     val k = c.peekK()
     if (k == TK_COMMA) { c.bump() }
-    else if (k != TK_RPAREN) { c.perr(c.regs[R_POS], b"expected `,` or `)` in the argument list") }
+    else if (k != TK_RPAREN) { c.perrExpected(c.regs[R_POS], b"`,` or `)`") }
   }
   c.expect(TK_RPAREN, b"`)`")
   c.setIgn(old)
@@ -644,8 +878,10 @@ partial fun pPrimary(c: &mut Ctx, d: U64): U32 decreases (d) {
     if (c.tk(q) == TK_LPAREN && c.tk(q + 1u64) == TK_IDENT && c.tk(q + 2u64) == TK_RPAREN) { q = q + 3u64 }
     if (c.tk(q) == TK_IDENT && c.symIs(c.tv(q), b"reduce")) { return pReduce(c, d - 1u64, j, q + 1u64) }
   }
-  // `scope { .. }`, `spawn { .. }`, `unsafe { .. }`: a call with the block as its argument
-  if ((s == S_scope || s == S_spawn || s == S_unsafe) && c.tk(j + 1u64) == TK_LBRACE) {
+  // `scope { .. }`, `spawn { .. }`, `unsafe { .. }`, `arena { .. }`: a call with the block as
+  // its argument
+  // `arena { .. }` (SPEC-v3 §2.6) too: its body is a block of the function, not a lambda
+  if ((s == S_scope || s == S_spawn || s == S_unsafe || c.symIs(s, b"arena")) && c.tk(j + 1u64) == TK_LBRACE) {
     c.bump()
     val bj = c.regs[R_POS]
     val ss = pBlock(c, d - 1u64)
@@ -718,6 +954,10 @@ partial fun pPrimary(c: &mut Ctx, d: U64): U32 decreases (d) {
       val full = c.symJoin(s, 46u8, m)
       return c.node(E_CALL, j, full, args, tl)
     }
+    if (c.peekK() == TK_LBRACE) {
+      val args3 = pTrailingLambda(c, d - 1u64, NONE)
+      return c.node(E_CALL, j, s, args3, tl)
+    }
     val args = pArgs(c, d - 1u64)
     val args2 = pTrailingLambda(c, d - 1u64, args)
     return c.node(E_CALL, j, s, args2, tl)
@@ -779,7 +1019,7 @@ partial fun pArrayRest(c: &mut Ctx, d: U64, j: U64): U32 decreases (d) {
       c.bump()
       break
     } else {
-      c.perr(c.regs[R_POS], b"expected `,` or `]` in array literal")
+      c.perrExpected(c.regs[R_POS], b"`,` or `]` in array literal")
     }
   }
   val l = c.makeList(items)
@@ -980,6 +1220,7 @@ partial fun pStmt(c: &mut Ctx, d: U64): U32 decreases (d) {
         c.bump()
         val pf = pFor(c, d - 1u64)
         if (s == S_par && pf != NONE) { c.addFlags(pf, FL_PARLOOP) }
+        parNeedsChunks(c, s, pf, j + 1u64)
         return pf
       }
       if (c.tk(j + 1u64) == TK_LPAREN && c.tk(j + 3u64) == TK_RPAREN && c.tk(j + 4u64) == TK_IDENT &&
@@ -987,6 +1228,7 @@ partial fun pStmt(c: &mut Ctx, d: U64): U32 decreases (d) {
         c.setPos(j + 4u64)
         val pf = pFor(c, d - 1u64)
         if (s == S_par && pf != NONE) { c.addFlags(pf, FL_PARLOOP) }
+        parNeedsChunks(c, s, pf, j + 4u64)
         return pf
       }
     }
@@ -1191,6 +1433,7 @@ partial fun pParam(c: &mut Ctx, d: U64): U32 {
   val name = c.expectIdent(b"a parameter name")
   c.expect(TK_COLON, b"`:` and a type after the parameter")
   var mode = 0u32
+  val aj = c.regs[R_POS]
   if (c.peekK() == TK_AMP) {
     c.bump()
     mode = 1u32
@@ -1199,7 +1442,22 @@ partial fun pParam(c: &mut Ctx, d: U64): U32 {
       mode = 2u32
     }
   }
+  val tj = c.regs[R_POS]
+  c.regs[R_RECVOK] = 1u64
   val ty = pType(c, d - 1u64)
+  if (mode != 0u32 && c.kindOf(ty) == T_FN && c.a3(ty) == 1u32 && c.regs[R_NERR] == 0u64) {
+    // `&mut Ui.() -> R`: the `.` after the receiver
+    var dj = tj
+    var depth = 0u64
+    while (dj < c.regs[R_POS]) {
+      val k2 = c.tk(dj)
+      if (k2 == TK_LT || k2 == TK_LPAREN) { depth = depth + 1u64 }
+      if ((k2 == TK_GT || k2 == TK_RPAREN) && depth > 0u64) { depth = depth - 1u64 }
+      if (depth == 0u64 && k2 == TK_DOT && c.tk(dj + 1u64) == TK_LPAREN) { break }
+      dj = dj + 1u64
+    }
+    missingRecvParens(c, aj, mode, tj, dj, b"")
+  }
   var def = NONE
   if (c.peekK() == TK_ASSIGN) {
     c.bump()
@@ -1217,7 +1475,7 @@ partial fun pParams(c: &mut Ctx, d: U64): U32 {
   while (c.peekK() != TK_RPAREN && c.peekK() != TK_EOF) {
     ps.push(pParam(c, d - 1u64))
     if (c.peekK() == TK_COMMA) { c.bump() }
-    else if (c.peekK() != TK_RPAREN) { c.perr(c.regs[R_POS], b"expected `,` or `)`") }
+    else if (c.peekK() != TK_RPAREN) { c.perrExpected(c.regs[R_POS], b"`,` or `)`") }
   }
   c.expect(TK_RPAREN, b"`)`")
   c.setIgn(old)
@@ -1256,6 +1514,60 @@ partial fun pTypeParams(c: &mut Ctx, d: U64): U32 {
   c.makeList(ps)
 }
 
+// `where T: Tr1 + Tr2, U: Codec<Scale>` after a `fun` or `impl` header (the `where` read): the
+// bounds join those of the type parameters `tps` / `tps2` (Parser.lean parseWhereBounds);
+// `what` names the declaration in the message for an unknown name
+partial fun pWhere(c: &mut Ctx, d: U64, tps: U32, tps2: U32, what: &Bytes) {
+  c.skipNls()
+  while (c.regs[R_NERR] == 0u64) {
+    val tj = c.regs[R_POS]
+    val tn = c.expectIdent(b"a type parameter name after `where`")
+    if (c.regs[R_NERR] != 0u64) { return }
+    var tp = NONE
+    for (i in 0u64 until c.listLen(tps)) {
+      if (c.a0(c.listAt(tps, i)) == tn) { tp = c.listAt(tps, i) }
+    }
+    for (i in 0u64 until c.listLen(tps2)) {
+      if (tp == NONE && c.a0(c.listAt(tps2, i)) == tn) { tp = c.listAt(tps2, i) }
+    }
+    if (tp == NONE) {
+      var m = Bytes()
+      m.append(b"unknown type parameter `")
+      c.appendSym(m, tn)
+      m.append(b"` in `where` clause of ")
+      m.append(what)
+      c.perr(tj, m)
+      return
+    }
+    var m2 = Bytes()
+    m2.append(b"`:` and a trait bound after `")
+    c.appendSym(m2, tn)
+    m2.append(b"` in `where` clause")
+    c.expect(TK_COLON, m2)
+    var bounds = Buf<U32>()
+    val old = c.a1(tp)
+    for (i in 0u64 until c.listLen(old)) { bounds.push(c.listAt(old, i)) }
+    var first = true
+    while (c.regs[R_NERR] == 0u64 && (first || c.peekK() == TK_PLUS)) {
+      if (!first) { c.bump() }
+      first = false
+      val b = c.expectIdent(if (bounds.len == 0u64) b"a trait name after `:`" else b"a trait name after `+`")
+      var dup = false
+      for (i in 0u64 until bounds.len) { if (bounds[i] == b) { dup = true } }
+      if (!dup) { bounds.push(b) }
+      val mk = pMarker(c, d - 1u64)
+      if (mk != NONE) { c.n2[tp.toU64()] = mk }
+    }
+    val bl = c.makeList(bounds)
+    c.n1[tp.toU64()] = bl
+    val nk = c.pastNl()
+    if (c.tk(nk) != TK_COMMA) { return }
+    c.setPos(nk + 1u64)
+    c.skipNls()
+    if (!(c.tk(c.regs[R_POS]) == TK_IDENT && c.tk(c.regs[R_POS] + 1u64) == TK_COLON)) { return }
+  }
+}
+
 // the marker type arguments of a trait reference (`Codec<Scale>`: the symbol `Scale`; several
 // arguments joined by `,`), or NONE without arguments
 partial fun pMarker(c: &mut Ctx, d: U64): U32 {
@@ -1284,15 +1596,56 @@ partial fun pTypeArgsSkip(c: &mut Ctx, d: U64) {
 }
 
 // a function after its modifiers (at `fun`); `recvName` for members of a data/enum body
-partial fun pFun(c: &mut Ctx, d: U64, flags: U32, recvName: U32): U32 {
+partial fun pFun(c: &mut Ctx, d: U64, flags: U32, recvName: U32): U32 = pFunR(c, d, flags, recvName, NONE, NONE)
+
+// `fun ..` with, for a method of an inherent `impl Head { .. }`, the receiver type `recvTy`
+// and the impl's type parameters `implTps` (a list or NONE) placed before the method's own
+partial fun pFunR(c: &mut Ctx, d: U64, flags: U32, recvName: U32, recvTy: U32, implTps: U32): U32 {
   val j = c.regs[R_POS]
   if (!c.atIdent(S_fun)) { c.perr(j, b"expected `fun`") }
   c.bump()
-  val tps = pTypeParams(c, d - 1u64)
+  var tps = pTypeParams(c, d - 1u64)
   val nj = c.regs[R_POS]
   var name = c.expectIdent(b"a function name")
   var recv = NONE
-  if (c.peekK() == TK_LT) {
+  if (recvTy != NONE) {
+    if (c.peekK() == TK_LT || c.peekK() == TK_DOT) {
+      var m = Bytes()
+      m.append(b"inside `")
+      c.appendSym(m, name)
+      m.append(b"`'s body or `impl ")
+      c.appendSym(m, name)
+      m.append(b"`, write `fun m(..)` without repeating `")
+      c.appendSym(m, name)
+      m.append(b".`")
+      c.perr(nj, m)
+      return NONE
+    }
+    recv = recvTy
+    if (implTps != NONE) {
+      var all = Buf<U32>()
+      for (i in 0u64 until c.listLen(implTps)) { all.push(c.listAt(implTps, i)) }
+      if (tps != NONE) {
+        for (i in 0u64 until c.listLen(tps)) {
+          val tp = c.listAt(tps, i)
+          for (k in 0u64 until c.listLen(implTps)) {
+            if (c.a0(c.listAt(implTps, k)) == c.a0(tp)) {
+              var m = Bytes()
+              m.append(b"method `")
+              c.appendSym(m, name)
+              m.append(b"` redeclares type parameter `")
+              c.appendSym(m, c.a0(tp))
+              m.append(b"` from `impl`")
+              c.perr(c.tokOf(tp), m)
+              return NONE
+            }
+          }
+          all.push(tp)
+        }
+      }
+      tps = c.makeList(all)
+    }
+  } else if (c.peekK() == TK_LT) {
     // `fun Box<T>.m(..)`: a receiver type with arguments
     c.setPos(nj)
     recv = pType(c, d - 1u64)
@@ -1305,7 +1658,13 @@ partial fun pFun(c: &mut Ctx, d: U64, flags: U32, recvName: U32): U32 {
   } else if (recvName != NONE) {
     recv = c.node(T_NAMED, nj, recvName, NONE, NONE)
   }
+  val pj = c.regs[R_POS]
   val params = pParams(c, d - 1u64)
+  if (recvTy != NONE && c.regs[R_NERR] == 0u64 && (c.listLen(params) == 0u64 || c.a0(c.listAt(params, 0u64)) != S_this)) {
+    c.perr(if (c.listLen(params) == 0u64) pj + 1u64 else c.tokOf(c.listAt(params, 0u64)),
+      b"the first parameter of a member is the receiver `this`, `&this` or `&mut this`")
+    return NONE
+  }
   var ret = NONE
   val rp = c.pastNl()
   if (c.tk(rp) == TK_COLON) {
@@ -1326,6 +1685,13 @@ partial fun pFun(c: &mut Ctx, d: U64, flags: U32, recvName: U32): U32 {
       c.setPos(p + 1u64)
       model = c.expectIdent(b"a model function")
       modelTok = p + 1u64
+    } else if (pk == TK_IDENT && c.symIs(pv, b"where")) {
+      c.setPos(p + 1u64)
+      var w = Bytes()
+      w.append(b"`")
+      c.appendSym(w, name)
+      w.append(b"`")
+      pWhere(c, d - 1u64, tps, implTps, w)
     } else if (pk == TK_IDENT && pv == S_decreases) {
       c.setPos(p + 1u64)
       dec = pExpr(c, d - 1u64)
@@ -1406,6 +1772,7 @@ partial fun pField(c: &mut Ctx, d: U64): U32 {
     c.bump()
     priv = FL_PRIVATE
   }
+  if (c.atIdent(S_var)) { priv = priv | FL_VARFIELD }
   if (c.atIdent(S_val) || c.atIdent(S_var)) { c.bump() }
   else { c.perr(c.regs[R_POS], b"expected a record field (`val name: T`)") }
   val name = c.expectIdent(b"a field name")
@@ -1428,7 +1795,7 @@ partial fun pFieldList(c: &mut Ctx, d: U64): U32 {
   while (c.peekK() != TK_RPAREN && c.peekK() != TK_EOF) {
     fs.push(pField(c, d - 1u64))
     if (c.peekK() == TK_COMMA) { c.bump() }
-    else if (c.peekK() != TK_RPAREN) { c.perr(c.regs[R_POS], b"expected `,` or `)`") }
+    else if (c.peekK() != TK_RPAREN) { c.perrExpected(c.regs[R_POS], b"`,` or `)`") }
   }
   c.expect(TK_RPAREN, b"`)`")
   c.setIgn(old)
@@ -1546,6 +1913,7 @@ partial fun pValueClass(c: &mut Ctx, d: U64): U32 {
   val j = c.bump()
   c.bump()
   val name = c.expectIdent(b"a class name")
+  val tps = pTypeParams(c, d - 1u64)
   val fields = pFieldList(c, d - 1u64)
   var reqs = Buf<U32>()
   while (c.regs[R_NERR] == 0u64) {
@@ -1567,6 +1935,7 @@ partial fun pValueClass(c: &mut Ctx, d: U64): U32 {
     members = pMembers(c, d - 1u64, name)
   }
   val n = c.node(D_DATA, j, name, fields, members)
+  c.setN5(n, tps)
   if (reqs.len > 0u64) {
     val rl = c.makeList(reqs)
     c.nreq[n.toU64()] = rl
@@ -1771,15 +2140,113 @@ partial fun pTrait(c: &mut Ctx, d: U64): U32 {
   n
 }
 
+// is the `impl` head at the current token inherent (`impl Head { .. }`, a type then `{`)
+// rather than `impl Trait for Head`? `for` or `{` outside brackets decides
+partial fun implIsInherent(c: &Ctx): Bool {
+  var q = c.regs[R_POS]
+  var depth = 0u64
+  while (q < c.tkKind.len) {
+    val k = c.tk(q)
+    if (k == TK_EOF) { return false }
+    if (k == TK_LT || k == TK_LPAREN || k == TK_LBRACKET) { depth = depth + 1u64 }
+    else if (k == TK_GT || k == TK_RPAREN || k == TK_RBRACKET) { if (depth > 0u64) { depth = depth - 1u64 } }
+    else if (k == TK_SHR) { depth = if (depth > 1u64) depth - 2u64 else 0u64 }
+    else if (depth == 0u64 && k == TK_IDENT && c.tv(q) == S_for) { return false }
+    else if (depth == 0u64 && k == TK_LBRACE) { return true }
+    q = q + 1u64
+  }
+  false
+}
+
+// inherent `impl [<T>] Head { methods }` (Parser.lean parseInherentImplMethod): every method is
+// `fun [<T>] Head.m(..)`; the methods go to R_XDECLS
+partial fun pInherentImpl(c: &mut Ctx, d: U64, tps: U32) {
+  val hj = c.regs[R_POS]
+  val head = pType(c, d - 1u64)
+  if (c.regs[R_NERR] != 0u64) { return }
+  val wp = c.pastNl()
+  if (c.tk(wp) == TK_IDENT && c.symIs(c.tv(wp), b"where")) {
+    c.setPos(wp + 1u64)
+    var w = Bytes()
+    w.append(b"`impl ")
+    if (c.typeHead(head) != NONE) { c.appendSym(w, c.typeHead(head)) }
+    w.append(b"`")
+    pWhere(c, d - 1u64, tps, NONE, w)
+  }
+  val hk = c.kindOf(head)
+  if (hk == T_NAMED && tps != NONE) {
+    for (i in 0u64 until c.listLen(tps)) {
+      if (c.a0(c.listAt(tps, i)) == c.a0(head)) {
+        var m = Bytes()
+        m.append(b"`impl<..> ")
+        c.appendSym(m, c.a0(head))
+        m.append(b"` with `")
+        c.appendSym(m, c.a0(head))
+        m.append(b"` a type parameter is not allowed; implement methods on a concrete or generic type")
+        c.perr(hj, m)
+        return
+      }
+    }
+  }
+  if (hk != T_NAMED && hk != T_APP && hk != T_ARRAY) {
+    c.perr(hj, b"expected a type name (such as `Ui`, `Box<T>`, or `Array<U8, 32>`) in `impl`")
+    return
+  }
+  c.skipNls()
+  c.expect(TK_LBRACE, b"`{` and the methods of the `impl`")
+  val old = c.setIgn(0u64)
+  var ms = Buf<U32>()
+  while (c.regs[R_NERR] == 0u64) {
+    c.skipSeps()
+    val k = c.peekK()
+    if (k == TK_RBRACE) {
+      c.bump()
+      break
+    }
+    if (k == TK_EOF) {
+      c.perr(c.regs[R_POS], b"expected `}` to close the `impl`")
+      break
+    }
+    val mj = c.regs[R_POS]
+    if (k == TK_IDENT && (c.peekV() == S_private || c.peekV() == S_internal || c.peekV() == S_transparent)) {
+      c.perr(mj, b"visibility modifiers apply to top-level named declarations, not to methods inside `impl`")
+      break
+    }
+    val fl = pModifiers(c, d - 1u64)
+    if (!c.atIdent(S_fun)) {
+      c.perr(c.regs[R_POS], b"expected `fun` or `}` in the `impl`")
+      break
+    }
+    val f = pFunR(c, d - 1u64, fl, NONE, head, tps)
+    if (f != NONE) { ms.push(f) }
+  }
+  c.setIgn(old)
+  val ml = c.makeList(ms)
+  c.regs[R_XDECLS] = ml.toU64()
+}
+
 // `impl [<T>] Trait[<A>] for Type { members }`
 partial fun pImpl(c: &mut Ctx, d: U64): U32 {
   val j = c.bump()
   val tps = pTypeParams(c, d - 1u64)
+  if (implIsInherent(c)) {
+    pInherentImpl(c, d - 1u64, tps)
+    return NONE
+  }
   val tr = c.expectIdent(b"a trait name")
   val marker = pMarker(c, d - 1u64)
   if (!c.atIdent(S_for)) { c.perr(c.regs[R_POS], b"expected `for` in `impl Trait for Type`") }
   c.bump()
   val head = pType(c, d - 1u64)
+  val wp = c.pastNl()
+  if (c.tk(wp) == TK_IDENT && c.symIs(c.tv(wp), b"where")) {
+    c.setPos(wp + 1u64)
+    var w = Bytes()
+    w.append(b"`impl ")
+    c.appendSym(w, tr)
+    w.append(b"`")
+    pWhere(c, d - 1u64, tps, NONE, w)
+  }
   c.skipNls()
   var ms = NONE
   var cs = NONE
@@ -1802,15 +2269,26 @@ partial fun pModifiers(c: &mut Ctx, d: U64): U32 {
     val k = c.peekK()
     if (k == TK_ATTR) {
       val s = c.peekV()
-      c.bump()
+      val atTok = c.bump()
       if (c.peekK() == TK_ATTRARG) { c.bump() }
       if (c.symIs(s, b"native")) { fl = fl | FL_NATIVE }
       if (c.symIs(s, b"world")) { fl = fl | FL_WORLD }
       if (c.symIs(s, b"hw")) { fl = fl | FL_HW }
+      if (c.symIs(s, b"sandbox") && c.peekK() == TK_LPAREN) {
+        // `@sandbox(connect = [..], listen = [..])`: ordinary tokens, checked by sandboxRules
+        var depth = 0u64
+        while (c.peekK() != TK_EOF) {
+          if (c.peekK() == TK_LPAREN) { depth = depth + 1u64 }
+          if (c.peekK() == TK_RPAREN) { depth = depth - 1u64 }
+          c.bump()
+          if (depth == 0u64) { break }
+        }
+      }
       if (c.symIs(s, b"limits") || c.symIs(s, b"budget")) {
         // `@limits(heap = 64 MiB)`: ordinary tokens up to the `)`; the heap limit goes to
         // the register R_HEAPLIM (SPEC-v3 §2.5)
         val isLim = c.symIs(s, b"limits")
+        if (c.peekK() == TK_LPAREN) { sizeAttrShape(c, isLim, c.regs[R_POS] + 1u64) }
         if (c.peekK() == TK_LPAREN) {
           while (c.peekK() != TK_RPAREN && c.peekK() != TK_EOF) {
             val q = c.regs[R_POS]
@@ -1827,6 +2305,25 @@ partial fun pModifiers(c: &mut Ctx, d: U64): U32 {
                 c.perr(q, b"the heap limit must be at least 1 B and below 1 TiB (units `B`, `KiB`, `MiB`)")
               } else {
                 c.regs[R_HEAPLIM] = v * mult
+              }
+            }
+            if (isLim && c.tk(q) == TK_IDENT && c.symIs(c.tv(q), b"stack") &&
+              c.tk(q + 2u64) == TK_INT && c.tk(q + 3u64) == TK_IDENT) {
+              val u = c.tv(q + 3u64)
+              var mult = 0u64
+              if (c.symIs(u, b"B")) { mult = 1u64 }
+              if (c.symIs(u, b"KiB")) { mult = 1024u64 }
+              if (c.symIs(u, b"MiB")) { mult = 1048576u64 }
+              val id = c.tv(q + 2u64).toU64()
+              val v = c.intLo[id]
+              if (mult == 0u64 || c.intHi[id] != 0u64 || v >= (1u64 << 40) / mult || v * mult == 0u64 || v * mult > 1048576u64) {
+                var m = Bytes()
+                m.append(b"the stack limit must be at least 1 B and at most 1 MiB, got ")
+                appendU64(m, if (mult == 0u64 || c.intHi[id] != 0u64 || v >= (1u64 << 40) / mult) v else v * mult)
+                m.append(b" B")
+                c.perr(atTok, m)
+              } else {
+                c.regs[R_STKLIM] = v * mult
               }
             }
             c.bump()
@@ -2069,8 +2566,14 @@ partial fun parseProgram(c: &mut Ctx): U32 {
       if (nx >= c.tkKind.len) { break }
       c.setPos(nx)
     } else {
+      c.regs[R_XDECLS] = 0u64
       val n = pDecl(c, 100000u64)
       if (n != NONE) { ds.push(n) }
+      val xs = c.regs[R_XDECLS].truncU32()
+      if (xs != 0u32) {
+        for (i in 0u64 until c.listLen(xs)) { ds.push(c.listAt(xs, i)) }
+        c.regs[R_XDECLS] = 0u64
+      }
       val after = c.peekK()
       if (after != TK_NL && after != TK_SEMI && after != TK_EOF) {
         c.perr(c.regs[R_POS], b"expected a newline after the declaration")

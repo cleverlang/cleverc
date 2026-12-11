@@ -27,6 +27,20 @@ partial fun checkAdt(c: &mut Ctx, e: &mut Em, k: &mut Ck) {
         adtFieldDefaults(c, e, dn, c.a1(v))
       }
     } else if (dk == D_DATA) {
+      // a plain record's fields are `val` (locked and actor classes hold `var` state)
+      if ((c.flags(dn) & (FL_LOCKED | FL_ACTOR)) == 0u32) {
+        for (j in 0u64 until c.listLen(c.a1(dn))) {
+          val f = c.listAt(c.a1(dn), j)
+          if ((c.flags(f) & FL_VARFIELD) != 0u32) {
+            var m = Bytes()
+            m.append(b"field `")
+            c.appendSym(m, c.a0(f))
+            m.append(b"`: `var` fields are not supported in v0 (fields are `val`)")
+            c.errorNode(f, m)
+            break
+          }
+        }
+      }
       adtDataCycle(c, e, dn)
       if (c.tv(c.tokOf(dn)) == S_value && c.listLen(c.a1(dn)) != 1u64) {
         var m = Bytes()
@@ -245,6 +259,16 @@ partial fun reprMax(c: &Ctx, tn: U32, lo: &mut U64): U64 {
 
 partial fun adtDiscriminants(c: &mut Ctx, dn: U32) {
   val vs = c.a1(dn)
+  var nd = 0u64
+  for (i in 0u64 until c.listLen(vs)) { if (c.a2(c.listAt(vs, i)) != NONE) { nd = nd + 1u64 } }
+  if (nd > 0u64 && nd != c.listLen(vs)) {
+    var m = Bytes()
+    m.append(b"`enum ")
+    c.appendSym(m, c.a0(dn))
+    m.append(b"`: give a discriminant to every variant or to none")
+    c.errorTok(declStartTok(c, dn), m)
+    return
+  }
   val repr = c.a2(dn)
   var lo = 0u64
   val max = reprMax(c, repr, lo)
@@ -482,6 +506,14 @@ partial fun boundaryType(c: &mut Ctx, e: &mut Em, tn: U32, isExtern: Bool, isRes
     c.errorNode(tn, m)
     return
   }
+  if (tk == K_ARRAY && isHeap(c, e, 100u64, e.ta(t))) {
+    var m = Bytes()
+    m.append(b"not implemented yet: ")
+    typeName(c, e, 100u64, m, t)
+    m.append(b", an array of heap values, at an export or extern boundary")
+    c.errorNode(tn, m)
+    return
+  }
   if (tk == K_DATA && isHeap(c, e, 100u64, t)) {
     var m = Bytes()
     m.append(b"not implemented yet: ")
@@ -554,9 +586,6 @@ partial fun adtHook(c: &mut Ctx, e: &mut Em, k: &mut Ck, n: U32) {
   } else if (nk == E_BIN) {
     val op = c.a0(n).truncU8()
     if (op == TK_EQEQ || op == TK_NE) { adtEqOperands(c, e, k, n) }
-  } else if (nk == E_ARRAY || nk == E_REPEAT) {
-    val t = quietType(c, e, 1000u64, n, NONE)
-    if (t != TY_ERR && t != TY_NEVER && e.tk(t) == K_ARRAY) { heapInArray(c, e, n, e.ta(t)) }
   } else if (nk == S_VAL || nk == S_VAR) {
     adtMoveOut(c, e, k, c.a2(n))
   }
@@ -591,26 +620,8 @@ partial fun adtReturnElem(c: &mut Ctx, e: &mut Em, body: U32) {
   c.errorNode(x, m)
 }
 
-partial fun adtBound(c: &mut Ctx, e: &mut Em, k: &mut Ck, s: U32, t: U32) {
-  if (c.a1(s) != NONE && t != TY_ERR && e.tk(t) == K_ARRAY) { heapInArray(c, e, c.a1(s), e.ta(t)) }
-}
+partial fun adtBound(c: &mut Ctx, e: &mut Em, k: &mut Ck, s: U32, t: U32) {}
 
-partial fun heapInArray(c: &mut Ctx, e: &mut Em, n: U32, el: U32) {
-  if (el == TY_ERR || !isHeap(c, e, 100u64, el)) { return }
-  if (e.tk(el) == K_DATA) {
-    var m = Bytes()
-    m.append(b"not implemented yet: a record holding heap values inside an array or a tuple (")
-    typeName(c, e, 100u64, m, el)
-    m.append(b")")
-    c.errorNode(n, m)
-  } else {
-    var m = Bytes()
-    m.append(b"not implemented yet: heap values in arrays (")
-    typeName(c, e, 100u64, m, el)
-    m.append(b")")
-    c.errorNode(n, m)
-  }
-}
 
 // the enum declaration a `when` pattern names (`E.A` / `is E.A`), with its variant
 partial fun patEnum(c: &Ctx, e: &Em, p: U32): U32 {
@@ -719,13 +730,52 @@ partial fun adtEqOperands(c: &mut Ctx, e: &mut Em, k: &Ck, n: U32) {
     typeName(c, e, 100u64, m, t)
     m.append(b": add `@derive(Eq)` to its declaration")
     c.errorNode(n, m)
-  } else if (tk == K_DATA && isHeap(c, e, 100u64, t) && !userEq) {
-    var m = Bytes()
-    m.append(b"not implemented yet: `==` on ")
-    typeName(c, e, 100u64, m, t)
-    m.append(b", a record holding heap values")
-    c.errorNode(n, m)
+  } else if (tk == K_DATA && !userEq && !derivesTrait(c, e.ta(t), b"Eq") && isHeap(c, e, 100u64, t)) {
+    heapEqFields(c, e, k, t, c.a1(n), 8u64)
   }
+}
+
+// `==` on a heap record compares field by field (Elab.lean heapEqSyntax): every field needs an
+// `==`; an optional heap field is not built. True when reported
+partial fun heapEqFields(c: &mut Ctx, e: &mut Em, k: &Ck, t: U32, at: U32, depth: U64): Bool {
+  if (depth == 0u64) { return false }
+  val fl = e.fieldsOf(c, t, 0u64)
+  for (i in 0u64 until c.listLen(fl)) {
+    val ft = fieldTy(c, e, 100u64, t, 0u64, i)
+    if (ft != TY_ERR && ft >= TY_FIXED) {
+      val fk = e.tk(ft)
+      var bad = 0u8
+      if (fk == K_MAP || fk == K_SET) { bad = 1u8 }
+      else if (fk == K_OPT && isHeap(c, e, 100u64, e.ta(ft))) { bad = 2u8 }
+      else if (fk == K_ENUM && isHeap(c, e, 100u64, ft) && !implementsEqOrd(c, e, k, ft, false, 16u64)) { bad = 3u8 }
+      if (bad != 0u8) {
+        var m = Bytes()
+        if (bad == 2u8) { m.append(b"not implemented yet: ") }
+        m.append(b"`==` on ")
+        typeName(c, e, 100u64, m, t)
+        if (bad == 2u8) { m.append(b": its field `") } else { m.append(b" needs `==` on its field `") }
+        c.appendSym(m, c.a0(c.listAt(fl, i)))
+        if (bad == 2u8) {
+          m.append(b"` is an optional heap value (")
+          typeName(c, e, 100u64, m, ft)
+          m.append(b")")
+        } else {
+          m.append(b"` of type ")
+          typeName(c, e, 100u64, m, ft)
+          if (bad == 3u8) { m.append(b" (`@derive(Eq)` on it, or an `Eq` impl)") }
+        }
+        c.errorNode(at, m)
+        return true
+      }
+      if (fk == K_DATA && isHeap(c, e, 100u64, ft)) {
+        val hd = c.a0(e.ta(ft))
+        val eqs = c.internLit(b"eq")
+        val ue = tabGet(e.symFun, c.memberSym(hd, eqs)) != NONE
+        if (!ue && !derivesTrait(c, e.ta(ft), b"Eq") && heapEqFields(c, e, k, ft, at, depth - 1u64)) { return true }
+      }
+    }
+  }
+  false
 }
 
 // `val x = r.f` with `f` a heap field of a local record or enum value: a field cannot be moved

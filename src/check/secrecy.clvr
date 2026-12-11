@@ -355,6 +355,14 @@ partial fun placeSec(c: &mut Ctx, e: &mut Em, d: U64, n: U32): U8 decreases (d) 
 partial fun tupleCompSec(c: &mut Ctx, e: &mut Em, d: U64, n: U32, i: U64): U8 decreases (d) {
   val k = c.kindOf(n)
   if (k == E_TUPLE && i < c.listLen(c.a0(n))) { return secOf(c, e, d - 1u64, c.listAt(c.a0(n), i)) }
+  if (k == E_CALL && e.findLocal(c.a0(n)) == NONE.toU64() && tabGet(e.symFun, c.a0(n)) == NONE &&
+      (c.symIs(c.a0(n), b"compressU16") || c.symIs(c.a0(n), b"compressU32")) && c.listLen(c.a1(n)) == 2u64) {
+    // the packed vector depends on both operands, the count only on the mask
+    val ka = c.listAt(c.a1(n), 1u64)
+    val kx = if (c.kindOf(ka) == A_ARG) c.a1(ka) else ka
+    if (i == 1u64) { return if (anySec(secOf(c, e, d - 1u64, kx))) SEC_LEAF else 0u8 }
+    return if (anySec(argsSec(c, e, d - 1u64, c.a1(n)))) SEC_LEAF else 0u8
+  }
   if (k == E_CALL && e.findLocal(c.a0(n)) == NONE.toU64()) {
     val f = tabGet(e.symFun, c.a0(n))
     if (f != NONE && (c.flags(f) & FL_HW) == 0u32 && c.listLen(c.a5(f)) == 0u64) {
@@ -405,14 +413,16 @@ partial fun checkCallBorrows(c: &mut Ctx, e: &mut Em, n: U32, callee: U32, slots
 
 // the vector intrinsics (SPEC-v1 §7.1): reserved names
 partial fun isReservedIntrinsic(c: &Ctx, s: U32): Bool =
-  c.symIs(s, b"compressLanes") || c.symIs(s, b"lookup16") || c.symIs(s, b"lookup32") || c.symIs(s, b"lookup64") ||
+  c.symIs(s, b"compressLanes") || c.symIs(s, b"compressU16") || c.symIs(s, b"compressU32") || c.symIs(s, b"lookup16") || c.symIs(s, b"lookup32") || c.symIs(s, b"lookup64") ||
   c.symIs(s, b"tbl16") || c.symIs(s, b"maskBits") || c.symIs(s, b"laneMask") || c.symIs(s, b"maxLane") ||
   c.symIs(s, b"minLane") || c.symIs(s, b"orLanes") || c.symIs(s, b"anyNonZero") || c.symIs(s, b"allNonZero") ||
   c.symIs(s, b"eor3") || c.symIs(s, b"rax1") || c.symIs(s, b"xar") || c.symIs(s, b"bcax") ||
   c.symIs(s, b"shuffle2") || c.symIs(s, b"interleave3") || c.symIs(s, b"interleave4") ||
   c.symIs(s, b"deinterleave3") || c.symIs(s, b"deinterleave4") || c.symIs(s, b"mulWideLo") ||
   c.symIs(s, b"mulWideHi") || c.symIs(s, b"mulHiDbl") || c.symIs(s, b"mulHiDblRound") || c.symIs(s, b"countBits") ||
-  c.symIs(s, b"lowHalf") || c.symIs(s, b"highHalf")
+  c.symIs(s, b"lowHalf") || c.symIs(s, b"highHalf") || c.symIs(s, b"mla") || c.symIs(s, b"mls") ||
+  c.symIs(s, b"mulLane") || c.symIs(s, b"mlaLane") || c.symIs(s, b"mlsLane") || c.symIs(s, b"mulHiDblRoundLane") ||
+  c.symIs(s, b"mulWideSLo") || c.symIs(s, b"mulWideSHi") || c.symIs(s, b"mlaWideSLo") || c.symIs(s, b"mlaWideSHi")
 
 // does the type node mention `Vec<..>` / a tuple type (at any depth)?
 partial fun typeMentions(c: &Ctx, tn: U32, vec: Bool, depth: U64): Bool decreases (depth) {

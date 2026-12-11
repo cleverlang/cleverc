@@ -138,6 +138,12 @@ partial fun resolveType(c: &mut Ctx, e: &mut Em, d: U64, n: U32): U32 decreases 
     for (i in 0u64 until c.listLen(args)) {
       val an = c.listAt(args, i)
       if (c.kindOf(an) == T_INTARG) { ts.push(c.intLo[c.a0(an).toU64()].truncU32()) }
+      // the lane count of `Vec<T, N>`: a literal, a constant (a module parameter) or a const expression
+      else if (s == S_Vec && i == 1u64) {
+        val cd = if (c.kindOf(an) == T_NAMED) tabGet(e.symConst, c.a0(an)) else NONE
+        val nl = if (cd != NONE) constInt(c, e, d - 1u64, c.a2(cd)) else constInt(c, e, d - 1u64, an)
+        ts.push(nl.truncU32())
+      }
       else { ts.push(resolveType(c, e, d - 1u64, an)) }
     }
     if ((s == S_Buf || s == S_Slice) && ts.len == 1u64) { return e.mkBuf(c, ts[0u64]) }

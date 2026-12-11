@@ -520,7 +520,7 @@ partial fun Ctx.lexAttr(&mut this, at: U64, end: U64): U64 {
   val j = this.wordEnd(a, end)
   val name = this.internSrc(a, j - a)
   this.pushTok(TK_ATTR, at, j, name)
-  if (this.symIs(name, b"limits") || this.symIs(name, b"budget")) { return j }
+  if (this.symIs(name, b"limits") || this.symIs(name, b"budget") || this.symIs(name, b"sandbox")) { return j }
   if (this.srcAt(j, end) != 40u8) { return j }
   // `@name(...)`: the text up to the matching `)` on the line (quotes stripped)
   var k = j + 1u64

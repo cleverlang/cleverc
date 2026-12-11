@@ -497,6 +497,31 @@ partial fun vecMap(e: &mut Em, op: U64, rt: U32, bits: U64, a: &Bytes, aVec: Boo
   out.append(b"; r_; })")
 }
 
+// a vector of 128, 256 or 512 bits
+fun vecWidthOk(total: U64): Bool = total == 128u64 || total == 256u64 || total == 512u64
+
+// "`name` takes N arguments, got M"
+partial fun intrinsicArity(c: &mut Ctx, n: U32, s: U32, want: U64, got: U64) {
+  var m = Bytes()
+  m.append(b"`")
+  c.appendSym(m, s)
+  m.append(b"` takes ")
+  appendU64(m, want)
+  m.append(b" arguments, got ")
+  appendU64(m, got)
+  c.errorNode(n, m)
+}
+
+partial fun mulOperandsErr(c: &mut Ctx, n: U32, s: U32, what: &Bytes) {
+  var m = Bytes()
+  m.append(b"`")
+  c.appendSym(m, s)
+  m.append(b"` needs matching Vec<U16, 8> or Vec<U32, 4> ")
+  m.append(what)
+  m.append(b", or their 256- or 512-bit forms")
+  c.errorNode(n, m)
+}
+
 // evaluate the vector operand `n` (of type `want` when given) into a temporary: its type
 partial fun vecOperand(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, pre: &mut Buf<U8>, name: &mut Buf<U8>): U32 decreases (d) {
   var v = Bytes()
@@ -1162,6 +1187,128 @@ partial fun xVecIntrinsic(c: &mut Ctx, e: &mut Em, d: U64, n: U32, s: U32, args:
   var pre = Bytes()
   var a = Bytes()
   e.setPlace(false)
+  // multiply-accumulate and by-lane products (VecPrim.mulAcc / mulLane): matching U16 or U32
+  // vectors of 128, 256 or 512 bits; the `Lane` forms take a constant lane index of the last
+  // vector operand
+  val isMulAcc = c.symIs(s, b"mla") || c.symIs(s, b"mls") || c.symIs(s, b"mlaLane") || c.symIs(s, b"mlsLane")
+  val isMulLane = c.symIs(s, b"mulLane") || c.symIs(s, b"mulHiDblRoundLane")
+  if (isMulAcc || isMulLane) {
+    val indexed = !c.symIs(s, b"mla") && !c.symIs(s, b"mls")
+    val arity = if (isMulAcc) 3u64 else 2u64
+    val count = arity + (if (indexed) 1u64 else 0u64)
+    if (na != count) {
+      intrinsicArity(c, n, s, count, na)
+      return TY_ERR
+    }
+    if ((bits != 16u64 && bits != 32u64) || !vecWidthOk(bits * cnt)) {
+      mulOperandsErr(c, n, s, b"operands")
+      return TY_ERR
+    }
+    vecOperand(c, e, d - 1u64, a0, NONE, pre, a)
+    var b = Bytes()
+    if (vecOperand(c, e, d - 1u64, c.a1(c.listAt(args, 1u64)), t0, pre, b) == TY_ERR) { return TY_ERR }
+    var cc = Bytes()
+    if (isMulAcc) {
+      if (vecOperand(c, e, d - 1u64, c.a1(c.listAt(args, 2u64)), t0, pre, cc) == TY_ERR) { return TY_ERR }
+    }
+    var ly = Bytes()
+    if (isMulAcc) { ly.append(cc) } else { ly.append(b) }
+    ly.append(b".l[")
+    if (indexed) {
+      val i = laneIndex(c, e, d - 1u64, c.a1(c.listAt(args, arity)), cnt)
+      if (c.regs[R_NERR] != 0u64) { return TY_ERR }
+      appendU64(ly, i)
+    } else {
+      ly.append(b"i_")
+    }
+    ly.append(b"]")
+    if (isMulLane) {
+      val op = if (c.symIs(s, b"mulLane")) VO_MUL else VO_MULHIDBLR
+      vecMap(e, op, t0, bits, a, true, ly, false, b"", false, pre, out)
+      return t0
+    }
+    var pr = Bytes()
+    vecMap(e, VO_MUL, t0, bits, b, true, ly, false, b"", false, b"", pr)
+    val pn = vecTmpOf(e, t0, pr, pre)
+    val op = if (c.symIs(s, b"mla") || c.symIs(s, b"mlaLane")) VO_ADD else VO_SUB
+    vecMap(e, op, t0, bits, a, true, pn, true, b"", false, pre, out)
+    return t0
+  }
+  // signed widening products of the low or high half (VecPrim.mulWideS), accumulated into
+  // the wide vector given first by the `mla` forms
+  val isWideS = c.symIs(s, b"mulWideSLo") || c.symIs(s, b"mulWideSHi") || c.symIs(s, b"mlaWideSLo") || c.symIs(s, b"mlaWideSHi")
+  if (isWideS) {
+    val acc = c.symIs(s, b"mlaWideSLo") || c.symIs(s, b"mlaWideSHi")
+    val hi = c.symIs(s, b"mulWideSHi") || c.symIs(s, b"mlaWideSHi")
+    val count = if (acc) 3u64 else 2u64
+    if (na != count) {
+      intrinsicArity(c, n, s, count, na)
+      return TY_ERR
+    }
+    var accS = Bytes()
+    if (acc) { vecOperand(c, e, d - 1u64, a0, NONE, pre, accS) }
+    val first = if (acc) 1u64 else 0u64
+    var x = Bytes()
+    val tn = vecOperand(c, e, d - 1u64, c.a1(c.listAt(args, first)), NONE, pre, x)
+    if (tn == TY_ERR) { return TY_ERR }
+    val nb = intBits(e.vLane(tn))
+    val nc = e.vN(tn)
+    if ((nb != 16u64 && nb != 32u64) || !vecWidthOk(nb * nc)) {
+      mulOperandsErr(c, n, s, b"multiplicands")
+      return TY_ERR
+    }
+    var y = Bytes()
+    if (vecOperand(c, e, d - 1u64, c.a1(c.listAt(args, first + 1u64)), tn, pre, y) == TY_ERR) { return TY_ERR }
+    val wl = if (nb == 16u64) TY_U32 else TY_U64
+    val rt = vecTypeE(c, e, d - 1u64, n, wl, nc / 2u64)
+    if (rt == TY_ERR) { return TY_ERR }
+    if (acc && t0 != rt) {
+      var m = Bytes()
+      m.append(b"`")
+      c.appendSym(m, s)
+      m.append(b"` needs an accumulator of type Vec<")
+      m.append(if (nb == 16u64) b"U32" else b"U64")
+      m.append(b", ")
+      appendU64(m, nc / 2u64)
+      m.append(b">")
+      c.errorNode(n, m)
+      return TY_ERR
+    }
+    val sn = if (nb == 16u64) b"int16_t" else b"int32_t"
+    out.append(b"({ ")
+    out.append(pre)
+    e.cType(out, rt)
+    out.append(b" r_; for (unsigned i_ = 0; i_ < ")
+    appendU64(out, nc / 2u64)
+    out.append(b"; i_++) r_.l[i_] = (")
+    e.cType(out, wl)
+    out.append(b")(")
+    if (acc) {
+      out.append(b"(uint64_t)")
+      out.append(accS)
+      out.append(b".l[i_] + ")
+    }
+    out.append(b"(uint64_t)((int64_t)(")
+    out.append(sn)
+    out.append(b")")
+    out.append(x)
+    out.append(b".l[i_")
+    if (hi) {
+      out.append(b" + ")
+      appendU64(out, nc / 2u64)
+    }
+    out.append(b"] * (int64_t)(")
+    out.append(sn)
+    out.append(b")")
+    out.append(y)
+    out.append(b".l[i_")
+    if (hi) {
+      out.append(b" + ")
+      appendU64(out, nc / 2u64)
+    }
+    out.append(b"])); r_; })")
+    return rt
+  }
   // lanewise binary
   var op2 = 0u64
   if (c.symIs(s, b"mulHi")) { op2 = VO_MULHI }
@@ -1458,9 +1605,17 @@ partial fun xVecIntrinsic(c: &mut Ctx, e: &mut Em, d: U64, n: U32, s: U32, args:
     out.append(b".l[i_]] : 0; r_; })")
     return ti
   }
-  if (c.symIs(s, b"compressLanes") && na == 2u64) {
-    if (t0 != e.mkVec(c, TY_U8, 16u32)) {
-      c.errorNode(n, b"`compressLanes` takes a `Vec<U8, 16>`")
+  val isCmpU16 = c.symIs(s, b"compressU16")
+  val isCmpU32 = c.symIs(s, b"compressU32")
+  if ((c.symIs(s, b"compressLanes") || isCmpU16 || isCmpU32) && na == 2u64) {
+    // stable compaction of the lanes whose bit is set in the U64 mask, then zero lanes, and the
+    // number kept (Lean VecPrim.compress / compressWide): 128-, 256- or 512-bit vectors
+    val want = if (isCmpU16) TY_U16 else if (isCmpU32) TY_U32 else TY_U8
+    val lbits = if (isCmpU16) 16u64 else if (isCmpU32) 32u64 else 8u64
+    if (t0 == TY_ERR || e.tk(t0) != K_VEC || lane != want || (lbits * cnt != 128u64 && lbits * cnt != 256u64 && lbits * cnt != 512u64)) {
+      if (isCmpU16) { c.errorNode(n, b"`compressU16` takes a `Vec<U16, 8>` or its 256- or 512-bit form") }
+      else if (isCmpU32) { c.errorNode(n, b"`compressU32` takes a `Vec<U32, 4>` or its 256- or 512-bit form") }
+      else { c.errorNode(n, b"`compressLanes` takes a `Vec<U8, 16>` or its 256- or 512-bit form") }
       return TY_ERR
     }
     vecOperand(c, e, d - 1u64, a0, NONE, pre, a)
@@ -1475,11 +1630,30 @@ partial fun xVecIntrinsic(c: &mut Ctx, e: &mut Em, d: U64, n: U32, s: U32, args:
     out.append(b"({ ")
     out.append(pre)
     e.cType(out, t0)
-    out.append(b" v_; memset(&v_, 0, sizeof v_); uint64_t c_ = 0; for (unsigned i_ = 0; i_ < 16; i_++) if ((")
-    out.append(kp)
-    out.append(b" >> i_) & 1) v_.l[c_++] = ")
-    out.append(a)
-    out.append(b".l[i_]; ((")
+    out.append(b" v_; memset(&v_, 0, sizeof v_); uint64_t c_ = 0; ")
+    if (isCmpU16 || isCmpU32) {
+      // the operands may be secret: no branch on a mask bit and no store at a mask-dependent
+      // index. Lane i_ goes to every output lane j_ under the mask (keep and c_ == j_).
+      out.append(b"for (unsigned i_ = 0; i_ < ")
+      appendU64(out, cnt)
+      out.append(b"; i_++) { uint64_t k_ = (")
+      out.append(kp)
+      out.append(b" >> i_) & 1; for (unsigned j_ = 0; j_ < ")
+      appendU64(out, cnt)
+      out.append(b"; j_++) v_.l[j_] |= ")
+      out.append(a)
+      out.append(b".l[i_] & (")
+      e.cType(out, lane)
+      out.append(b")(0 - (k_ & (uint64_t)(c_ == j_))); c_ += k_; } ((")
+    } else {
+      out.append(b"for (unsigned i_ = 0; i_ < ")
+      appendU64(out, cnt)
+      out.append(b"; i_++) if ((")
+      out.append(kp)
+      out.append(b" >> i_) & 1) v_.l[c_++] = ")
+      out.append(a)
+      out.append(b".l[i_]; ((")
+    }
     e.cType(out, rt)
     out.append(b"){ .f0 = v_, .f1 = c_ }); })")
     return rt

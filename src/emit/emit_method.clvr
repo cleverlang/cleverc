@@ -101,6 +101,11 @@ partial fun xMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mu
     val qd = tabGet(e.symData, ms)
     if (qd != NONE && tpv == NONE) { return xRecord(c, e, d - 1u64, n, qd, args, want, out) }
     var f = e.memberFun(c, stn, m)
+    // `T.m()` names the static member when an extension of that name takes `this`
+    if (f != NONE && c.listLen(c.a2(f)) > 0u64 && c.a0(c.listAt(c.a2(f), 0u64)) == S_this) {
+      val sf = tabGet(e.symFun, c.symJoin(ms, 33u8, S_This))
+      if (sf != NONE) { f = sf }
+    }
     // `Bytes` is `Buf<U8>`: the static members of `Buf<T>`'s impls apply
     if (f == NONE && stn == S_Bytes) { f = e.memberFun(c, S_Buf, m) }
     if (f != NONE && tabGet(e.symConst, tn) == NONE) {
@@ -156,6 +161,17 @@ partial fun xMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mu
   var scratch = Bytes()
   val rt0 = xE(c, e, d - 1u64, recv, NONE, scratch)
   c.regs[R_QUIET] = oldQ
+  // a receiver in error: its own error, not "unknown method .. on <error>"
+  if (rt0 == TY_ERR && oldQ == 0u64) {
+    val n0 = c.regs[R_NERR]
+    var s2 = Bytes()
+    xE(c, e, d - 1u64, recv, NONE, s2)
+    if (c.regs[R_NERR] > n0) {
+      out.append(b"0")
+      e.setPlace(false)
+      return TY_ERR
+    }
+  }
   // a user member function
   val head = e.headSym(c, rt0)
   if (head != NONE) {
@@ -750,6 +766,27 @@ partial fun xBufMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, want: U3
     ensureType(c, e, d - 1u64, ot)
     var pre = Bytes()
     var bp = Bytes()
+    val rk = c.kindOf(recv)
+    if (rk == E_CALL || rk == E_METHOD) {
+      // a temporary buffer: hoisted into a local that drops it at the end of the scope
+      var v = Bytes()
+      xOperand(c, e, d - 1u64, recv, t, v, pre, true)
+      out.append(b"({ ")
+      out.append(pre)
+      out.append(b"clv_buf **p_ = &(")
+      out.append(v)
+      out.append(b"); clv_buf_unique(p_, sizeof(")
+      e.cType(out, el)
+      out.append(b"), ")
+      elemDupFn(c, e, d - 1u64, out, t)
+      out.append(b"); ")
+      e.cType(out, ot)
+      out.append(b" r_ = { .some = false }; if (clv_len(*p_)) { r_.some = true; r_.v = ((")
+      e.cType(out, el)
+      out.append(b" *)CLV_DATA(*p_))[--(*p_)->len]; } r_; })")
+      e.setPlace(false)
+      return ot
+    }
     xMutPlace(c, e, d - 1u64, recv, bp, pre)
     out.append(b"({ ")
     out.append(pre)
@@ -1348,6 +1385,13 @@ partial fun xOptMethod(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, want: U3
   if (m == S_unwrap && c.listLen(args) == 0u64) {
     val un = c.node(E_UNWRAP, c.tokOf(n), recv, NONE, NONE)
     return xE(c, e, d - 1u64, un, want, out)
+  }
+  // a `var` optional tested not null stays `T?`: its payload's method needs a `val`
+  if (isVarCast(c, e, c.a0(n))) {
+    varCastErr(c, c.a0(n), c.a0(c.a0(n)))
+    out.append(b"0")
+    e.setPlace(false)
+    return TY_ERR
   }
   var msg = Bytes()
   msg.append(b"unknown method `")

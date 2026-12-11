@@ -382,6 +382,7 @@ partial fun xUserCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, decl: U32, recv: 
   val fi = instFor(c, e, decl, tl)
   e.callFrom.push(e.regs[X_CURFI].truncU32())
   e.callTo.push(fi)
+  e.callAt.push(n)
   var bmodes = Buf<U32>()
   for (i in 0u64 until np) { bmodes.push(c.a1(c.listAt(params, i))) }
   checkCallBorrows(c, e, n, decl, slots, bmodes)

@@ -1331,37 +1331,6 @@ partial fun stackLimits(c: &mut Ctx, e: &mut Em, start: &Buf<U64>, adj: &Buf<U32
     memo.push(none)
     nxt.push(none)
   }
-  // a `par for` body that calls a recursive instance: its worker would start a new count
-  for (i in 0u64 until n) {
-    val decl = e.fiNode[i]
-    if (c.a4(decl) != NONE && c.regs[R_NERR] == 0u64) {
-      var ns = Buf<U32>()
-      subtree(c, c.a4(decl), ns)
-      for (j in 0u64 until ns.len) {
-        val lp = ns[j]
-        if ((c.kindOf(lp) == S_CHUNKS || c.kindOf(lp) == S_FOR || c.kindOf(lp) == S_FORIN) && (loopKind(c, lp) == 1u8 || loopKind(c, lp) == 2u8)) {
-          var bs = Buf<U32>()
-          subtree(c, lp, bs)
-          for (q in 0u64 until bs.len) {
-            if (c.kindOf(bs[q]) == E_CALL && c.regs[R_NERR] == 0u64) {
-              val cd = tabGet(e.symFun, c.a0(bs[q]))
-              var recCallee = false
-              for (z in 0u64 until n) { if (cd != NONE && e.fiNode[z] == cd && rec[z] == 1u8) { recCallee = true } }
-              if (recCallee) {
-                var m = Bytes()
-                m.append(b"not implemented yet: `@limits(stack = ..)` where a `par for` body of `")
-                c.appendSym(m, c.a0(decl))
-                m.append(b"` calls the recursive `")
-                c.appendSym(m, c.a0(bs[q]))
-                m.append(b"` (a worker would start a new stack count; SPEC-v3 §2.5)")
-                c.errorNode(lp, m)
-              }
-            }
-          }
-        }
-      }
-    }
-  }
   if (c.regs[R_NERR] != 0u64) { return }
   // shapes the count does not follow yet (the reference's StackCost.unsupported)
   var anyRec = false
@@ -1405,6 +1374,48 @@ partial fun stackLimits(c: &mut Ctx, e: &mut Em, start: &Buf<U64>, adj: &Buf<U32
         val ms = c.a2(dn)
         val msg = b"not implemented yet: `@limits(stack = ..)` in a program with recursion and actors or locked classes (SPEC-v3 §2.5)"
         if (ms != NONE && c.listLen(ms) > 0u64) { c.errorTok(declStartTok(c, c.listAt(ms, 0u64)), msg) } else { c.errorNode(dn, msg) }
+      }
+    }
+    // a `par for` body that reaches a recursive instance: its worker would start a new count
+    for (i in 0u64 until n) {
+      val decl = e.fiNode[i]
+      if (c.a4(decl) != NONE && c.regs[R_NERR] == 0u64) {
+        var ns = Buf<U32>()
+        subtree(c, c.a4(decl), ns)
+        for (j in 0u64 until ns.len) {
+          val lp = ns[j]
+          if ((c.kindOf(lp) == S_CHUNKS || c.kindOf(lp) == S_FOR || c.kindOf(lp) == S_FORIN) && (loopKind(c, lp) == 1u8 || loopKind(c, lp) == 2u8) && c.regs[R_NERR] == 0u64) {
+            var bs = Buf<U32>()
+            subtree(c, lp, bs)
+            var direct = none
+            var reaches = false
+            for (k in 0u64 until e.callFrom.len) {
+              val w = e.callTo[k].toU64()
+              if (e.callFrom[k].toU64() == i && w < n && reach[w] == 1u8) {
+                var inBody = false
+                for (q in 0u64 until bs.len) { if (bs[q] == e.callAt[k]) { inBody = true } }
+                if (inBody) {
+                  reaches = true
+                  if (rec[w] == 1u8 && direct == none) { direct = w }
+                }
+              }
+            }
+            if (reaches) {
+              var m = Bytes()
+              m.append(b"not implemented yet: `@limits(stack = ..)` where a `par for` body of `")
+              c.appendSym(m, c.a0(decl))
+              if (direct != none) {
+                m.append(b"` calls the recursive `")
+                c.appendSym(m, c.a0(e.fiNode[direct]))
+                m.append(b"`")
+              } else {
+                m.append(b"` reaches a recursive function")
+              }
+              m.append(b" (a worker would start a new stack count; SPEC-v3 §2.5)")
+              c.errorNode(lp, m)
+            }
+          }
+        }
       }
     }
   }

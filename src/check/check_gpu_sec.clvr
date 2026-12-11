@@ -727,9 +727,23 @@ partial fun placeIsSecret(c: &mut Ctx, e: &mut Em, x: U32): Bool {
   if (r == NONE) { return anySec(secOf(c, e, 100u64, x)) }
   val li = e.findLocal(r)
   if (li != NONE.toU64() && e.localSec(li) != 0u8) { return true }
-  // a record field declared Secret (`data D(val s: Array<Secret<U32>, N>)`): secret memory
-  // whatever the label of the record's local
-  c.kindOf(x) == E_FIELD && anySec(secOf(c, e, 100u64, x))
+  // a record field declared Secret (`data D(val s: Array<Secret<U32>, N>)`) on the way from the
+  // place to its root (`res.s`, `res.s[i]`, `res.s.sub(o, n)`): secret memory whatever the label
+  // of the record's local
+  var p = x
+  for (step in 0u64 until 16u64) {
+    if (p == NONE) { return false }
+    val k = c.kindOf(p)
+    if (k == E_FIELD) {
+      if (anySec(secOf(c, e, 100u64, p))) { return true }
+      p = c.a0(p)
+    } else if (k == E_INDEX || k == E_TUPFIELD || isRangeView(c, p)) {
+      p = c.a0(p)
+    } else {
+      return false
+    }
+  }
+  false
 }
 
 // a function passed to a template parameter of another function type: the two agree on which

@@ -588,9 +588,9 @@ partial fun checkTraits(c: &mut Ctx, e: &mut Em, k: &mut Ck) {
 partial fun traitRules(c: &mut Ctx, k: &Ck, prog: U32, t: U32, idx: U64) {
   // a function-typed parameter makes a method a template (SPEC-v3 §3.5), and trait methods
   // that are templates are not built (§3.11)
-  val ms = c.a1(t)
-  for (i in 0u64 until c.listLen(ms)) {
-    val m = c.listAt(ms, i)
+  val tms = c.a1(t)
+  for (i in 0u64 until c.listLen(tms)) {
+    val m = c.listAt(tms, i)
     if (c.kindOf(m) == D_FUN) {
       val ps = c.a2(m)
       for (j in 0u64 until c.listLen(ps)) {
@@ -608,6 +608,22 @@ partial fun traitRules(c: &mut Ctx, k: &Ck, prog: U32, t: U32, idx: U64) {
           return
         }
       }
+    }
+  }
+  // every supertrait is a trait (`Share` is a bound, not a trait to extend)
+  var sp = Buf<U64>()
+  traitSupers(c, t, sp)
+  for (i in 0u64 until sp.len) {
+    val sn = c.tv(sp[i])
+    if (traitDecl(c, prog, sn) == NONE && !isPreludeTrait(c, sn)) {
+      var msg = Bytes()
+      msg.append(b"unknown supertrait `")
+      c.appendSym(msg, sn)
+      msg.append(b"` of trait `")
+      c.appendSym(msg, c.a0(t))
+      msg.append(b"`")
+      c.errorNode(t, msg)
+      return
     }
   }
   // a supertrait cycle (a path back to `t`)

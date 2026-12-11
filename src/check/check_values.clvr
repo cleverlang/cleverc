@@ -417,7 +417,54 @@ partial fun genericShareRule(c: &mut Ctx, f: U32): Bool {
   false
 }
 
+// a name bound twice by `val` / `var` in one statement list (Elab.lean: `x` is already declared
+// in this scope); a nested block, a loop variable or a parameter may hide it
+partial fun redeclRules(c: &mut Ctx, f: U32): Bool {
+  if (c.a4(f) == NONE) { return false }
+  var ns = Buf<U32>()
+  subtree(c, c.a4(f), ns)
+  for (i in 0u64 until ns.len) {
+    val x = ns[i]
+    val xk = c.kindOf(x)
+    var l = NONE
+    if (xk == E_BLOCK) { l = c.a0(x) }
+    else if (xk == E_LAMBDA || xk == S_WHILE) { l = c.a1(x) }
+    else if (xk == S_FOR) { l = c.a3(x) }
+    else if (xk == S_FORIN) { l = c.a2(x) }
+    if (l != NONE) {
+      var seen = Buf<U32>()
+      for (j in 0u64 until c.listLen(l)) {
+        val st = c.listAt(l, j)
+        val sk = c.kindOf(st)
+        var names = Buf<U32>()
+        if (sk == S_VAL || sk == S_VAR) { names.push(c.a0(st)) }
+        else if (sk == S_VALTUP) {
+          for (q in 0u64 until c.listLen(c.a0(st))) { names.push(c.listAt(c.a0(st), q)) }
+        }
+        for (q in 0u64 until names.len) {
+          val nm = names[q]
+          if (nm != NONE && !c.symIs(nm, b"_") && !symHasDollar(c, nm)) {
+            for (z in 0u64 until seen.len) {
+              if (seen[z] == nm) {
+                var m = Bytes()
+                m.append(b"`")
+                c.appendSym(m, nm)
+                m.append(b"` is already declared in this scope")
+                c.errorNode(st, m)
+                return true
+              }
+            }
+            seen.push(nm)
+          }
+        }
+      }
+    }
+  }
+  false
+}
+
 partial fun funValueRules(c: &mut Ctx, e: &mut Em, k: &Ck, f: U32) {
+  if (redeclRules(c, f)) { return }
   if (templateRules(c, f)) { return }
   if (genericShareRule(c, f)) { return }
   val ps = c.a2(f)
@@ -1409,9 +1456,14 @@ partial fun binValueRules(c: &mut Ctx, e: &mut Em, k: &Ck, n: U32) {
       val tk = e.tk(t)
       if ((tk == K_DATA || tk == K_ENUM) && !implementsEqOrd(c, e, k, t, true, 16u64)) {
         var m = Bytes()
-        m.append(b"`<` on ")
-        typeName(c, e, 100u64, m, t)
-        m.append(b" needs an `Ord` impl (`@derive(Ord)`)")
+        if (isHeap(c, e, 1000u64, t)) {
+          m.append(b"`<` on ")
+          typeName(c, e, 100u64, m, t)
+          m.append(b" needs an `Ord` impl (`@derive(Ord)`)")
+        } else {
+          m.append(b"`<` needs integers, found ")
+          typeName(c, e, 100u64, m, t)
+        }
         c.errorNode(c.a1(n), m)
         return
       }

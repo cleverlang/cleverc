@@ -1807,6 +1807,16 @@ partial fun pModifiers(c: &mut Ctx, d: U64): U32 {
       if (c.symIs(s, b"native")) { fl = fl | FL_NATIVE }
       if (c.symIs(s, b"world")) { fl = fl | FL_WORLD }
       if (c.symIs(s, b"hw")) { fl = fl | FL_HW }
+      if (c.symIs(s, b"sandbox") && c.peekK() == TK_LPAREN) {
+        // `@sandbox(connect = [..], listen = [..])`: ordinary tokens, checked by sandboxRules
+        var depth = 0u64
+        while (c.peekK() != TK_EOF) {
+          if (c.peekK() == TK_LPAREN) { depth = depth + 1u64 }
+          if (c.peekK() == TK_RPAREN) { depth = depth - 1u64 }
+          c.bump()
+          if (depth == 0u64) { break }
+        }
+      }
       if (c.symIs(s, b"limits") || c.symIs(s, b"budget")) {
         // `@limits(heap = 64 MiB)`: ordinary tokens up to the `)`; the heap limit goes to
         // the register R_HEAPLIM (SPEC-v3 §2.5)

@@ -149,9 +149,137 @@ partial fun traitDecl(c: &Ctx, prog: U32, s: U32): U32 {
 
 // ---- the pass ---------------------------------------------------------------------------------
 
+// the attributes of the reference compiler (Clever/Syntax/Parser.lean); `@unroll` / `@rolled`
+// belong to `for` statements
+partial fun knownAttr(c: &Ctx, s: U32): Bool =
+  c.symIs(s, b"align") || c.symIs(s, b"budget") || c.symIs(s, b"cold") || c.symIs(s, b"consensus") ||
+  c.symIs(s, b"derive") || c.symIs(s, b"hw") || c.symIs(s, b"inline") || c.symIs(s, b"limits") ||
+  c.symIs(s, b"musttail") || c.symIs(s, b"native") || c.symIs(s, b"noabort") || c.symIs(s, b"sandbox") ||
+  c.symIs(s, b"symbol") || c.symIs(s, b"world") || c.symIs(s, b"unroll") || c.symIs(s, b"rolled")
+
+// `@sandbox(connect = [443, 80], listen = [8080])` (SPEC-v3 sandbox, Parser.lean): given once per
+// program, the keys `connect` and `listen` once each, TCP ports 1 to 65535, each listed once
+partial fun sandboxRules(c: &mut Ctx, k: &Ck) {
+  var first = NONE.toU64()
+  for (i in 0u64 until k.decls.len) {
+    val dn = k.decls[i]
+    if (k.parentOf(dn) == NONE && !c.isPreludeDecl(dn)) {
+      val j = c.tokOf(dn)
+      val h = declHeadTok(c, j)
+      for (p in h until j) {
+        if (c.tk(p) == TK_ATTR && c.symIs(c.tv(p), b"sandbox")) {
+          if (first != NONE.toU64()) {
+            var m = Bytes()
+            m.append(b"duplicate declaration `@sandbox` (first declared at ")
+            appendLineCol(c, m, c.tkStart[first].toU64())
+            m.append(b")")
+            c.errorTok(p, m)
+            return
+          }
+          first = p
+          if (!sandboxArgs(c, p + 1u64)) { return }
+        }
+      }
+    }
+  }
+}
+
+partial fun sandboxArgs(c: &mut Ctx, p0: U64): Bool {
+  var q = p0
+  if (c.tk(q) != TK_LPAREN) {
+    c.errorTok(q, b"expected `(` after `@sandbox`")
+    return false
+  }
+  q = q + 1u64
+  var seenConnect = false
+  var seenListen = false
+  if (c.tk(q) == TK_RPAREN) { return true }
+  for (guard in 0u64 until 64u64) {
+    if (c.tk(q) != TK_IDENT) {
+      c.errorTok(q, b"expected `connect` or `listen` in `@sandbox(..)`")
+      return false
+    }
+    val key = c.tv(q)
+    val isC = c.symIs(key, b"connect")
+    if (!isC && !c.symIs(key, b"listen")) {
+      var m = Bytes()
+      m.append(b"`@sandbox` sets `connect` and `listen` (TCP ports), not `")
+      c.appendSym(m, key)
+      m.append(b"`")
+      c.errorTok(q, m)
+      return false
+    }
+    if ((isC && seenConnect) || (!isC && seenListen)) {
+      var m = Bytes()
+      m.append(b"`")
+      c.appendSym(m, key)
+      m.append(b"` is set twice in `@sandbox`")
+      c.errorTok(q, m)
+      return false
+    }
+    if (isC) { seenConnect = true } else { seenListen = true }
+    q = q + 1u64
+    if (c.tk(q) != TK_ASSIGN) {
+      c.errorTok(q, b"expected `=` after the key of `@sandbox(..)`")
+      return false
+    }
+    q = q + 1u64
+    if (c.tk(q) != TK_LBRACKET) {
+      c.errorTok(q, b"expected `[` to start the ports")
+      return false
+    }
+    q = q + 1u64
+    val portsStart = q
+    if (c.tk(q) != TK_RBRACKET) {
+      for (g2 in 0u64 until 65536u64) {
+        if (c.tk(q) != TK_INT || c.intSuf[c.tv(q).toU64()] != 0u8) {
+          c.errorTok(q, b"expected a TCP port such as `443`")
+          return false
+        }
+        val id = c.tv(q).toU64()
+        val v = c.intLo[id]
+        if (c.intHi[id] != 0u64 || v == 0u64 || v > 65535u64) {
+          var m = Bytes()
+          m.append(b"a TCP port is 1 to 65535, not ")
+          if (c.intHi[id] != 0u64) { m.append(b"a 128-bit value") } else { appendU64(m, v) }
+          c.errorTok(q, m)
+          return false
+        }
+        var r = portsStart
+        while (r < q) {
+          if (c.tk(r) == TK_INT && c.intLo[c.tv(r).toU64()] == v) {
+            var m = Bytes()
+            m.append(b"port ")
+            appendU64(m, v)
+            m.append(b" is listed twice")
+            c.errorTok(q, m)
+            return false
+          }
+          r = r + 1u64
+        }
+        q = q + 1u64
+        if (c.tk(q) == TK_COMMA) { q = q + 1u64 } else { break }
+      }
+    }
+    if (c.tk(q) != TK_RBRACKET) {
+      c.errorTok(q, b"expected `]` to close the ports")
+      return false
+    }
+    q = q + 1u64
+    if (c.tk(q) == TK_COMMA) { q = q + 1u64 } else { break }
+  }
+  if (c.tk(q) != TK_RPAREN) {
+    c.errorTok(q, b"expected `)` to close `@sandbox(..)`")
+    return false
+  }
+  true
+}
+
 partial fun checkTraits(c: &mut Ctx, e: &mut Em, k: &mut Ck) {
   val prog = k.regs[K_PROG].truncU32()
   consensusRules(c, e, k, prog)
+  if (c.regs[R_NERR] != 0u64) { return }
+  sandboxRules(c, k)
   if (c.regs[R_NERR] != 0u64) { return }
   for (i in 0u64 until k.decls.len) {
     if (c.regs[R_NERR] != 0u64) { return }
@@ -976,6 +1104,14 @@ partial fun attrRules(c: &mut Ctx, e: &mut Em, k: &Ck, dn: U32) {
     if (c.tk(p) == TK_ATTR) {
       val s = c.tv(p)
       val hasArg = c.tk(p + 1u64) == TK_ATTRARG
+      if (!knownAttr(c, s) && !c.isPreludeDecl(dn)) {
+        var m = Bytes()
+        m.append(b"unknown attribute `@")
+        c.appendSym(m, s)
+        m.append(b"`")
+        c.errorTok(p, m)
+        return
+      }
       if (c.symIs(s, b"cold") || c.symIs(s, b"musttail")) {
         if (!isFun) {
           var m = Bytes()

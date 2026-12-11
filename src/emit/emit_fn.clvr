@@ -244,7 +244,15 @@ partial fun emitInstance(c: &mut Ctx, e: &mut Em, d: U64, fi: U32) {
   e.cacheMut.clear()
   var sig = Bytes()
   var prologue = Bytes()
+  val lbase = e.lSym.len
   fnSignature(c, e, d - 1u64, fi, sig, prologue, true)
+  // the abstract frame (`@limits(stack = ..)`, SPEC-v3 §2.5): the parameters, by value their
+  // type's slot, borrowed a pointer
+  e.regs[X_FRAME] = 0u64
+  for (li in lbase until e.lSym.len) {
+    val lm = e.lMode[li]
+    e.regs[X_FRAME] = e.regs[X_FRAME] + (if (lm == LM_REF || lm == LM_MUT) 8u64 else frameSlot(c, e, d - 1u64, e.lTy[li]))
+  }
   var proto = Bytes()
   proto.append(sig)
   proto.append(b";\n")
@@ -261,6 +269,14 @@ partial fun emitInstance(c: &mut Ctx, e: &mut Em, d: U64, fi: U32) {
   body.append(b"#ifdef CLV_REC_")
   appendU64(body, fi.toU64())
   body.append(b"\nCLV_STACK_CHECK();\n#endif\n")
+  // a check point of `@limits(stack = ..)` adds its chain to the count (`stackLimits`)
+  if (c.regs[R_STKLIM] != 0u64) {
+    body.append(b"#ifdef CLV_STK_")
+    appendU64(body, fi.toU64())
+    body.append(b"\nCLV_STK_ENTER(CLV_STK_")
+    appendU64(body, fi.toU64())
+    body.append(b");\n#endif\n")
+  }
   body.append(prologue)
   hwFastPath(c, e, decl, rt, body)
   // the range analyzer (emit_range.clvr) follows the body as it is emitted
@@ -291,6 +307,8 @@ partial fun emitInstance(c: &mut Ctx, e: &mut Em, d: U64, fi: U32) {
   e.popScope()
   e.tpPop(mark)
   e.regs[X_SELFTY] = savedSelf
+  while (e.fiFrame.len <= fi.toU64()) { e.fiFrame.push(0u64) }
+  e.fiFrame[fi.toU64()] = 32u64 + alignUpTo(e.regs[X_FRAME], 16u64)
   e.fiStart[fi.toU64()] = e.cFuns.len
   if (e.regs[X_NOC] == 0u64) { e.cFuns.append(body) }
   e.fiEnd[fi.toU64()] = e.cFuns.len
@@ -373,7 +391,7 @@ partial fun compileProgram(c: &mut Ctx, e: &mut Em, mode: U64, fs: &mut Fs, prel
   }
   drainWorklist(c, e)
   measureGroups(e)
-  stackGroups(e)
+  stackGroups(c, e)
   c.regs[R_NERR] == 0u64
 }
 
@@ -1050,7 +1068,7 @@ partial fun measureEntry(c: &mut Ctx, e: &mut Em, d: U64, fi: U32, dec: U32, out
 // the entry of every recursive function, else the trap `stack overflow`): `#define CLV_REC_<fi>`
 // for each, found as the strongly connected components (Tarjan's algorithm, iterative) with
 // more than one member or a call of itself
-partial fun stackGroups(e: &mut Em) {
+partial fun stackGroups(c: &mut Ctx, e: &mut Em) {
   val n = e.fiNode.len
   var start = Buf<U64>()
   for (i in 0u64 until n + 1u64) { start.push(0u64) }
@@ -1148,6 +1166,7 @@ partial fun stackGroups(e: &mut Em) {
       defs.push(10u8)
     }
   }
+  if (c.regs[R_STKLIM] != 0u64) { stackLimits(c, e, start, adj, rec, defs) }
   defs.append(e.cProtos)
   e.cProtos.clear()
   e.cProtos.append(defs)
@@ -1226,4 +1245,144 @@ partial fun cachedBuf(c: &Ctx, e: &Em, n: U32): U32 {
     if (e.cacheCid[i] == cid) { return cid }
   }
   NONE
+}
+
+// ---- the abstract stack limit (SPEC-v3 §2.5; the reference's Core/StackCost, Flow/StackLimit) --
+
+// the bytes a binding of type `t` takes in the abstract frame
+partial fun frameSlot(c: &mut Ctx, e: &mut Em, d: U64, t: U32): U64 decreases (d) {
+  if (t == TY_ERR || t == TY_NEVER || d < 2u64 || c.regs[R_STKLIM] == 0u64) { return 0u64 }
+  if (t >= TY_FIXED && e.tk(t) == K_TUPLE) {
+    var s = 0u64
+    val l = e.ta(t)
+    for (i in 0u64 until e.tlLength(l)) { s = s + frameSlot(c, e, d - 1u64, e.tlAt(l, i)) }
+    return s
+  }
+  refLayout(c, e, d - 1u64, t, 0u64) >> 16
+}
+
+// a check point: recursive, an export or `main`
+partial fun stkPoint(c: &Ctx, e: &Em, rec: &Buf<U8>, i: U64): Bool {
+  if (rec[i] == 1u8) { return true }
+  val decl = e.fiNode[i]
+  (c.flags(decl) & FL_EXPORT) != 0u32 || c.symIs(c.a0(decl), b"main")
+}
+
+// the largest sum of frames from `v` (not a check point) down to the next check points; the
+// next instance on that path in `nxt`
+partial fun stkBelow(c: &Ctx, e: &Em, start: &Buf<U64>, adj: &Buf<U32>, rec: &Buf<U8>, memo: &mut Buf<U64>, nxt: &mut Buf<U64>, v: U64, fuel: U64): U64 decreases (fuel) {
+  val none = 0xFFFFFFFFFFFFFFFFu64
+  if (memo[v] != none) { return memo[v] }
+  if (fuel == 0u64) { return 0u64 }
+  memo[v] = 0u64
+  var best = 0u64
+  var bn = none
+  for (k in start[v] until start[v + 1u64]) {
+    val w = adj[k].toU64()
+    if (!stkPoint(c, e, rec, w)) {
+      val b = stkBelow(c, e, start, adj, rec, memo, nxt, w, fuel - 1u64)
+      if (b > best || bn == none) {
+        if (b > best) { best = b }
+        if (b >= best) { bn = w }
+      }
+    }
+  }
+  val r = (if (v < e.fiFrame.len) e.fiFrame[v] else 0u64) + best
+  memo[v] = r
+  nxt[v] = bn
+  r
+}
+
+// every check point's chain: an export over the limit is an error that names the path; a
+// recursive one adds its chain at entry (`CLV_STK_<fi>`) and traps above the limit
+partial fun stackLimits(c: &mut Ctx, e: &mut Em, start: &Buf<U64>, adj: &Buf<U32>, rec: &Buf<U8>, defs: &mut Buf<U8>) {
+  val n = e.fiNode.len
+  val none = 0xFFFFFFFFFFFFFFFFu64
+  val lim = c.regs[R_STKLIM]
+  var memo = Buf<U64>()
+  var nxt = Buf<U64>()
+  for (i in 0u64 until n) {
+    memo.push(none)
+    nxt.push(none)
+  }
+  // a `par for` body that calls a recursive instance: its worker would start a new count
+  for (i in 0u64 until n) {
+    val decl = e.fiNode[i]
+    if (c.a4(decl) != NONE && c.regs[R_NERR] == 0u64) {
+      var ns = Buf<U32>()
+      subtree(c, c.a4(decl), ns)
+      for (j in 0u64 until ns.len) {
+        val lp = ns[j]
+        if ((c.kindOf(lp) == S_CHUNKS || c.kindOf(lp) == S_FOR || c.kindOf(lp) == S_FORIN) && (loopKind(c, lp) == 1u8 || loopKind(c, lp) == 2u8)) {
+          var bs = Buf<U32>()
+          subtree(c, lp, bs)
+          for (q in 0u64 until bs.len) {
+            if (c.kindOf(bs[q]) == E_CALL && c.regs[R_NERR] == 0u64) {
+              val cd = tabGet(e.symFun, c.a0(bs[q]))
+              var recCallee = false
+              for (z in 0u64 until n) { if (cd != NONE && e.fiNode[z] == cd && rec[z] == 1u8) { recCallee = true } }
+              if (recCallee) {
+                var m = Bytes()
+                m.append(b"not implemented yet: `@limits(stack = ..)` where a `par for` body of `")
+                c.appendSym(m, c.a0(decl))
+                m.append(b"` calls the recursive `")
+                c.appendSym(m, c.a0(bs[q]))
+                m.append(b"` (a worker would start a new stack count; SPEC-v3 §2.5)")
+                c.errorNode(lp, m)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  if (c.regs[R_NERR] != 0u64) { return }
+  defs.append(b"static _Thread_local uint64_t clv_stk_used;\nstatic inline CLV_UNUSED void clv_stk_restore(uint64_t *p) { clv_stk_used = *p; }\n")
+  defs.append(b"#define CLV_STK_ENTER(n) uint64_t stk_sv_ __attribute__((cleanup(clv_stk_restore))) = clv_stk_used; clv_stk_used += (n); if (clv_stk_used > UINT64_C(")
+  appendU64(defs, lim)
+  defs.append(b")) clv_trap(CLV_T_STACK)\n")
+  for (i in 0u64 until n) {
+    val decl = e.fiNode[i]
+    if (stkPoint(c, e, rec, i) && c.a4(decl) != NONE) {
+      var best = 0u64
+      var bn = none
+      for (k in start[i] until start[i + 1u64]) {
+        val w = adj[k].toU64()
+        if (!stkPoint(c, e, rec, w)) {
+          val b = stkBelow(c, e, start, adj, rec, memo, nxt, w, 4096u64)
+          if (b > best || bn == none) {
+            if (b > best) { best = b }
+            if (b >= best) { bn = w }
+          }
+        }
+      }
+      val chain = (if (i < e.fiFrame.len) e.fiFrame[i] else 0u64) + best
+      val isExp = (c.flags(decl) & FL_EXPORT) != 0u32 || c.symIs(c.a0(decl), b"main")
+      if (isExp && chain > lim && c.regs[R_NERR] == 0u64) {
+        var m = Bytes()
+        m.append(b"stack limit exceeded: `")
+        c.appendSym(m, c.a0(decl))
+        m.append(b"` needs ")
+        appendU64(m, chain)
+        m.append(b" B of stack, the limit is ")
+        appendU64(m, lim)
+        m.append(b" B (`@limits(stack = ..)`, SPEC-v3 §2.5); the deepest call chain: ")
+        c.appendSym(m, c.a0(decl))
+        var p = bn
+        var fuel = 4096u64
+        while (p != none && fuel > 0u64) {
+          fuel = fuel - 1u64
+          m.append(b" -> ")
+          c.appendSym(m, c.a0(e.fiNode[p]))
+          p = nxt[p]
+        }
+        c.errorTok(declStartTok(c, decl), m)
+      }
+      defs.append(b"#define CLV_STK_")
+      appendU64(defs, i)
+      defs.push(32u8)
+      appendU64(defs, chain)
+      defs.push(10u8)
+    }
+  }
 }

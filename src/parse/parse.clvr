@@ -2139,7 +2139,7 @@ partial fun pModifiers(c: &mut Ctx, d: U64): U32 {
     val k = c.peekK()
     if (k == TK_ATTR) {
       val s = c.peekV()
-      c.bump()
+      val atTok = c.bump()
       if (c.peekK() == TK_ATTRARG) { c.bump() }
       if (c.symIs(s, b"native")) { fl = fl | FL_NATIVE }
       if (c.symIs(s, b"world")) { fl = fl | FL_WORLD }
@@ -2174,6 +2174,25 @@ partial fun pModifiers(c: &mut Ctx, d: U64): U32 {
                 c.perr(q, b"the heap limit must be at least 1 B and below 1 TiB (units `B`, `KiB`, `MiB`)")
               } else {
                 c.regs[R_HEAPLIM] = v * mult
+              }
+            }
+            if (isLim && c.tk(q) == TK_IDENT && c.symIs(c.tv(q), b"stack") &&
+              c.tk(q + 2u64) == TK_INT && c.tk(q + 3u64) == TK_IDENT) {
+              val u = c.tv(q + 3u64)
+              var mult = 0u64
+              if (c.symIs(u, b"B")) { mult = 1u64 }
+              if (c.symIs(u, b"KiB")) { mult = 1024u64 }
+              if (c.symIs(u, b"MiB")) { mult = 1048576u64 }
+              val id = c.tv(q + 2u64).toU64()
+              val v = c.intLo[id]
+              if (mult == 0u64 || c.intHi[id] != 0u64 || v >= (1u64 << 40) / mult || v * mult == 0u64 || v * mult > 1048576u64) {
+                var m = Bytes()
+                m.append(b"the stack limit must be at least 1 B and at most 1 MiB, got ")
+                appendU64(m, if (mult == 0u64 || c.intHi[id] != 0u64 || v >= (1u64 << 40) / mult) v else v * mult)
+                m.append(b" B")
+                c.perr(atTok, m)
+              } else {
+                c.regs[R_STKLIM] = v * mult
               }
             }
             c.bump()

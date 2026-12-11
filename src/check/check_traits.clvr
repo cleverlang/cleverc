@@ -1496,10 +1496,6 @@ partial fun attrRules(c: &mut Ctx, e: &mut Em, k: &Ck, dn: U32) {
         var q = p + 1u64
         if (c.tk(q) == TK_LPAREN) {
           while (c.tk(q) != TK_RPAREN && c.tk(q) != TK_EOF) {
-            if (c.tk(q) == TK_IDENT && c.symIs(c.tv(q), b"stack") && c.tk(q + 1u64) == TK_ASSIGN) {
-              c.errorTok(q, b"not implemented yet: `@limits(stack = ..)` (the stack bound of a function, SPEC-v3 §2.5)")
-              return
-            }
             q = q + 1u64
           }
         }

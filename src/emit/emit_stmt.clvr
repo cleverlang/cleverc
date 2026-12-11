@@ -361,7 +361,12 @@ partial fun xStmt(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U
     val t = xInto(c, e, d - 1u64, c.a0(s), NONE, SINK_NONE, out)
     return if (t == TY_NEVER) TY_NEVER else TY_UNIT
   }
-  if (k == S_VAL || k == S_VAR) { return xLet(c, e, d - 1u64, s, out) }
+  if (k == S_VAL || k == S_VAR) {
+    val lt = xLet(c, e, d - 1u64, s, out)
+    val li = e.findLocal(c.a0(s))
+    if (li != NONE.toU64()) { e.regs[X_FRAME] = e.regs[X_FRAME] + frameSlot(c, e, d - 1u64, e.lTy[li]) }
+    return lt
+  }
   if (k == S_ASSIGN) { return xAssign(c, e, d - 1u64, s, out) }
   if (k == S_RET) {
     val v = c.a0(s)
@@ -464,6 +469,22 @@ partial fun xStmt(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U
     rgLoopHavoc(c, e, s)
     val rfm = e.rg.facts.len
     val pf = k == S_FOR && xPushFill(c, e, d - 1u64, s, out)
+    // the loop's bindings in the abstract frame (`@limits(stack = ..)`): a range variable its
+    // width, a chunk loop 8 + 8 per source
+    if (k == S_FOR && c.regs[R_STKLIM] != 0u64) {
+      var vt = TY_ERR
+      if (c.a4(s) != NONE) {
+        val oq = c.regs[R_QUIET]
+        c.regs[R_QUIET] = 1u64
+        vt = resolveType(c, e, 1000u64, c.a4(s))
+        c.regs[R_QUIET] = oq
+      } else {
+        vt = quietType(c, e, 1000u64, c.a1(s), NONE)
+      }
+      e.regs[X_FRAME] = e.regs[X_FRAME] + (if (isIntTy(vt)) intBits(vt) / 8u64 else 8u64)
+    } else if (k == S_CHUNKS) {
+      e.regs[X_FRAME] = e.regs[X_FRAME] + 8u64 + 8u64 * c.listLen(c.a1(s))
+    }
     val rr = if (pf) TY_UNIT else if (k == S_FOR) xFor(c, e, d - 1u64, s, out) else if (k == S_FORIN) xForIn(c, e, d - 1u64, s, out) else xChunks(c, e, d - 1u64, s, out)
     if (rgOn(c, e)) {
       e.rg.facts.truncate(rfm)
@@ -471,7 +492,18 @@ partial fun xStmt(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U
     }
     return rr
   }
-  if (k == S_VALTUP) { return xValTuple(c, e, d - 1u64, s, out) }
+  if (k == S_VALTUP) {
+    val vt = xValTuple(c, e, d - 1u64, s, out)
+    val ns = c.a0(s)
+    for (i in 0u64 until c.listLen(ns)) {
+      val nm = c.listAt(ns, i)
+      if (nm != NONE) {
+        val li = e.findLocal(nm)
+        if (li != NONE.toU64()) { e.regs[X_FRAME] = e.regs[X_FRAME] + frameSlot(c, e, d - 1u64, e.lTy[li]) }
+      }
+    }
+    return vt
+  }
   c.errorNode(s, b"this statement is not supported by cleverc")
   TY_UNIT
 }

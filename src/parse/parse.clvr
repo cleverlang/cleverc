@@ -752,8 +752,10 @@ partial fun pPrimary(c: &mut Ctx, d: U64): U32 decreases (d) {
     if (c.tk(q) == TK_LPAREN && c.tk(q + 1u64) == TK_IDENT && c.tk(q + 2u64) == TK_RPAREN) { q = q + 3u64 }
     if (c.tk(q) == TK_IDENT && c.symIs(c.tv(q), b"reduce")) { return pReduce(c, d - 1u64, j, q + 1u64) }
   }
-  // `scope { .. }`, `spawn { .. }`, `unsafe { .. }`: a call with the block as its argument
-  if ((s == S_scope || s == S_spawn || s == S_unsafe) && c.tk(j + 1u64) == TK_LBRACE) {
+  // `scope { .. }`, `spawn { .. }`, `unsafe { .. }`, `arena { .. }`: a call with the block as
+  // its argument
+  // `arena { .. }` (SPEC-v3 §2.6) too: its body is a block of the function, not a lambda
+  if ((s == S_scope || s == S_spawn || s == S_unsafe || c.symIs(s, b"arena")) && c.tk(j + 1u64) == TK_LBRACE) {
     c.bump()
     val bj = c.regs[R_POS]
     val ss = pBlock(c, d - 1u64)

@@ -275,7 +275,7 @@ partial fun main(io: Io): U8 {
   var prelude = Bytes()
   appendPrelude(prelude)
   var rt = Bytes()
-  appendRuntime(rt, ctx.regs[R_HEAPLIM])
+  appendRuntime(rt, ctx.regs[R_HEAPLIM], contains(em.cFuns, b"clv_arena_enter_x"))
   // which bodies are static inline in every unit (emit_inline.clvr); their prototypes too
   val plan = inlinePlan(ctx, em)
   rewriteProtos(em, plan)

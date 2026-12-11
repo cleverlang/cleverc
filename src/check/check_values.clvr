@@ -35,7 +35,10 @@ partial fun checkValues(c: &mut Ctx, e: &mut Em, k: &mut Ck) {
       if (c.regs[R_NERR] == 0u64) { valueTypeRules(c, e, k, dn, ts[j], 16u64, !isTarg) }
     }
     if (c.regs[R_NERR] != 0u64) { return }
-    if (dk == D_FUN) { funValueRules(c, e, k, dn) }
+    if (dk == D_FUN) {
+      arenaSuspendRule(c, dn)
+      funValueRules(c, e, k, dn)
+    }
     if (dk == D_DATA) {
       val fs = c.a1(dn)
       for (j in 0u64 until c.listLen(fs)) {
@@ -657,6 +660,7 @@ partial fun onDifferentBranches(c: &Ctx, k: &Ck, a: U32, b: U32): Bool {
 
 partial fun astValueRules(c: &mut Ctx, e: &mut Em, k: &Ck, dn: U32, n: U32) {
   val nk = c.kindOf(n)
+  if (arenaMutRule(c, e, k, n)) { return }
   if (nk == E_STR) {
     val parts = c.a0(n)
     for (i in 0u64 until c.listLen(parts)) {
@@ -1163,6 +1167,159 @@ partial fun intName(m: &mut Buf<U8>, t: U32) {
 // a method taking `&mut this` whose receiver local `x` a lambda argument uses, or another argument
 // modifies: "`x` is passed
 // as `&mut` to `m` and modified by another argument of the same call"
+// the type of binding `bnd`: its declared type, else its initializer's (TY_ERR when unknown)
+partial fun bindingTy(c: &mut Ctx, e: &mut Em, bnd: U32): U32 {
+  if (bnd == NONE) { return TY_ERR }
+  val tn = bindingTypeNode(c, bnd)
+  if (tn != NONE) {
+    val oldQ = c.regs[R_QUIET]
+    c.regs[R_QUIET] = 1u64
+    val t = resolveType(c, e, 1000u64, tn)
+    c.regs[R_QUIET] = oldQ
+    return t
+  }
+  if ((c.kindOf(bnd) == S_VAL || c.kindOf(bnd) == S_VAR) && c.a2(bnd) != NONE) { return quietType(c, e, 1000u64, c.a2(bnd), NONE) }
+  TY_ERR
+}
+
+// does binding `bnd` (of type `t`) hold a heap value? A borrowed `Bytes` or `String`
+// parameter is a byte view, not a heap variable
+partial fun heapBinding(c: &mut Ctx, e: &mut Em, bnd: U32, t: U32): Bool {
+  if (t == TY_ERR || !isHeap(c, e, 100u64, t)) { return false }
+  val tn = bindingTypeNode(c, bnd)
+  if (c.kindOf(bnd) == P_PARAM && c.a1(bnd) != 0u32 && tn != NONE && c.kindOf(tn) == T_NAMED &&
+      (c.symIs(c.a0(tn), b"Bytes") || c.symIs(c.a0(tn), b"String"))) { return false }
+  true
+}
+
+// ---- arenas (SPEC-v3 §2.6, Arenas.lean): no outer heap value is written inside one ---------
+
+// `arena` in a `suspend` function: another task could allocate into it while it is suspended
+partial fun arenaSuspendRule(c: &mut Ctx, f: U32) {
+  if ((c.flags(f) & FL_SUSPEND) == 0u32 || c.a4(f) == NONE) { return }
+  var ns = Buf<U32>()
+  subtree(c, c.a4(f), ns)
+  for (i in 0u64 until ns.len) {
+    val x = ns[i]
+    if (c.kindOf(x) == E_CALL && c.symIs(c.a0(x), b"arena")) {
+      var m = Bytes()
+      m.append(b"not implemented yet: `arena` in a `suspend` function (`")
+      c.appendSym(m, c.a0(f))
+      m.append(b"`; SPEC-v3 §2.6)")
+      c.errorTok(declStartTok(c, f), m)
+      return
+    }
+  }
+}
+
+// the innermost `arena { .. }` (its call) around `n`, or NONE
+partial fun arenaAround(c: &Ctx, k: &Ck, n: U32): U32 {
+  var p = k.parentOf(n)
+  while (p != NONE) {
+    if (c.kindOf(p) == E_CALL && c.symIs(c.a0(p), b"arena") && c.listLen(c.a1(p)) == 1u64 &&
+        c.kindOf(c.a1(c.listAt(c.a1(p), 0u64))) == E_BLOCK) { return p }
+    p = k.parentOf(p)
+  }
+  NONE
+}
+
+// the identifier at the root of place `x` (through indices, fields and `sub`), or NONE
+partial fun placeRootNode(c: &Ctx, x: U32): U32 {
+  var r = x
+  var fuel = 32u64
+  while (fuel > 0u64 && (c.kindOf(r) == E_INDEX || c.kindOf(r) == E_FIELD || c.kindOf(r) == E_TUPFIELD ||
+      (c.kindOf(r) == E_METHOD && c.a1(r) == S_sub))) {
+    r = c.a0(r)
+    fuel = fuel - 1u64
+  }
+  if (c.kindOf(r) == E_IDENT) r else NONE
+}
+
+// is the place rooted at identifier `rn` declared outside arena `a` and a heap value?
+partial fun arenaOuterHeap(c: &mut Ctx, e: &mut Em, k: &Ck, a: U32, rn: U32): Bool {
+  if (rn == NONE) { return false }
+  val bnd = bindingNode(c, k, rn, c.a0(rn))
+  if (bnd == NONE || k.isWithin(bnd, a)) { return false }
+  val t = bindingTy(c, e, bnd)
+  heapBinding(c, e, bnd, t)
+}
+
+partial fun arenaMutErr(c: &mut Ctx, at: U32, rn: U32) {
+  var m = Bytes()
+  m.append(b"cannot mutate outer heap value ")
+  msgSym(c, m, c.a0(rn))
+  m.append(b" inside arena; do it before or after the arena")
+  c.errorNode(at, m)
+}
+
+// a write of an outer heap value inside an arena: growth, an element write, a `&mut` borrow
+// or a chunk loop that makes it unique (each may allocate into the arena)
+partial fun arenaMutRule(c: &mut Ctx, e: &mut Em, k: &Ck, n: U32): Bool {
+  val nk = c.kindOf(n)
+  if (nk != E_METHOD && nk != E_CALL && nk != S_ASSIGN && nk != S_CHUNKS) { return false }
+  val a = arenaAround(c, k, n)
+  if (a == NONE) { return false }
+  if (nk == E_METHOD) {
+    val rn = placeRootNode(c, c.a0(n))
+    if (rn == NONE || !arenaOuterHeap(c, e, k, a, rn)) { return false }
+    var isMut = isMutatingMethod(c, c.a1(n))
+    if (!isMut && c.a0(n) == rn) {
+      val bt = bindingTy(c, e, bindingNode(c, k, rn, c.a0(rn)))
+      val h = if (bt == TY_ERR) NONE else e.headSym(c, bt)
+      if (h != NONE) { isMut = mutSelfCall(c, e, k, rn, h) }
+    }
+    if (isMut) {
+      arenaMutErr(c, rn, rn)
+      return true
+    }
+    return false
+  }
+  if (nk == E_CALL) {
+    val args = c.a1(n)
+    for (i in 0u64 until c.listLen(args)) {
+      if (argMode(c, e, n, i) == 2u32) {
+        val ai = c.listAt(args, i)
+        val ax = if (c.kindOf(ai) == A_ARG) c.a1(ai) else ai
+        val rn = placeRootNode(c, ax)
+        if (arenaOuterHeap(c, e, k, a, rn)) {
+          arenaMutErr(c, n, rn)
+          return true
+        }
+      }
+    }
+    return false
+  }
+  if (nk == S_ASSIGN) {
+    val tg = c.a0(n)
+    if (c.kindOf(tg) == E_IDENT) { return false }
+    val rn = placeRootNode(c, tg)
+    if (arenaOuterHeap(c, e, k, a, rn)) {
+      arenaMutErr(c, rn, rn)
+      return true
+    }
+    return false
+  }
+  // a chunk loop over a writable outer source (a `var`, or a `&mut` parameter)
+  val srcs = c.a1(n)
+  for (i in 0u64 until c.listLen(srcs)) {
+    val sa = c.listAt(srcs, i)
+    val sx = if (c.kindOf(sa) == A_ARG) c.a1(sa) else sa
+    val rn = if (c.kindOf(sx) == E_METHOD) placeRootNode(c, c.a0(sx)) else NONE
+    if (rn != NONE && arenaOuterHeap(c, e, k, a, rn)) {
+      val bnd = bindingNode(c, k, rn, c.a0(rn))
+      if (c.kindOf(bnd) == S_VAR || (c.kindOf(bnd) == P_PARAM && c.a1(bnd) == 2u32)) {
+        var m = Bytes()
+        m.append(b"cannot loop over chunks of outer heap value ")
+        msgSym(c, m, c.a0(rn))
+        m.append(b" inside arena: the loop makes it unique, which may copy it into the arena; do it before or after the arena, or in a function that borrows it as `&`")
+        c.errorNode(n, m)
+        return true
+      }
+    }
+  }
+  false
+}
+
 // `r[i] = v` / `r.f = v` where `r` holds a heap value and `v` writes or moves `r`: "the value
 // assigned to an element of `r` changes `r`; compute it first" (Moves.lean stmt .assign)
 partial fun assignTouchesRoot(c: &mut Ctx, e: &mut Em, k: &Ck, n: U32): Bool {
@@ -1176,20 +1333,8 @@ partial fun assignTouchesRoot(c: &mut Ctx, e: &mut Em, k: &Ck, n: U32): Bool {
   val r = c.a0(root)
   val bnd = bindingNode(c, k, root, r)
   if (bnd == NONE) { return false }
-  // the binding's type: its declared type, else its initializer's
-  val tn = bindingTypeNode(c, bnd)
-  var rt = TY_ERR
-  if (tn != NONE) {
-    val oldQ = c.regs[R_QUIET]
-    c.regs[R_QUIET] = 1u64
-    rt = resolveType(c, e, 1000u64, tn)
-    c.regs[R_QUIET] = oldQ
-  }
-  else if ((c.kindOf(bnd) == S_VAL || c.kindOf(bnd) == S_VAR) && c.a2(bnd) != NONE) { rt = quietType(c, e, 1000u64, c.a2(bnd), NONE) }
-  if (rt == TY_ERR || !isHeap(c, e, 100u64, rt)) { return false }
-  // a borrowed `Bytes` parameter is a byte view, not a heap variable
-  if (c.kindOf(bnd) == P_PARAM && c.a1(bnd) != 0u32 && tn != NONE && c.kindOf(tn) == T_NAMED &&
-      (c.symIs(c.a0(tn), b"Bytes") || c.symIs(c.a0(tn), b"String"))) { return false }
+  val rt = bindingTy(c, e, bnd)
+  if (!heapBinding(c, e, bnd, rt)) { return false }
   val h = e.headSym(c, rt)
   var ns = Buf<U32>()
   subtree(c, c.a2(n), ns)

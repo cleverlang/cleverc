@@ -157,6 +157,8 @@ partial fun operandsOf(c: &Ctx, n: U32, out: &mut Buf<U32>) {
 partial fun divergingOperand(c: &Ctx, n: U32, depth: U64): U32 decreases (depth) {
   if (depth == 0u64) { return NONE }
   val k = c.kindOf(n)
+  // `arena { .. }` runs its body inside the arena, even one that always returns
+  if (k == E_CALL && c.symIs(c.a0(n), b"arena")) { return NONE }
   // `&&` / `||` do not always evaluate the right operand
   if (k == E_BIN && (c.a0(n).truncU8() == TK_ANDAND || c.a0(n).truncU8() == TK_OROR)) {
     return if (divergesExpr(c, c.a1(n), depth - 1u64)) c.a1(n) else NONE

@@ -628,6 +628,7 @@ partial fun xTry(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>): U3
     out.append(v)
     return TY_ERR
   }
+  arenaRetRule(c, e, n, ret)
   val k = e.newTmp()
   ensureType(c, e, d - 1u64, t)
   ensureType(c, e, d - 1u64, ret)

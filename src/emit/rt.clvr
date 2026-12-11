@@ -34,6 +34,8 @@ partial fun appendPrelude(out: &mut Buf<U8>) {
   out.append(b"uint8_t *clv_alloc(uint64_t size);\n")
   out.append(b"uint8_t *clv_realloc(uint8_t *p, uint64_t size);\n")
   out.append(b"void clv_free(uint8_t *p);\n")
+  out.append(b"uint32_t clv_arena_enter_x(void);\nvoid clv_arena_exit_x(uint32_t d);\n")
+  out.append(b"static inline void clv_arena_cl(uint32_t *d) { clv_arena_exit_x(*d); }\n")
   out.append(b"uint8_t *clv_alloc_zero(uint64_t size);\n")
   out.append(b"uint64_t clv_heap_live(void);\n")
   out.append(b"void clv_heap_unlimit(void);\n")
@@ -271,7 +273,7 @@ partial fun appendPrelude(out: &mut Buf<U8>) {
 }
 
 // clv_rt.c
-partial fun appendRuntime(out: &mut Buf<U8>, heapLimit: U64) {
+partial fun appendRuntime(out: &mut Buf<U8>, heapLimit: U64, arenas: Bool) {
   out.append(b"/* cleverc runtime unit: traps, the heap (runtime/clever_heap.h), buffers, and the\n")
   out.append(b" * standard capabilities' host (runtime/clever_io.c). */\n")
   out.append(b"#include \"clv_prelude.h\"\n")
@@ -286,8 +288,18 @@ partial fun appendRuntime(out: &mut Buf<U8>, heapLimit: U64) {
   out.append(b"#define CLV_HEAP_LIMIT clv_heap_limit\n")
   // the heap's only trap is `out of memory`
   out.append(b"#define __builtin_trap() clv_trap(CLV_T_OOM)\n")
+  // a program with `arena { .. }`: the arena runtime, which the heap sends its blocks to while
+  // an arena is open (SPEC-v3 §2.6)
+  if (arenas) {
+    out.append(b"#define CLV_HEAP_ARENAS 1\n")
+    out.append(b"#include \"clever_arena.h\"\n")
+  }
   out.append(b"#include \"clever_heap.h\"\n")
   out.append(b"#undef __builtin_trap\n")
+  if (arenas) {
+    out.append(b"uint32_t clv_arena_enter_x(void) { return clv_arena_enter(); }\n")
+    out.append(b"void clv_arena_exit_x(uint32_t d) { clv_arena_exit(d); }\n")
+  }
   out.append(b"static const char *const clv_trap_msg[] = { \"overflow\", \"division by zero\", \"index out of bounds\",\n")
   out.append(b"  \"shift amount out of range\", \"unwrapped an empty value\", \"unreachable\", \"precondition failed\", \"out of memory\",\n")
   out.append(b"  \"loop measure did not decrease\", \"recursion measure did not decrease\", \"invalid value at a boundary\", \"stack overflow\" };\n")

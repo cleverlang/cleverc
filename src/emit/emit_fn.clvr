@@ -249,6 +249,7 @@ partial fun emitInstance(c: &mut Ctx, e: &mut Em, d: U64, fi: U32) {
   // the abstract frame (`@limits(stack = ..)`, SPEC-v3 §2.5): the parameters, by value their
   // type's slot, borrowed a pointer
   e.regs[X_FRAME] = 0u64
+  e.regs[X_ARENA] = 0u64
   for (li in lbase until e.lSym.len) {
     val lm = e.lMode[li]
     if (lm == LM_REF || lm == LM_MUT) { e.regs[X_FRAME] = e.regs[X_FRAME] + 8u64 } else { frameBinding(c, e, e.lTy[li]) }

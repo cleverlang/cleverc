@@ -1458,10 +1458,27 @@ partial fun xIntrinsic(c: &mut Ctx, e: &mut Em, d: U64, n: U32, s: U32, args: U3
       return TY_ERR
     }
     if (c.symIs(s, b"arena") && na == 1u64) {
-      // `arena { body }` (SPEC-v3 §2.6) needs the arena allocator of the reference's runtime
-      c.errorNode(n, b"not implemented yet: `arena { .. }` (scoped arenas, SPEC-v3 §2.6)")
-      out.append(b"0")
-      return TY_ERR
+      val ab = c.a1(c.listAt(args, 0u64))
+      if (c.kindOf(ab) == E_BLOCK) {
+        // `arena { body }` (SPEC-v3 §2.6): the body's blocks come from a fresh arena of the
+        // heap runtime (runtime/clever_arena.h), released when the body ends; the handle is
+        // declared first, so its exit runs after the body's locals are dropped (also on
+        // `return` and `break`)
+        val k = e.newTmp()
+        out.append(b"({ uint32_t ")
+        cTmp(out, k)
+        out.append(b" __attribute__((cleanup(clv_arena_cl))) = clv_arena_enter_x(); ")
+        val oldA = e.regs[X_ARENA]
+        e.regs[X_ARENA] = e.lTy.len + 1u64
+        val bt = xStmtExpr(c, e, d - 1u64, ab, want, out)
+        e.regs[X_ARENA] = oldA
+        out.append(b"; })")
+        if (bt != TY_ERR && bt != TY_NEVER && isHeap(c, e, 100u64, bt)) {
+          arenaTyErr(c, e, n, b"the value of an arena must be heap-free (a heap value would point into the arena, which is freed when it ends): it has type `", bt)
+        }
+        e.setPlace(false)
+        return bt
+      }
     }
     var m = Bytes()
     m.append(b"unknown function `")
@@ -1773,4 +1790,35 @@ partial fun wholeSliceArg(c: &mut Ctx, e: &mut Em, d: U64, a: U32, tn: U32, pt: 
   e.cType(vn, e.bufElem(pt))
   vn.append(b"))")
   true
+}
+
+// an arena rule's error ending in the type `t` (Arenas.lean)
+partial fun arenaTyErr(c: &mut Ctx, e: &mut Em, n: U32, msg: &Bytes, t: U32) {
+  var m = Bytes()
+  m.append(msg)
+  typeName(c, e, 64u64, m, t)
+  m.append(b"`")
+  c.errorNode(n, m)
+}
+
+// inside an arena, `return v` / `?` must not carry a heap value out (Arenas.lean)
+partial fun arenaRetRule(c: &mut Ctx, e: &mut Em, n: U32, t: U32) {
+  if (e.regs[X_ARENA] == 0u64 || t == TY_ERR || !isHeap(c, e, 100u64, t)) { return }
+  arenaTyErr(c, e, n, b"cannot return a heap value from inside an arena (it would point into the arena, which is freed when it ends): it has type `", t)
+}
+
+// inside an arena, `x = v` with `x` declared outside it: `v` must be heap-free (Arenas.lean)
+partial fun arenaAssignRule(c: &mut Ctx, e: &mut Em, d: U64, s: U32) decreases (d) {
+  if (e.regs[X_ARENA] == 0u64) { return }
+  val rn = placeRootNode(c, c.a0(s))
+  if (rn == NONE) { return }
+  val li = e.findLocal(c.a0(rn))
+  if (li != NONE.toU64() && li + 1u64 >= e.regs[X_ARENA]) { return }
+  val vt = quietType(c, e, d - 1u64, c.a2(s), NONE)
+  if (vt == TY_ERR || !isHeap(c, e, 100u64, vt)) { return }
+  var m = Bytes()
+  m.append(b"cannot assign a heap value to ")
+  msgSym(c, m, c.a0(rn))
+  m.append(b", declared outside the arena: it would point into the arena, which is freed when it ends")
+  c.errorNode(rn, m)
 }

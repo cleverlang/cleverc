@@ -73,6 +73,10 @@ partial fun heapSite(c: &Ctx, k: &Ck, n: U32, what: &mut Buf<U8>): Bool {
       what.append(b"an `unsafe { .. }` block")
       return true
     }
+    if (c.symIs(s, b"arena") && !bindsName(c, k, n, s)) {
+      what.append(b"an allocation")
+      return true
+    }
   }
   false
 }

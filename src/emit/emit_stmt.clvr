@@ -365,6 +365,7 @@ partial fun xStmt(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U
       out.append(b"return;\n")
       return TY_NEVER
     }
+    arenaRetRule(c, e, s, rt)
     sinkValue(c, e, d - 1u64, v, rt, SINK_RET, out)
     return TY_NEVER
   }
@@ -742,6 +743,7 @@ partial fun xAssign(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>):
 }
 
 partial fun xAssign1(c: &mut Ctx, e: &mut Em, d: U64, s: U32, out: &mut Buf<U8>): U32 decreases (d) {
+  if (c.a1(s) == 0u32) { arenaAssignRule(c, e, d - 1u64, s) }
   // `x op= v` on a record with `operator fun`s: `x = x op v` (the target has no calls, so
   // reading it twice is the same as once)
   if (c.a1(s) != 0u32 && e.regs[X_HASOPS] != 0u64) {

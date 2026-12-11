@@ -57,6 +57,7 @@ data Em(
   val callFrom: Buf<U32>,
   val callTo: Buf<U32>,
   val callAt: Buf<U32>,   // per call edge: the call's node
+  val fiRecv: Buf<U32>,   // per instance: the type of its `this`, or NONE
   val measFi: Buf<U32>,
   val tyPend: Buf<U32>,
   val lSec: Buf<U8>,
@@ -119,7 +120,7 @@ const LM_ELEM: U8 = 5u8      // an element view of a buffer (type T): C `clv_buf
 partial fun newEm(): Em {
   var regs = Buf<U64>()
   for (i in 0u64 until X_COUNT) { regs.push(if (i == X_MOVE) NONE.toU64() else 0u64) }
-  Em(regs, Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U8>(), Buf<U8>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Bytes(), Bytes(), Bytes(), Bytes(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U64>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U64>(), Buf<U64>(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), newRg())
+  Em(regs, Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U8>(), Buf<U8>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Bytes(), Bytes(), Bytes(), Bytes(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U64>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U8>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U64>(), Buf<U64>(), Bytes(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), Buf<U64>(), Buf<U32>(), Buf<U32>(), Buf<U32>(), newRg())
 }
 
 // ---- symbol-indexed tables -------------------------------------------------------------------

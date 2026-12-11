@@ -383,6 +383,27 @@ partial fun xInt(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, neg: Bool, 
   t
 }
 
+// is `x` a parameter whose declared type is a type parameter of the function being emitted?
+partial fun tparamTyped(c: &Ctx, e: &Em, x: U32): Bool {
+  if (c.kindOf(x) != E_IDENT) { return false }
+  val fi = e.regs[X_CURFI]
+  if (fi >= e.fiNode.len) { return false }
+  val decl = e.fiNode[fi]
+  val tps = c.a5(decl)
+  if (tps == NONE || c.listLen(tps) == 0u64) { return false }
+  val ps = c.a2(decl)
+  for (i in 0u64 until c.listLen(ps)) {
+    val p = c.listAt(ps, i)
+    val pt = c.a2(p)
+    if (c.a0(p) == c.a0(x) && pt != NONE && c.kindOf(pt) == T_NAMED) {
+      for (j in 0u64 until c.listLen(tps)) {
+        if (c.a0(c.listAt(tps, j)) == c.a0(pt)) { return true }
+      }
+    }
+  }
+  false
+}
+
 partial fun xStr(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>): U32 decreases (d) {
   val parts = c.a0(n)
   val np = c.listLen(parts)
@@ -417,7 +438,16 @@ partial fun xStr(c: &mut Ctx, e: &mut Em, d: U64, n: U32, out: &mut Buf<U8>): U3
       var v = Bytes()
       val t = xOperand(c, e, d - 1u64, p, NONE, v, pre, false)
       var stmt = Bytes()
-      if (t == TY_BYTES) {
+      // a value of a type parameter renders through its `Show` (a string quoted, bytes as
+      // `x".."`), as the reference's template does before the type is known
+      val viaShow = (t == TY_BYTES || t == TY_STRING) && tparamTyped(c, e, p)
+      if (viaShow) {
+        stmt.append(b"{ clv_buf **o = &")
+        cTmp(stmt, k)
+        stmt.append(b"; ")
+        showStmt(c, e, d - 1u64, stmt, t, v)
+        stmt.append(b"}")
+      } else if (t == TY_BYTES) {
         stmt.append(b"clv_bytes_append_hex(&")
         cTmp(stmt, k)
         stmt.append(b", ")

@@ -575,6 +575,10 @@ partial fun mentionsName(c: &Ctx, t: U32, s: U32, depth: U64): Bool decreases (d
 }
 
 partial fun deriveCodecEnum(c: &mut Ctx, mk: &Bytes, dn: U32, out: &mut Buf<U8>) {
+  if (bytesEq(mk, b"Json")) {
+    deriveJsonEnum(c, dn, out)
+    return
+  }
   val en = c.a0(dn)
   val tps = c.a5(dn)
   val vs = c.a1(dn)
@@ -683,6 +687,182 @@ partial fun deriveCodecEnum(c: &mut Ctx, mk: &Bytes, dn: U32, out: &mut Buf<U8>)
   out.append(b"}\n}\n")
 }
 
+// `x"…"`: a hex literal of the bytes `bs`
+partial fun hexLit(out: &mut Buf<U8>, bs: &Bytes) {
+  out.append(b"x\"")
+  for (i in 0u64 until bs.len) {
+    val hi = bs[i] >> 4u8
+    val lo = bs[i] & 15u8
+    out.push(if (hi < 10u8) 48u8 + hi else 87u8 + hi)
+    out.push(if (lo < 10u8) 48u8 + lo else 87u8 + lo)
+  }
+  out.append(b"\"")
+}
+
+// `@derive(Codec<Json>)` on an enum (SPEC-v3 §17.5; Derive.lean deriveJsonEnum), serde's
+// external tagging: a variant without fields is its name as a JSON string (`"Red"`), one with
+// fields `{"Rgb":{"r":1,"g":2,"b":3}}`. `decode` tries each variant's opening (`jsonMatchRaw`,
+// nothing consumed): `Eof` when the input ends inside one, else `Invalid`. A recursive enum
+// decodes through `E_jsonDec(b, off, fuel)`.
+partial fun deriveJsonEnum(c: &mut Ctx, dn: U32, out: &mut Buf<U8>) {
+  val en = c.a0(dn)
+  val tps = c.a5(dn)
+  val vs = c.a1(dn)
+  var recursive = false
+  for (i in 0u64 until c.listLen(vs)) {
+    val fl = c.a1(c.listAt(vs, i))
+    for (j in 0u64 until c.listLen(fl)) {
+      if (mentionsName(c, c.a1(c.listAt(fl, j)), en, 32u64)) { recursive = true }
+    }
+  }
+  var recFn = Bytes()
+  var recArgs = Bytes()
+  if (recursive) {
+    c.appendSym(recFn, en)
+    recFn.append(b"_jsonDec")
+    if (c.listLen(tps) > 0u64) {
+      recArgs.push(60u8)
+      for (i in 0u64 until c.listLen(tps)) {
+        if (i > 0u64) { recArgs.append(b", ") }
+        c.appendSym(recArgs, c.a0(c.listAt(tps, i)))
+      }
+      recArgs.push(62u8)
+    }
+  }
+  var enc = Bytes()
+  var dec = Bytes()
+  enc.append(b"when (this) {\n")
+  dec.append(b"var cdc_eof = false\n")
+  for (k in 0u64 until c.listLen(vs)) {
+    val v = c.listAt(vs, k)
+    val fl = c.a1(v)
+    var nameB = Bytes()
+    c.appendSym(nameB, c.a0(v))
+    var kn = Bytes()
+    nm(kn, b"cdc_k", k)
+    var mn = Bytes()
+    nm(mn, b"cdc_m", k)
+    var key = Bytes()
+    var val0 = Bytes()
+    c.appendSym(val0, en)
+    val0.push(46u8)
+    c.appendSym(val0, c.a0(v))
+    if (c.listLen(fl) == 0u64) {
+      key.push(34u8)
+      key.append(nameB)
+      key.push(34u8)
+    } else {
+      key.append(b"{\"")
+      key.append(nameB)
+      key.append(b"\":{")
+    }
+    variantPat(c, en, v, enc)
+    enc.append(b" -> {\nval ")
+    enc.append(kn)
+    enc.append(b" = ")
+    hexLit(enc, key)
+    enc.append(b"\njsonPutRaw(out, ")
+    enc.append(kn)
+    enc.append(b")\n")
+    dec.append(b"val ")
+    dec.append(kn)
+    dec.append(b" = ")
+    hexLit(dec, key)
+    dec.append(b"\nval ")
+    dec.append(mn)
+    dec.append(b" = jsonMatchRaw(b, o, ")
+    dec.append(kn)
+    dec.append(b")\nif (")
+    dec.append(mn)
+    dec.append(b" == 0u8) {\no = o +% ")
+    appendU64(dec, key.len)
+    dec.append(b"u64\n")
+    if (c.listLen(fl) > 0u64) { val0.push(40u8) }
+    for (j in 0u64 until c.listLen(fl)) {
+      val f = c.listAt(fl, j)
+      val base = (k + 1u64) * 1000u64 + j + 1u64
+      var fk = Bytes()
+      nm(fk, b"cdc_f", k)
+      fk.push(95u8)
+      appendU64(fk, j)
+      var fkey = Bytes()
+      if (j > 0u64) { fkey.push(44u8) }
+      fkey.push(34u8)
+      c.appendSym(fkey, c.a0(f))
+      fkey.append(b"\":")
+      enc.append(b"val ")
+      enc.append(fk)
+      enc.append(b" = ")
+      hexLit(enc, fkey)
+      enc.append(b"\njsonPutRaw(out, ")
+      enc.append(fk)
+      enc.append(b")\n")
+      var e = Bytes()
+      e.append(b"this.")
+      c.appendSym(e, c.a0(f))
+      jsonEnc(c, base, e, c.a1(f), enc, 64u64)
+      dec.append(b"val ")
+      dec.append(fk)
+      dec.append(b" = ")
+      hexLit(dec, fkey)
+      dec.append(b"\n")
+      jsonAdvance(dec, b"jsonExpectRaw", fk)
+      var xn = Bytes()
+      xn.append(b"cdc_x")
+      appendU64(xn, k)
+      xn.push(95u8)
+      appendU64(xn, j)
+      jsonDec(c, base, c.a1(f), xn, recFn, en, recArgs, dec, 64u64)
+      if (j > 0u64) { val0.append(b", ") }
+      val0.append(xn)
+    }
+    if (c.listLen(fl) > 0u64) {
+      val0.push(41u8)
+      enc.append(b"out.push(125u8)\nout.push(125u8)\n")
+      jsonAdvance(dec, b"jsonExpect", b"125u8")
+      jsonAdvance(dec, b"jsonExpect", b"125u8")
+    }
+    enc.append(b"}\n")
+    dec.append(b"return ")
+    okDecoded(dec, val0)
+    dec.append(b"}\nif (")
+    dec.append(mn)
+    dec.append(b" == 1u8) { cdc_eof = true }\n")
+  }
+  enc.append(b"}\n")
+  dec.append(b"if (cdc_eof) ")
+  errBlock(dec, b"Eof")
+  dec.append(b"\nErr(DecodeError.Invalid)\n")
+  if (recursive) {
+    out.append(b"fun ")
+    renderTpsBound(c, tps, b"Codec<Json>", out)
+    if (c.listLen(tps) > 0u64) { out.append(b" ") }
+    decodeHeader(c, en, tps, recFn, true, out)
+    out.append(b" decreases (fuel) {\nif (fuel == 0u64) ")
+    errBlock(out, b"Eof")
+    out.append(b"\nvar o = off\n")
+    out.append(dec)
+    out.append(b"}\n")
+  }
+  codecImplHead(c, b"Json", en, tps, out)
+  out.append(enc)
+  out.append(b"}\n")
+  decodeHeader(c, en, tps, b"decode", false, out)
+  out.append(b" {\n")
+  if (recursive) {
+    out.append(b"if (off > b.len) ")
+    errBlock(out, b"Eof")
+    out.append(b"\n")
+    out.append(recFn)
+    out.append(recArgs)
+    out.append(b"(b, off, (b.len - off) +% 1u64)\n")
+  } else {
+    out.append(b"var o = off\n")
+    out.append(dec)
+  }
+  out.append(b"}\n}\n")
+}
+
 // ---- Codec<Json> (records) ------------------------------------------------------------------
 
 partial fun jsonIntKind(c: &Ctx, t: U32): U64 {
@@ -752,6 +932,29 @@ partial fun jsonEnc(c: &mut Ctx, k: U64, e: &Bytes, t: U32, out: &mut Buf<U8>, d
     out.append(b"} else { jsonPutNull(out) }\n")
     return
   }
+  // `Result<A, B>`: `{"Ok":v}` or `{"Err":e}` (serde's form; Derive.lean)
+  if (kd == T_APP && c.symIs(c.a0(t), b"Result") && c.listLen(c.a1(t)) == 2u64) {
+    var r = Bytes()
+    nm(r, b"cdc_r", k)
+    out.append(b"val ")
+    out.append(r)
+    out.append(b" = ")
+    out.append(e)
+    out.append(b".share()\nwhen (")
+    out.append(r)
+    out.append(b") {\nis Ok -> {\njsonPutRaw(out, x\"7b224f6b223a\")\n")
+    var ov = Bytes()
+    ov.append(r)
+    ov.append(b".value")
+    jsonEnc(c, k * 10u64 + 1u64, ov, c.listAt(c.a1(t), 0u64), out, depth - 1u64)
+    out.append(b"out.push(125u8)\n}\nis Err -> {\njsonPutRaw(out, x\"7b22457272223a\")\n")
+    var ev = Bytes()
+    ev.append(r)
+    ev.append(b".error")
+    jsonEnc(c, k * 10u64 + 2u64, ev, c.listAt(c.a1(t), 1u64), out, depth - 1u64)
+    out.append(b"out.push(125u8)\n}\n}\n")
+    return
+  }
   val isBuf = kd == T_APP && c.symIs(c.a0(t), b"Buf") && c.listLen(c.a1(t)) == 1u64
   if (kd == T_ARRAY || isBuf) {
     val et = if (isBuf) c.listAt(c.a1(t), 0u64) else c.a0(t)
@@ -793,7 +996,7 @@ partial fun jsonAdvance(out: &mut Buf<U8>, f: &Bytes, extra: &Bytes) {
   out.append(b")?\n")
 }
 
-partial fun jsonDec(c: &mut Ctx, k: U64, t: U32, dest: &Bytes, out: &mut Buf<U8>, depth: U64) decreases (depth) {
+partial fun jsonDec(c: &mut Ctx, k: U64, t: U32, dest: &Bytes, recFn: &Bytes, recHead: U32, recArgs: &Bytes, out: &mut Buf<U8>, depth: U64) decreases (depth) {
   if (depth == 0u64) { return }
   val kd = c.kindOf(t)
   var n = Bytes()
@@ -861,9 +1064,33 @@ partial fun jsonDec(c: &mut Ctx, k: U64, t: U32, dest: &Bytes, out: &mut Buf<U8>
     out.append(b": ")
     renderType(c, t, b"", out, 32u64)
     out.append(b" = if (jsonIsNull(b, o)) {\no = o +% 4u64\nnull\n} else {\n")
-    jsonDec(c, k * 10u64 + 1u64, c.a0(t), v, out, depth - 1u64)
+    jsonDec(c, k * 10u64 + 1u64, c.a0(t), v, recFn, recHead, recArgs, out, depth - 1u64)
     out.append(v)
     out.append(b"\n}\n")
+    return
+  }
+  if (kd == T_APP && c.symIs(c.a0(t), b"Result") && c.listLen(c.a1(t)) == 2u64) {
+    var x = Bytes()
+    nm(x, b"cdc_x", k)
+    var y = Bytes()
+    nm(y, b"cdc_y", k)
+    out.append(b"val ")
+    out.append(dest)
+    out.append(b": ")
+    renderType(c, t, b"", out, 32u64)
+    out.append(b" = if (jsonMatchRaw(b, o, x\"7b224f6b223a\") == 0u8) {\n")
+    jsonAdvance(out, b"jsonExpectRaw", b"x\"7b224f6b223a\"")
+    jsonDec(c, k * 10u64 + 1u64, c.listAt(c.a1(t), 0u64), x, recFn, recHead, recArgs, out, depth - 1u64)
+    jsonAdvance(out, b"jsonExpect", b"125u8")
+    out.append(b"Ok(")
+    out.append(x)
+    out.append(b")\n} else {\n")
+    jsonAdvance(out, b"jsonExpectRaw", b"x\"7b22457272223a\"")
+    jsonDec(c, k * 10u64 + 2u64, c.listAt(c.a1(t), 1u64), y, recFn, recHead, recArgs, out, depth - 1u64)
+    jsonAdvance(out, b"jsonExpect", b"125u8")
+    out.append(b"Err(")
+    out.append(y)
+    out.append(b")\n}\n")
     return
   }
   if (kd == T_ARRAY) {
@@ -874,7 +1101,7 @@ partial fun jsonDec(c: &mut Ctx, k: U64, t: U32, dest: &Bytes, out: &mut Buf<U8>
     var e = Bytes()
     nm(e, b"cdc_e", k)
     jsonAdvance(out, b"jsonExpect", b"91u8")
-    jsonDec(c, k * 10u64 + 1u64, c.a0(t), first, out, depth - 1u64)
+    jsonDec(c, k * 10u64 + 1u64, c.a0(t), first, recFn, recHead, recArgs, out, depth - 1u64)
     out.append(b"var ")
     out.append(dest)
     out.append(b" = [")
@@ -887,7 +1114,7 @@ partial fun jsonDec(c: &mut Ctx, k: U64, t: U32, dest: &Bytes, out: &mut Buf<U8>
     renderLenU64(c, c.a1(t), out)
     out.append(b") {\n")
     jsonAdvance(out, b"jsonExpect", b"44u8")
-    jsonDec(c, k * 10u64 + 2u64, c.a0(t), e, out, depth - 1u64)
+    jsonDec(c, k * 10u64 + 2u64, c.a0(t), e, recFn, recHead, recArgs, out, depth - 1u64)
     out.append(dest)
     out.push(91u8)
     out.append(i)
@@ -913,7 +1140,7 @@ partial fun jsonDec(c: &mut Ctx, k: U64, t: U32, dest: &Bytes, out: &mut Buf<U8>
     out.append(b" = !jsonAt(b, o, 93u8)\nwhile (")
     out.append(more)
     out.append(b") decreases (b.len -% o) {\n")
-    jsonDec(c, k * 10u64 + 1u64, et, e, out, depth - 1u64)
+    jsonDec(c, k * 10u64 + 1u64, et, e, recFn, recHead, recArgs, out, depth - 1u64)
     out.append(dest)
     out.append(b".push(")
     out.append(e)
@@ -930,7 +1157,14 @@ partial fun jsonDec(c: &mut Ctx, k: U64, t: U32, dest: &Bytes, out: &mut Buf<U8>
   out.append(b", ")
   out.append(n)
   out.append(b") = ")
-  decCall(c, b"Json", t, out)
+  // a field of the recursive enum itself: its fuelled decoder, with one less fuel
+  if (recFn.len > 0u64 && (c.kindOf(t) == T_NAMED || c.kindOf(t) == T_APP) && c.a0(t) == recHead) {
+    out.append(recFn)
+    out.append(recArgs)
+    out.append(b"(b, o, fuel - 1u64)")
+  } else {
+    decCall(c, b"Json", t, out)
+  }
   out.append(b"?\no = ")
   out.append(n)
   out.append(b"\n")
@@ -978,7 +1212,7 @@ partial fun deriveJsonData(c: &mut Ctx, dn: U32, out: &mut Buf<U8>) {
     jsonAdvance(dec, b"jsonExpectRaw", kn)
     var x = Bytes()
     nm(x, b"cdc_x", i)
-    jsonDec(c, i + 1u64, c.a1(f), x, dec, 64u64)
+    jsonDec(c, i + 1u64, c.a1(f), x, b"", NONE, b"", dec, 64u64)
     if (i > 0u64) { v.append(b", ") }
     v.append(x)
   }

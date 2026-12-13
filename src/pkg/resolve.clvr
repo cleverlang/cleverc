@@ -418,7 +418,9 @@ partial fun resolveNames(c: &mut Ctx, prog: U32) {
       if ((fl & FL_EXTERN) != 0u32 || c.keepsName(dn) || isExport) {
         g = s
       } else if (vis == VIS_PRIV) {
-        if (f != 0u64 || fm != emptySym || c.pkName.len > 1u64) {
+        // The executable entry point is selected in file zero, even when private.
+        // Other files can still define independent private mains.
+        if (f != 0u64 || (s != S_main && (fm != emptySym || c.pkName.len > 1u64))) {
           var t = Bytes()
           if (c.pkName[p.toU64()] != NONE) { c.appendPkgPart(t, c.pkName[p.toU64()]) }
           t.append(b"::")

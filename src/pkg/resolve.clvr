@@ -330,7 +330,18 @@ partial fun resolveNames(c: &mut Ctx, prog: U32) {
   }
   var r = newRs()
   val nd = c.listLen(prog)
-  for (i in 0u64 until nd) { r.dTok.push(c.ntok[c.listAt(prog, i).toU64()]) }
+  // Instance expansion can repeat token ranges. declOfTok binary-searches
+  // these boundaries, so keep them in source order independently of prog.
+  for (i in 0u64 until nd) {
+    val tok = c.ntok[c.listAt(prog, i).toU64()]
+    var pos = r.dTok.len
+    r.dTok.push(tok)
+    while (pos > 0u64 && r.dTok[pos - 1u64] > tok) {
+      r.dTok[pos] = r.dTok[pos - 1u64]
+      pos = pos - 1u64
+    }
+    r.dTok[pos] = tok
+  }
   val stdSym = c.internLit(b"std")
   val selfSym = c.internLit(b"self")
   // declarations and their gnames; imports

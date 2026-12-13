@@ -57,3 +57,20 @@ bin/cleverc exe "$O/demo/main.clvr" -o "$O/dotted-app"
 "$CLEVER" c "$O/demo/main.clvr" --exe -o "$O/dotted-lean" > /dev/null
 [ "$("$O/dotted-app")" = 42 ] && [ "$("$O/dotted-lean")" = 42 ] || exit 1
 echo "dotted dependency: both compilers resolve demo.lib from demo"
+
+# Expanded instance declarations reuse tokens from the instance and module.
+# The module parameter must not hide the package constant in another function.
+cat > "$O/lib/lib.clvr" <<'CLVR'
+package demo.lib
+const G: U64 = 42u64
+instance A = Lib(1u64)
+fun zero(): U64 = 0u64
+fun answer(): U64 = G
+module Lib(G: U64) {
+  fun value(): U64 = G
+}
+CLVR
+bin/cleverc exe "$O/demo/main.clvr" -o "$O/instance-app"
+"$CLEVER" c "$O/demo/main.clvr" --exe -o "$O/instance-lean" > /dev/null
+[ "$("$O/instance-app")" = 42 ] && [ "$("$O/instance-lean")" = 42 ] || exit 1
+echo "module parameter scope: both compilers resolve the package constant"

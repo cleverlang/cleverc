@@ -33,7 +33,9 @@ echo "== fixpoint"
 if diff -ru out/stage2/c out/stage3/c > /dev/null; then echo "C: out/stage2/c == out/stage3/c (byte-identical)"; else echo "C DIFFERS"; diff -ru out/stage2/c out/stage3/c | head -20; exit 1; fi
 shasum -a 256 out/stage2/c/* | sed "s|out/stage2/c/||" > out/stage2/c.sha256
 shasum -a 256 out/stage3/c/* | sed "s|out/stage3/c/||" > out/stage3/c.sha256
-cmp out/stage2/c.sha256 out/stage3/c.sha256 && echo "C hashes identical"
+cmp out/stage2/c.sha256 out/stage3/c.sha256
+echo "C hashes identical"
+cmp out/stage2/cleverc-core out/stage3/cleverc-core
 shasum -a 256 out/stage1/cleverc-core out/stage2/cleverc-core out/stage3/cleverc-core
 cat out/stage2/c/* | shasum -a 256 | sed "s/-/(all stage2 C)/"
 cat out/stage3/c/* | shasum -a 256 | sed "s/-/(all stage3 C)/"

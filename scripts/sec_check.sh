@@ -11,15 +11,15 @@
 #      --sandbox; fail-closed (exit 70); --print-sandbox capabilities;
 #   4. secrets --verify-bin: PASS on lib/crypto/{x25519 (+safegcd), chacha20poly1305, aes} at
 #      -O1 -O2 -O3 -Os, FAIL on tests/sec/verify_bin_div.clvr.
-# The crypto files are built as standalone files (copies outside the package directory): a
-# package build of lib/crypto pulls in files cleverc does not compile yet (bls12381,
-# montfield). Exit status 1 on any failure.
+# Stage just the modules under test, retaining x25519's import of self.field.Safegcd.
+# Exit status 1 on any failure.
 here=$(cd "$(dirname "$0")/.." && pwd)
 CL=${CLEVERLANG:-/Users/betterclever/projects/cleverlang}
 export CLEVERC_CORE=${CLEVERC_CORE:-$here/out/dev/cleverc-core}
 C="$here/bin/cleverc"
 OUT=${OUT:-$here/out/sec}
 rm -rf "$OUT"; mkdir -p "$OUT"
+OUT=$(cd "$OUT" && pwd -P)
 fail=0
 ok() { echo "ok   $*"; }
 bad() { echo "FAIL $*"; fail=1; }
@@ -37,7 +37,12 @@ done
 echo "== --dit"
 "$C" lib $T/zeroize.clvr --dit -o "$OUT/zdit.c" && clang -std=gnu11 -fblocks -w -O2 -DCLV_GENERATED="\"$OUT/zdit.c\"" $T/dit_driver.c -o "$OUT/ditd" && "$OUT/ditd" > "$OUT/dit.txt" && sed 's/^/ok   /' "$OUT/dit.txt" || bad "dit_driver: $(cat "$OUT/dit.txt")"
 L=$CL/lib/crypto
-"$C" lib $L/x25519.clvr $L/safegcd.clvr --dit -o "$OUT/x.c" && clang -std=gnu11 -fblocks -w -O3 -c "$OUT/x.c" -o "$OUT/x.o" || bad "x25519 --dit build"
+mkdir -p "$OUT/x25519/src/ec" "$OUT/x25519/src/field"
+cp "$L/clever.toml" "$OUT/x25519/"
+cp "$L/src/ec/x25519.clvr" "$OUT/x25519/src/ec/"
+cp "$L/src/field/safegcd.clvr" "$OUT/x25519/src/field/"
+X=$OUT/x25519/src/ec/x25519.clvr
+"$C" lib $X --dit -o "$OUT/x.c" && clang -std=gnu11 -fblocks -w -O3 -c "$OUT/x.c" -o "$OUT/x.o" || bad "x25519 --dit build"
 printf '#include <stdint.h>\n#include <stdio.h>\nvoid x25519_iter(uint8_t *, uint32_t);\nint main(void) { uint8_t o[32]; x25519_iter(o, 1000); for (int i = 0; i < 32; i++) printf("%%02x", o[i]); printf("\\n"); return 0; }\n' > "$OUT/xi.c"
 clang -O2 "$OUT/xi.c" "$OUT/x.o" -o "$OUT/xi"
 got=$("$OUT/xi"); nd=$(objdump -d --no-show-raw-insn "$OUT/x.o" | grep -ciE 'msr\s+dit, #(0x)?1')
@@ -67,8 +72,8 @@ case "$msg" in *"--sandbox: cannot resolve the Fs root"*) [ $code = 70 ] && ok "
 "$C" harness $S/pure.clvr --sandbox -o "$OUT/x" 2>/dev/null && bad "--sandbox accepted for a harness" || ok "--sandbox belongs to executables (rejected for harness)"
 nm "$OUT/net" | grep -q _sandbox_init && ! nm "$OUT/net-open" | grep -q _sandbox_init && ok "sandbox_init linked only into --sandbox builds" || bad "sandbox_init symbol"
 echo "== secrets --verify-bin"
-mkdir -p "$OUT/solo"; cp $L/chacha20poly1305.clvr $L/aes.clvr "$OUT/solo/"
-for spec in "x25519:$L/x25519.clvr $L/safegcd.clvr" "chacha20poly1305:$OUT/solo/chacha20poly1305.clvr" "aes:$OUT/solo/aes.clvr"; do
+mkdir -p "$OUT/solo"; cp "$L/src/aead/chacha20poly1305.clvr" "$L/src/aead/aes.clvr" "$OUT/solo/"
+for spec in "x25519:$X" "chacha20poly1305:$OUT/solo/chacha20poly1305.clvr" "aes:$OUT/solo/aes.clvr"; do
   n=${spec%%:*}; fs=${spec#*:}
   "$C" secrets $fs --verify-bin --opt O1,O2,O3,Os --dit > "$OUT/vb_$n.txt" 2>&1; code=$?
   v=$(grep '^verdict' "$OUT/vb_$n.txt" | cut -c1-14)

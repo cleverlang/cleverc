@@ -5,5 +5,8 @@
 here=$(cd "$(dirname "$0")/.." && pwd)
 cases=${1:-/Users/betterclever/projects/cleverlang/tests/cases}
 out=${2:-$here/out/errs.txt}
-ls "$cases"/err_*.clvr | xargs -n1 -P "$(sysctl -n hw.ncpu)" "$here/scripts/err_one.sh" | sort > "$out"
+set -- "$cases"/err_*.clvr
+[ -f "$1" ] || exit 1
+printf '%s\n' "$@" | xargs -n1 -P "$(sysctl -n hw.ncpu)" "$here/scripts/err_one.sh" | sort > "$out"
 echo "REJECT: $(grep -c '^REJECT' "$out") / $(wc -l < "$out" | tr -d ' ')"
+[ "$(grep -c '^REJECT ' "$out")" -eq "$#" ]

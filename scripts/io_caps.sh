@@ -15,13 +15,17 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 export CLEVERC_CORE=${CLEVERC_CORE:-$here/out/dev/cleverc-core}
 export PATH="$PATH:$HOME/.elan/toolchains/leanprover--lean4---v4.34.0/bin"
-LEAN=/Users/betterclever/projects/cleverlang/.lake/build/bin/clever
-CL=/tmp/cleverc-apps/cl
-rm -rf "$CL"; mkdir -p "$CL/tests"
-cp -R /Users/betterclever/projects/cleverlang/tests/io "$CL/tests/io"
+REF=${CLEVERLANG:-/Users/betterclever/projects/cleverlang}
+LEAN=${CLEVER:-$REF/.lake/build/bin/clever}
+export CLEVER_REAL="$LEAN"
+CL=$(mktemp -d)
+CL=$(cd "$CL" && pwd -P)
+trap 'rm -rf "$CL"' EXIT
+mkdir -p "$CL/tests"
+cp -R "$REF/tests/io" "$CL/tests/io"
 # the workspace manifest of tests/ (only std: the io programs import nothing else)
 mkdir -p "$CL/lib"
-cp -R /Users/betterclever/projects/cleverlang/lib/std "$CL/lib/std"
+cp -R "$REF/lib/std" "$CL/lib/std"
 printf '[deps]\nstd = { path = "../lib/std" }\n' > "$CL/tests/clever.toml"
 # run.sh without its last lines (it calls the other scripts, and mapfile.sh checks the
 # reference's own C)

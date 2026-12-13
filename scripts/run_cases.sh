@@ -5,8 +5,14 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 cases=${1:-/Users/betterclever/projects/cleverlang/tests/cases}
 out=${2:-$here/out/cases}
 rm -rf "$out"; mkdir -p "$out"
-ls "$cases"/*.expect | grep -v '\.native\.expect$' | sed 's/\.expect$/.clvr/' |
-  xargs -P "$(sysctl -n hw.ncpu)" -n1 -I{} "$here/scripts/case.sh" {} "$out" | sort > "$out/results.txt"
+for exp in "$cases"/*.expect; do
+  case "$exp" in *.native.expect) continue;; esac
+  [ -f "$exp" ] || exit 1
+  printf '%s\n' "${exp%.expect}.clvr"
+done > "$out/cases.txt"
+tr '\n' '\0' < "$out/cases.txt" |
+  xargs -0 -P "${JOBS:-$(sysctl -n hw.ncpu)}" -I{} "$here/scripts/case.sh" {} "$out" | sort > "$out/results.txt"
 echo "PASS:  $(grep -c '^PASS' "$out/results.txt")"
 echo "FAIL:  $(grep -c '^FAIL' "$out/results.txt")"
 echo "CFAIL: $(grep -c '^CFAIL' "$out/results.txt")"
+[ -s "$out/cases.txt" ] && [ "$(grep -c '^PASS ' "$out/results.txt")" -eq "$(wc -l < "$out/cases.txt")" ]

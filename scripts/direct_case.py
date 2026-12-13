@@ -10,7 +10,7 @@ target, src, outdir = sys.argv[1], sys.argv[2], sys.argv[3]
 here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 name = os.path.basename(src)[:-5]
 exp = src[:-5] + '.expect'
-work = os.path.join(outdir, name)
+work = os.path.realpath(os.path.join(outdir, name))
 os.makedirs(work, exist_ok=True)
 prog = os.path.join(work, 'prog.mjs' if target == 'js' else 'prog.wasm')
 cmd = [os.path.join(here, 'bin', 'cleverc')] + (['js'] if target == 'js' else ['wasm', '--direct']) + [src, '-o', prog]

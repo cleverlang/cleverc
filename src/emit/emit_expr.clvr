@@ -665,6 +665,13 @@ partial fun xIdent(c: &mut Ctx, e: &mut Em, d: U64, n: U32, want: U32, out: &mut
   val dc = tabGet(e.symConst, s)
   if (dc != NONE) {
     val ct = resolveType(c, e, d - 1u64, c.a1(dc))
+    // Type probes discard the expression. Expanding a chain of integer constants
+    // here probes each initializer again at every binary operation (exponential).
+    // The real emission below still checks the initializer against its declaration.
+    if (c.regs[R_QUIET] != 0u64 && isIntTy(ct)) {
+      e.setPlace(false)
+      return ct
+    }
     // a constant computed by function calls: its value folded at compile time (once)
     if (constFold(c, e, d - 1u64, s, dc, ct, out)) {
       e.setPlace(false)

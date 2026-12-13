@@ -626,7 +626,8 @@ partial fun constInitRules(c: &mut Ctx, e: &mut Em, k: &Ck, d: U32) {
   }
   // a constant defined in terms of itself
   var path = Buf<U32>()
-  if (constCycle(c, e, k, d, d, path, 16u64)) {
+  val use = constCycle(c, e, k, d, d, path, 16u64)
+  if (use != NONE) {
     var m = Bytes()
     m.append(b"constant ")
     msgSym(c, m, c.a0(d))
@@ -637,31 +638,32 @@ partial fun constInitRules(c: &mut Ctx, e: &mut Em, k: &Ck, d: U32) {
       c.appendSym(m, path[z])
     }
     m.append(b")")
-    c.errorNode(c.a2(d), m)
+    c.errorNode(use, m)
   }
 }
 
-// does the code of `x` (a constant or function declaration) reach the constant `target`?
-partial fun constCycle(c: &Ctx, e: &Em, k: &Ck, x: U32, target: U32, path: &mut Buf<U32>, depth: U64): Bool decreases (depth) {
-  if (depth == 0u64) { return false }
+// The use of `target` reached from `x` (a constant or function declaration), or NONE.
+partial fun constCycle(c: &Ctx, e: &Em, k: &Ck, x: U32, target: U32, path: &mut Buf<U32>, depth: U64): U32 decreases (depth) {
+  if (depth == 0u64) { return NONE }
   var ns = Buf<U32>()
   subtree(c, if (c.kindOf(x) == D_CONST) c.a2(x) else c.a4(x), ns)
   for (i in 0u64 until ns.len) {
     val n = ns[i]
     if (c.kindOf(n) == E_IDENT && tabGet(e.symConst, c.a0(n)) == target && !bindsName(c, k, n, c.a0(n))) {
       path.push(c.a0(target))
-      return true
+      return n
     }
     if (c.kindOf(n) == E_CALL) {
       val g = tabGet(e.symFun, c.a0(n))
       if (g != NONE && c.kindOf(g) == D_FUN && !c.isPreludeDecl(g)) {
         path.push(c.a0(g))
-        if (constCycle(c, e, k, g, target, path, depth - 1u64)) { return true }
+        val use = constCycle(c, e, k, g, target, path, depth - 1u64)
+        if (use != NONE) { return use }
         path.pop()
       }
     }
   }
-  false
+  NONE
 }
 
 // a `comptime fun` is called only by compile-time code

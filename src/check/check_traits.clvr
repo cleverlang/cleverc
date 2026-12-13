@@ -1079,13 +1079,13 @@ partial fun dupDeclStart(c: &Ctx, dn: U32): U64 {
 
 // two top-level declarations with the same name (the reference's "duplicate declaration"):
 // the second is an error. A `private` declaration is its file's own, so it clashes only with
-// one of its file; others clash within their package.
+// one of its file. Other names (including laws) are local to a package module.
 partial fun dupDeclClash(c: &Ctx, a: U32, b: U32): Bool {
   val fa = c.fileOfNode(a)
   val fb = c.fileOfNode(b)
   if (fa == fb) { return true }
   if (((c.flags(a) | c.flags(b)) & FL_PRIVATE) != 0u32) { return false }
-  c.fPkg[fa] == c.fPkg[fb]
+  c.fPkg[fa] == c.fPkg[fb] && c.fMod[fa] == c.fMod[fb]
 }
 
 partial fun dupDeclRules(c: &mut Ctx, k: &Ck) {

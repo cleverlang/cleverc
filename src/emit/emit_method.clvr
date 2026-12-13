@@ -456,7 +456,7 @@ partial fun xCapCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, out: &mut 
   xPtr(c, e, d - 1u64, recv, NONE, rp, pre, t != TY_ARGS)
   var x = Bytes()
   var rt = TY_U64
-  if (t == TY_OUT && (m == S_println || m == S_write)) {
+  if (t == TY_OUT && (m == S_println || m == S_write || c.symIs(m, b"print"))) {
     var b = Bytes()
     xOperand(c, e, d - 1u64, c.a1(c.listAt(args, 0u64)), TY_BYTES, b, pre, false)
     if (m == S_println) { x.append(b"clever_io_println((uint8_t *)") } else { x.append(b"clever_io_write((uint8_t *)") }

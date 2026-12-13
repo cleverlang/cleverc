@@ -13,7 +13,7 @@ import self.wasm.*
 // `if`, `return`, conversions, indexing, `addCarry` / `subBorrow` / `mulWide` / `select`.
 // Values live in an arena: an integer is [0, type, value], an aggregate [1, n, handles..].
 
-data Cev(val ar: Buf<U128>, val ls: Buf<U32>, val lv: Buf<U64>, val regs: Buf<U64>)
+data Cev(val ar: Buf<U128>, val ls: Buf<U32>, val lv: Buf<U64>, val active: Buf<U32>, val regs: Buf<U64>)
 
 const CEV_OK: U64 = 0u64
 const CEV_RET: U64 = 1u64
@@ -29,7 +29,7 @@ partial fun newCev(): Cev {
   regs.push(0u64)
   regs.push(50000000u64)
   regs.push(0u64)
-  Cev(Buf<U128>(), Buf<U32>(), Buf<U64>(), regs)
+  Cev(Buf<U128>(), Buf<U32>(), Buf<U64>(), Buf<U32>(), regs)
 }
 
 partial fun Cev.mkInt(&mut this, t: U32, v: U128): U64 {
@@ -214,6 +214,22 @@ partial fun cevalTop(c: &mut Ctx, e: &mut Em, d: U64, n: U32, ok: &mut Bool): U1
   v.num(h)
 }
 
+// A constant may reach itself through a const function. Stop speculative folding
+// at the back edge and let the contract checker report the source-level cycle.
+partial fun cevConst(c: &mut Ctx, e: &mut Em, v: &mut Cev, d: U64, dc: U32): U64 decreases (d) {
+  for (i in 0u64 until v.active.len) {
+    if (v.active[i] == dc) {
+      v.fail()
+      return 0u64
+    }
+  }
+  v.active.push(dc)
+  val h = cevExpr(c, e, v, d - 1u64, c.a2(dc))
+  v.active.pop()
+  if (v.failed()) { return 0u64 }
+  cevTyped(c, e, v, d - 1u64, h, c.a1(dc))
+}
+
 partial fun cevExpr(c: &mut Ctx, e: &mut Em, v: &mut Cev, d: U64, n: U32): U64 decreases (d) {
   if (d == 0u64 || v.failed()) {
     v.fail()
@@ -249,8 +265,7 @@ partial fun cevExpr(c: &mut Ctx, e: &mut Em, v: &mut Cev, d: U64, n: U32): U64 d
     if (l != NONE.toU64()) { return l }
     val dc = tabGet(e.symConst, s)
     if (dc != NONE && c.a2(dc) != NONE) {
-      val h = cevExpr(c, e, v, d - 1u64, c.a2(dc))
-      return cevTyped(c, e, v, d - 1u64, h, c.a1(dc))
+      return cevConst(c, e, v, d - 1u64, dc)
     }
     v.fail()
     return 0u64
@@ -260,8 +275,7 @@ partial fun cevExpr(c: &mut Ctx, e: &mut Em, v: &mut Cev, d: U64, n: U32): U64 d
       val qs = c.symJoin(c.a0(c.a0(n)), 36u8, c.a1(n))
       val dq = tabGet(e.symConst, qs)
       if (dq != NONE && c.a2(dq) != NONE) {
-        val h = cevExpr(c, e, v, d - 1u64, c.a2(dq))
-        return cevTyped(c, e, v, d - 1u64, h, c.a1(dq))
+        return cevConst(c, e, v, d - 1u64, dq)
       }
     }
     val b = cevExpr(c, e, v, d - 1u64, c.a0(n))

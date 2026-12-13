@@ -466,7 +466,7 @@ partial fun unsafeHook(c: &mut Ctx, e: &mut Em, k: &mut Ck, n: U32) {
   if (nk == E_METHOD) {
     val m = c.a1(n)
     if (c.symIs(m, b"mapOpen") || c.symIs(m, b"mapLen") || c.symIs(m, b"mapDirect") || c.symIs(m, b"mapRead") ||
-        c.symIs(m, b"mapClose") || c.symIs(m, b"mapView")) {
+        c.symIs(m, b"mapClose") || c.symIs(m, b"mapView") || c.symIs(m, b"statInto") || c.symIs(m, b"readLinkInto")) {
       if (isFsExpr(c, e, k, c.a0(n), 8u64)) {
         var msg = Bytes()
         msgSym(c, msg, m)

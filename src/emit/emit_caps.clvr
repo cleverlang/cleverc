@@ -26,14 +26,16 @@ partial fun capModelDecl(c: &Ctx, e: &Em, s: U32): U32 {
 // One line per host member (Clever/Prelude/io.clvr): the capability (O Out, I In, C Clock,
 // R Rng, F Fs, N Net), the member, its C symbol (runtime/clever_io.c, or cleverc's runtime
 // unit for the `clv_cap_*` ones), the arguments after the capability (u U64, b `&Bytes`,
-// m `&mut Bytes`; `-` none) and the result (u U64, v Unit).
+// m `&mut Bytes`, f `&mut Fs`; `-` none) and the result (u U64, v Unit).
 fun capTable(): Bytes {
   var s = Bytes()
   s.append(b"O write clever_io_write b v\n")
   s.append(b"O println clever_io_println b v\n")
   s.append(b"O printU64 clever_io_print_u64 u v\n")
+  s.append(b"O term clever_io_term - u\n")
   s.append(b"I readByte clever_io_read_byte - u\n")
   s.append(b"I read clever_io_read m u\n")
+  s.append(b"I raw clever_io_raw u u\n")
   s.append(b"C now clever_io_clock_now - u\n")
   s.append(b"C wallNow clever_io_wall_now - u\n")
   s.append(b"C deadlineMs clever_io_clock_deadline u u\n")
@@ -51,6 +53,13 @@ fun capTable(): Bytes {
   s.append(b"F remove clever_fs_remove b u\n")
   s.append(b"F entry clever_fs_entry bum u\n")
   s.append(b"F openDir clever_fs_open_dir b u\n")
+  s.append(b"F scanOpen clever_fs_scan_open ub u\n")
+  s.append(b"F scanRead clever_fs_scan_read um u\n")
+  s.append(b"F scanClose clever_fs_scan_close u u\n")
+  s.append(b"F scanUnlink clever_fs_scan_unlink ubu u\n")
+  s.append(b"F scanOpenFile clever_fs_scan_open_file ub u\n")
+  s.append(b"F closeDir clever_fs_close_dir - u\n")
+  s.append(b"F moveTo clever_fs_move_to bfb u\n")
   s.append(b"F readAt clever_fs_read_at uum u\n")
   s.append(b"F writeAt clever_fs_write_at uub u\n")
   s.append(b"F seek clever_fs_seek uu u\n")
@@ -59,6 +68,8 @@ fun capTable(): Bytes {
   s.append(b"F syncDir clever_fs_sync_dir b u\n")
   s.append(b"F rename clever_fs_rename bb u\n")
   s.append(b"F mtime clever_fs_mtime b u\n")
+  s.append(b"F statInto clever_fs_stat bm u\n")
+  s.append(b"F readLinkInto clever_fs_read_link bm u\n")
   s.append(b"F mapOpen clever_fs_map_open b u\n")
   s.append(b"F mapLen clever_fs_map_len u u\n")
   s.append(b"F mapDirect clever_fs_map_direct u u\n")
@@ -173,6 +184,7 @@ partial fun appendCapPrototypes(out: &mut Buf<U8>) {
     out.append(b"(uint8_t *cap")
     for (k in 0u64 until sig.len) {
       if (sig[k] == 117u8) { out.append(b", uint64_t") }
+      else if (sig[k] == 102u8) { out.append(b", uint8_t *") }
       else if (sig[k] == 98u8 || sig[k] == 109u8) { out.append(b", uint8_t *, uint64_t") }
     }
     out.append(b");\n")
@@ -184,9 +196,11 @@ partial fun appendCapPrototypes(out: &mut Buf<U8>) {
 // a member call of a host capability from the table (NONE: not one; nothing is emitted)
 partial fun xCapMember(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, out: &mut Buf<U8>): U32 decreases (d) {
   val cap = capLetter(t)
-  // Out and In keep their own lowering (xCapCall)
-  if (cap == 0u8 || cap == 79u8 || cap == 73u8) { return NONE }
+  if (cap == 0u8) { return NONE }
   val m = c.a1(n)
+  // Keep the specialized byte and string I/O lowering in xCapCall.
+  if (t == TY_OUT && !c.symIs(m, b"term")) { return NONE }
+  if (t == TY_IN && !c.symIs(m, b"raw")) { return NONE }
   val args = c.a2(n)
   var sym = Bytes()
   var sig = Bytes()
@@ -210,6 +224,27 @@ partial fun xCapMember(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, out: &mu
     val k = sig[i]
     if (k == 109u8) {
       mutBytesArg(c, e, d - 1u64, a, pre, argv)
+    } else if (k == 102u8) {
+      val root = placeRoot(c, c.a0(n), 16u64)
+      if (root != NONE && placeRoot(c, a, 16u64) == root) {
+        var msg = Bytes()
+        msgSym(c, msg, root)
+        msg.append(b" is passed as `&mut` to `")
+        msg.append(sym)
+        msg.append(b"` and also passed as `&mut` in another argument of the same call")
+        val ef = enclosingFun(c, c.tokOf(n))
+        if (ef != NONE) {
+          msg.append(b" (in function ")
+          msgSym(c, msg, c.a0(ef))
+          msg.append(b")")
+        }
+        c.errorNode(n, msg)
+        return TY_ERR
+      }
+      var dest = Bytes()
+      xPtr(c, e, d - 1u64, a, TY_FS, dest, pre, true)
+      argv.append(b", (uint8_t *)")
+      argv.append(dest)
     } else if (k == 98u8) {
       if (isSubViewE(c, e, a)) {
         constBytesView(c, e, d - 1u64, a, pre, argv)
@@ -434,6 +469,53 @@ fun capPreludeSource(): Bytes {
   var s = Bytes()
   s.append(b"enum FileSize { Found(val bytes: U64), Missing, Failed }\n")
   s.append(b"enum FileMapping { Done(val value: U64), Missing, Failed }\n")
+  s.append(b"fun Out.isTty(&mut this): Bool = this.term() != 0u64\n")
+  s.append(b"data FsStat(val kind: U8, val size: U64, val mode: U32, val mtime: U64)\n")
+  s.append(b"const fsKindFile: U8 = 1u8\n")
+  s.append(b"const fsKindDir: U8 = 2u8\n")
+  s.append(b"const fsKindLink: U8 = 3u8\n")
+  s.append(b"const fsKindOther: U8 = 4u8\n")
+  s.append(b"fun Fs.stat(&mut this, path: &Bytes): FsStat? {\n")
+  s.append(b"  var rec = Bytes.zeros(24)\n")
+  s.append(b"  if (this.statInto(path, rec) != 24u64) { return null }\n")
+  s.append(b"  FsStat(rec[0], rec.loadLe64(8), rec.loadLe32(4), rec.loadLe64(16))\n")
+  s.append(b"}\n")
+  s.append(b"fun Fs.readDir(&mut this, path: &Bytes): Buf<Bytes>? {\n")
+  s.append(b"  val st = this.stat(path)\n")
+  s.append(b"  if (st == null) { return null }\n")
+  s.append(b"  if (st.kind != fsKindDir) { return null }\n")
+  s.append(b"  var names = Buf<Bytes>()\n")
+  s.append(b"  var name = Bytes.zeros(256)\n")
+  s.append(b"  var k = 0u64\n")
+  s.append(b"  var more = true\n")
+  s.append(b"  var fuel = fsFail\n")
+  s.append(b"  while (more && fuel > 0u64) decreases (fuel) {\n")
+  s.append(b"    fuel = fuel - 1u64\n")
+  s.append(b"    val n = this.entry(path, k, name)\n")
+  s.append(b"    if (n == fsFail) {\n")
+  s.append(b"      more = false\n")
+  s.append(b"    } else if (n > name.len) {\n")
+  s.append(b"      name = Bytes.zeros(n)\n")
+  s.append(b"    } else {\n")
+  s.append(b"      names.push(name.sub(0u64, n).toBuf())\n")
+  s.append(b"      k = k + 1\n")
+  s.append(b"    }\n")
+  s.append(b"  }\n")
+  s.append(b"  names\n")
+  s.append(b"}\n")
+  s.append(b"fun Fs.readLink(&mut this, path: &Bytes): Bytes? {\n")
+  s.append(b"  var buf = Bytes.zeros(256)\n")
+  s.append(b"  var n = this.readLinkInto(path, buf)\n")
+  s.append(b"  if (n == fsFail) { return null }\n")
+  s.append(b"  if (n > buf.len) {\n")
+  s.append(b"    buf = Bytes.zeros(n)\n")
+  s.append(b"    n = this.readLinkInto(path, buf)\n")
+  s.append(b"    if (n == fsFail || n > buf.len) { return null }\n")
+  s.append(b"  }\n")
+  s.append(b"  buf.truncate(n)\n")
+  s.append(b"  buf\n")
+  s.append(b"}\n")
+  s.append(b"fun Fs.release(this): U64 { var v = this; v.closeDir() }\n")
   s.append(b"fun Fs.fileSize(&mut this, path: &Bytes): FileSize {\n")
   s.append(b"  val size = this.fileSizeCode(path)\n")
   s.append(b"  if (size == fsFail) { return FileSize.Failed }\n")

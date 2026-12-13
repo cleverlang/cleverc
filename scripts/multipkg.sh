@@ -46,3 +46,14 @@ bin/cleverc exe "$O/private/app/main.clvr" -o "$O/private-app"
 cmp "$O/private.out" "$O/private-lean.out"
 cmp "$O/private.out" "$O/lean.out"
 echo "private main: cleverc and Lean select the entry file"
+
+# A dependency can extend the importing package's dotted name.
+mkdir -p "$O/demo" "$O/lib"
+printf '[package]\nname = "demo"\n[deps]\n"demo.lib" = { path = "../lib" }\n' > "$O/demo/clever.toml"
+printf '[package]\nname = "demo.lib"\n' > "$O/lib/clever.toml"
+printf 'package demo.lib\nfun answer(): U64 = 42u64\n' > "$O/lib/lib.clvr"
+printf 'package demo\nimport demo.lib.*\nfun main(io: Io) { io.out.printU64(answer()) }\n' > "$O/demo/main.clvr"
+bin/cleverc exe "$O/demo/main.clvr" -o "$O/dotted-app"
+"$CLEVER" c "$O/demo/main.clvr" --exe -o "$O/dotted-lean" > /dev/null
+[ "$("$O/dotted-app")" = 42 ] && [ "$("$O/dotted-lean")" = 42 ] || exit 1
+echo "dotted dependency: both compilers resolve demo.lib from demo"

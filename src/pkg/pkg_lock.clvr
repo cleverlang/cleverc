@@ -1666,16 +1666,19 @@ partial fun resolveImportPkg(c: &mut Ctx, p: U32, q: U32, deps: &Buf<U32>, alias
   c.appendSym(qn, q)
   if (dottedHasPrefix(qn, b"self")) { return NONE }
   val ownSym = c.pkName[p.toU64()]
+  var ownBaseSym = ownSym
   if (ownSym != NONE) {
     var ownBytes = Bytes()
     c.appendSym(ownBytes, ownSym)
     val ownBase = baseName(ownBytes)
-    if (dottedHasPrefix(qn, ownBytes) || dottedHasPrefix(qn, ownBase)) { return NONE }
+    ownBaseSym = c.intern(ownBase, 0u64, ownBase.len)
   }
   // try progressively shorter dot-separated prefixes of `qn` (longest first)
   var end = qn.len
   while (end > 0u64) {
     val cand = c.intern(qn, 0u64, end)
+    // An explicit dependency like demo.lib is more specific than the owner demo.
+    if (cand == ownSym || cand == ownBaseSym) { return NONE }
     var k = 0u64
     while (k < alias.len) {
       if (alias[k] == p && alias[k + 1u64] == cand) { return cand }

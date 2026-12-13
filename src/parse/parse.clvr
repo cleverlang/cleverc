@@ -1596,11 +1596,11 @@ partial fun pTypeArgsSkip(c: &mut Ctx, d: U64) {
 }
 
 // a function after its modifiers (at `fun`); `recvName` for members of a data/enum body
-partial fun pFun(c: &mut Ctx, d: U64, flags: U32, recvName: U32): U32 = pFunR(c, d, flags, recvName, NONE, NONE)
+partial fun pFun(c: &mut Ctx, d: U64, flags: U32, recvName: U32): U32 = pFunR(c, d, flags, recvName, NONE, NONE, NONE)
 
 // `fun ..` with, for a method of an inherent `impl Head { .. }`, the receiver type `recvTy`
 // and the impl's type parameters `implTps` (a list or NONE) placed before the method's own
-partial fun pFunR(c: &mut Ctx, d: U64, flags: U32, recvName: U32, recvTy: U32, implTps: U32): U32 {
+partial fun pFunR(c: &mut Ctx, d: U64, flags: U32, recvName: U32, recvTy: U32, implTps: U32, cap: U32): U32 {
   val j = c.regs[R_POS]
   if (!c.atIdent(S_fun)) { c.perr(j, b"expected `fun`") }
   c.bump()
@@ -1723,10 +1723,15 @@ partial fun pFunR(c: &mut Ctx, d: U64, flags: U32, recvName: U32, recvTy: U32, i
   }
   val b = c.pastNl()
   val bk = c.tk(b)
+  // Check the original host name before model lowering and package qualification.
+  if (c.regs[R_NERR] == 0u64 && (fl & (FL_EXTERN | FL_EXPORT)) != 0u32 && !c.isPreludeDecl(n)) {
+    checkPlatformSymbol(c, n, cap, b)
+    if (c.regs[R_NERR] != 0u64) { return n }
+  }
   if ((fl & FL_EXTERN) != 0u32) {
     // `extern fun f(..) = "symbol"` (a capability member) or no body
-    if (bk == TK_ASSIGN && c.tk(b + 1u64) == TK_STR_BEGIN) {
-      c.setPos(b + 1u64)
+    if (bk == TK_ASSIGN && c.tk(c.skipNlFrom(b + 1u64)) == TK_STR_BEGIN) {
+      c.setPos(c.skipNlFrom(b + 1u64))
       pString(c, d - 1u64)
     }
     if (model != NONE) {
@@ -1741,7 +1746,7 @@ partial fun pFunR(c: &mut Ctx, d: U64, flags: U32, recvName: U32, recvTy: U32, i
       val al = c.makeList(margs)
       val call = c.node(E_CALL, modelTok, model, al, NONE)
       c.setN4(n, call)
-      c.addFlags(n, fl & (0xFFFFFFFFu32 ^ FL_EXTERN))
+      c.addFlags(n, (fl & (0xFFFFFFFFu32 ^ FL_EXTERN)) | FL_MODELED_EXTERN)
       return n
     }
     c.addFlags(n, fl)
@@ -1803,7 +1808,7 @@ partial fun pFieldList(c: &mut Ctx, d: U64): U32 {
 }
 
 // `{ fun .. }` member functions of a data / enum / trait / impl body
-partial fun pMembers(c: &mut Ctx, d: U64, recvName: U32): U32 {
+partial fun pMembers(c: &mut Ctx, d: U64, recvName: U32, cap: U32): U32 {
   c.expect(TK_LBRACE, b"`{`")
   val old = c.setIgn(0u64)
   var ms = Buf<U32>()
@@ -1838,7 +1843,7 @@ partial fun pMembers(c: &mut Ctx, d: U64, recvName: U32): U32 {
     } else if (c.atIdent(S_type) || c.atIdent(S_val)) {
       pDeclSkip(c, d - 1u64)
     } else {
-      ms.push(pFun(c, d - 1u64, fl | FL_MEMBER, recvName))
+      ms.push(pFunR(c, d - 1u64, fl | FL_MEMBER, recvName, NONE, NONE, cap))
     }
   }
   c.setIgn(old)
@@ -1863,7 +1868,7 @@ partial fun pCapClass(c: &mut Ctx, d: U64): U32 {
   val model = c.expectIdent(b"a model type")
   val mt = c.node(T_NAMED, mj, model, NONE, NONE)
   var members = NONE
-  if (c.peekK() == TK_LBRACE) { members = pMembers(c, d - 1u64, model) }
+  if (c.peekK() == TK_LBRACE) { members = pMembers(c, d - 1u64, model, name) }
   val n = c.node(D_TYPEALIAS, j, name, mt, members)
   c.addFlags(n, FL_CAPMODEL)
   n
@@ -1893,7 +1898,7 @@ partial fun pData(c: &mut Ctx, d: U64): U32 {
   var members = NONE
   var cs = NONE
   if (c.peekK() == TK_LBRACE) {
-    members = pMembers(c, d - 1u64, name)
+    members = pMembers(c, d - 1u64, name, NONE)
     cs = c.regs[R_MCONSTS].truncU32()
   }
   val n = c.node(D_DATA, j, name, fields, members)
@@ -1932,7 +1937,7 @@ partial fun pValueClass(c: &mut Ctx, d: U64): U32 {
   val b = c.pastNl()
   if (c.tk(b) == TK_LBRACE) {
     c.setPos(b)
-    members = pMembers(c, d - 1u64, name)
+    members = pMembers(c, d - 1u64, name, NONE)
   }
   val n = c.node(D_DATA, j, name, fields, members)
   c.setN5(n, tps)
@@ -2134,7 +2139,7 @@ partial fun pTrait(c: &mut Ctx, d: U64): U32 {
     }
   }
   c.skipNls()
-  val ms = pMembers(c, d - 1u64, S_This)
+  val ms = pMembers(c, d - 1u64, S_This, NONE)
   val n = c.node(D_TRAIT, j, name, ms, c.regs[R_MCONSTS].truncU32())
   c.setN5(n, tps)
   n
@@ -2217,7 +2222,7 @@ partial fun pInherentImpl(c: &mut Ctx, d: U64, tps: U32) {
       c.perr(c.regs[R_POS], b"expected `fun` or `}` in the `impl`")
       break
     }
-    val f = pFunR(c, d - 1u64, fl, NONE, head, tps)
+    val f = pFunR(c, d - 1u64, fl, NONE, head, tps, NONE)
     if (f != NONE) { ms.push(f) }
   }
   c.setIgn(old)
@@ -2251,7 +2256,7 @@ partial fun pImpl(c: &mut Ctx, d: U64): U32 {
   var ms = NONE
   var cs = NONE
   if (c.peekK() == TK_LBRACE) {
-    ms = pMembers(c, d - 1u64, NONE)
+    ms = pMembers(c, d - 1u64, NONE, NONE)
     cs = c.regs[R_MCONSTS].truncU32()
   }
   val n = c.node(D_IMPL, j, tr, head, ms)
@@ -2431,7 +2436,7 @@ partial fun pDecl(c: &mut Ctx, d: U64): U32 {
     val fields = pFieldList(c, d - 1u64)
     var members = NONE
     if (c.peekK() == TK_LBRACE) {
-      members = pMembers(c, d - 1u64, name)
+      members = pMembers(c, d - 1u64, name, NONE)
       for (i in 0u64 until c.listLen(members)) {
         val f = c.listAt(members, i)
         val ps = c.a2(f)

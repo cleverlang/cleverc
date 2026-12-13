@@ -84,6 +84,7 @@ const D_INSTANCE: U8 = 96u8  // n0 name, n1 module name, n2 args list
 // flags (nx)
 const FL_EXPORT: U32 = 1u32
 const FL_EXTERN: U32 = 2u32
+const FL_MODELED_EXTERN: U32 = 8388608u32 // lowered to a model call, still a host signature
 const FL_INLINE: U32 = 4u32
 const FL_PRIVATE: U32 = 8u32
 const FL_PARTIAL: U32 = 16u32

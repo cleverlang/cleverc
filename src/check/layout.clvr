@@ -46,12 +46,19 @@ partial fun constInt(c: &mut Ctx, e: &mut Em, d: U64, n: U32): U64 decreases (d)
   0u64
 }
 
+// Named types and applications use the same declaration key in layout and ABI checks.
+partial fun Ctx.typeDeclSym(&mut this, n: U32): U32 {
+  if (this.kindOf(n) == T_NAMED && this.a1(n) != NONE) {
+    return this.symJoin(this.a1(n), 36u8, this.a0(n))
+  }
+  this.a0(n)
+}
+
 partial fun resolveType(c: &mut Ctx, e: &mut Em, d: U64, n: U32): U32 decreases (d) {
   if (n == NONE) { return TY_UNIT }
   val k = c.kindOf(n)
   if (k == T_NAMED) {
-    // `X.T`: a type member of the module instance X
-    val s = if (c.a1(n) != NONE) c.symJoin(c.a1(n), 36u8, c.a0(n)) else c.a0(n)
+    val s = c.typeDeclSym(n)
     val tp = e.tpLookup(s)
     if (tp != NONE) { return tp }
     if (s == S_Bool) { return TY_BOOL }

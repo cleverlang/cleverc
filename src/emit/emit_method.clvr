@@ -549,6 +549,11 @@ partial fun xCapCall(c: &mut Ctx, e: &mut Em, d: U64, n: U32, t: U32, out: &mut 
     x.append(b"clever_io_random((uint8_t *)")
     x.append(rp)
     x.append(b")")
+  } else if (t == TY_ARGS && c.symIs(m, b"cpus") && c.listLen(args) == 0u64) {
+    pre.append(b"(void)(")
+    pre.append(rp)
+    pre.append(b"); ")
+    x.append(b"ioCpuCount()")
   } else if (t == TY_ARGS && m == S_len) {
     x.append(b"ioArgCount()")
   } else if (t == TY_ARGS && m == S_bytes) {

@@ -315,7 +315,7 @@ partial fun Rs.resolve(&this, c: &mut Ctx, f: U64, s: U32, at: U32): U32 {
 partial fun resolveNames(c: &mut Ctx, prog: U32) {
   val emptySym = c.internLit(b"")
   if (c.pkName.len <= 1u64) {
-    // one package: skip only when flat (no submodules) and no private decls in non-first files
+    // A flat package still needs import checks, even if no dependency was loaded.
     var any = false
     for (fi in 0u64 until c.fMod.len) {
       if (c.fMod[fi] != emptySym) { any = true }
@@ -323,6 +323,7 @@ partial fun resolveNames(c: &mut Ctx, prog: U32) {
     if (!any) {
       for (i in 0u64 until c.listLen(prog)) {
         val dn = c.listAt(prog, i)
+        if (c.kindOf(dn) == D_IMPORT) { any = true }
         if ((c.flags(dn) & FL_PRIVATE) != 0u32 && c.isNamedDecl(dn) && c.fileOfNode(dn) != 0u64) { any = true }
       }
     }
@@ -388,6 +389,30 @@ partial fun resolveNames(c: &mut Ctx, prog: U32) {
           c.appendSym(modBytes, c.listAt(path, j))
         }
         val modSym = c.intern(modBytes, 0u64, modBytes.len)
+        // A wildcard (including a re-export) must also name a loaded module.
+        // Directories below a nested clever.toml belong to another package.
+        if (modSym != emptySym) {
+          var found = false
+          for (fi in 0u64 until c.fMod.len) {
+            if (c.fPkg[fi] == pk && c.fMod[fi] == modSym) { found = true }
+          }
+          if (!found) {
+            var msg = Bytes()
+            msg.append(b"package `")
+            val pkg = c.pkName[pk.toU64()]
+            c.appendSym(msg, if (pkg == NONE) selfSym else pkg)
+            msg.append(b"` has no module `")
+            for (j in modStart until maxPkg) {
+              if (j > modStart) { msg.push(46u8) }
+              c.appendSym(msg, c.listAt(path, j))
+            }
+            msg.append(b"` (a directory src/")
+            msg.append(modBytes)
+            msg.append(b" with .clvr files)")
+            c.errorNode(dn, msg)
+            return
+          }
+        }
         if (pk != p || modSym != fm || isPub == 1u8) {
           if (explicitLast && len > modStart) {
             val orig = c.listAt(path, len - 1u64)

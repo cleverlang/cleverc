@@ -51,20 +51,102 @@ partial fun argExpr(c: &Ctx, args: U32, i: U64): U32 {
   if (a != NONE && c.kindOf(a) == A_ARG) { c.a1(a) } else { a }
 }
 
-partial fun unsafeRules(c: &mut Ctx, e: &mut Em, k: &Ck, dn: U32, n: U32) {
-  val nk = c.kindOf(n)
-  if (nk == D_FUN && (c.flags(n) & (FL_EXPORT | FL_EXTERN)) != 0u32) {
-    var ts = Buf<U32>()
-    val ps = c.a2(n)
-    for (i in 0u64 until c.listLen(ps)) { typeNodesIn(c, c.a2(c.listAt(ps, i)), ts, 16u64) }
-    typeNodesIn(c, c.a3(n), ts, 16u64)
-    for (i in 0u64 until ts.len) {
-      val x = ts[i]
-      if (c.kindOf(x) == T_NAMED && c.symIs(c.a0(x), b"RawPtr")) {
-        c.errorNode(x, b"a RawPtr cannot cross an export or extern boundary (an address stays inside the program, SPEC-v3 §11.4)")
+// The private host ABI is reserved regardless of the source package's name.
+// A capability can override its default Class_member spelling in either syntax.
+partial fun checkPlatformSymbol(c: &mut Ctx, n: U32, cap: U32, body: U64) {
+  var sym = Bytes()
+  if (cap == NONE) {
+    c.appendSym(sym, c.a0(n))
+  } else {
+    var second = NONE.toU64()
+    if (declAttrCount(c, n, b"symbol", second) > 1u64) {
+      c.errorTok(second, b"`@symbol` is given twice")
+      return
+    }
+    val attr = declAttr(c, n, b"symbol")
+    if (c.tk(body) == TK_ASSIGN) {
+      if (attr != NONE.toU64()) {
+        c.errorTok(body, b"a capability member cannot have two host symbols")
         return
       }
+      if (plainStringAt(c, c.skipNlFrom(body + 1u64), sym) == NONE.toU64()) {
+        c.errorTok(body, b"expected the host symbol as a string literal after `=`")
+        return
+      }
+    } else if (attr != NONE.toU64()) {
+      if (!attrArg(c, attr, sym)) {
+        c.errorTok(attr, b"`@symbol` needs the host symbol")
+        return
+      }
+    } else {
+      c.appendSym(sym, cap)
+      sym.push(95u8)
+      c.appendSym(sym, c.a0(n))
     }
+  }
+  if (startsWithB(sym, b"sysabi_") || startsWithB(sym, b"sysio_") || startsWithB(sym, b"clever_io_") ||
+      startsWithB(sym, b"clever_fs_") || startsWithB(sym, b"clever_net_") ||
+      bytesEq(sym, b"ioArgCount") || bytesEq(sym, b"ioArgLen") || bytesEq(sym, b"ioArgByte") ||
+      bytesEq(sym, b"ioEnvLen") || bytesEq(sym, b"ioEnvByte")) {
+    var m = Bytes()
+    m.append(b"private platform symbol `")
+    m.append(sym)
+    m.append(b"` is reserved for compiler-embedded I/O")
+    c.errorAt(dupDeclStart(c, n), m)
+  }
+}
+
+// Follow fields and aliases once per declaration, including recursive enums.
+// Only the signature crosses the boundary, never local variables in the body.
+partial fun checkHostTypes(c: &mut Ctx, e: &Em, k: &Ck, n: U32) {
+  if ((c.flags(n) & (FL_EXPORT | FL_EXTERN | FL_MODELED_EXTERN)) == 0u32) { return }
+  var ts = Buf<U32>()
+  val ps = c.a2(n)
+  for (i in 0u64 until c.listLen(ps)) { pushNode(c.a2(c.listAt(ps, i)), ts) }
+  pushNode(c.a3(n), ts)
+  val direct = ts.len
+  var seen = Buf<U32>()
+  var i = 0u64
+  while (i < ts.len) {
+    val x = ts[i]
+    i = i + 1u64
+    val kind = c.kindOf(x)
+    if (kind == T_APP) { pushList(c, c.a1(x), ts) }
+    if (kind == T_NAMED || kind == T_APP) {
+      val s = c.typeDeclSym(x)
+      if (c.symIs(s, b"RawPtr")) {
+        if (i <= direct) {
+          c.errorNode(x, b"a RawPtr cannot cross an export or extern boundary (SPEC-v3 §11.4)")
+        } else {
+          c.errorAt(dupDeclStart(c, n), b"a RawPtr cannot cross an export or extern boundary (including nested fields)")
+        }
+        return
+      }
+      var decl = tabGet(e.symData, s)
+      if (decl == NONE) { decl = tabGet(e.symEnum, s) }
+      if (decl == NONE) { decl = tabGet(e.symAlias, s) }
+      if (decl != NONE && !symIn(seen, decl)) {
+        seen.push(decl)
+        declTypeNodes(c, k, decl, ts)
+      }
+    } else if (kind == T_OPT || kind == T_ARRAY) {
+      pushNode(c.a0(x), ts)
+    } else if (kind == T_TUPLE || kind == T_FN) {
+      pushList(c, c.a0(x), ts)
+      if (kind == T_FN) { pushNode(c.a1(x), ts) }
+    }
+  }
+}
+
+partial fun unsafeRules(c: &mut Ctx, e: &mut Em, k: &Ck, dn: U32, n: U32) {
+  val nk = c.kindOf(n)
+  if (nk == D_FUN) {
+    checkHostTypes(c, e, k, n)
+    return
+  }
+  if (nk == D_TYPEALIAS && (c.flags(n) & FL_CAPMODEL) != 0u32) {
+    val ms = c.a2(n)
+    for (i in 0u64 until c.listLen(ms)) { checkHostTypes(c, e, k, c.listAt(ms, i)) }
     return
   }
   if (nk == E_CALL) {

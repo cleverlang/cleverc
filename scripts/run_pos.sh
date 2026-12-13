@@ -13,7 +13,10 @@ list=$(mktemp) || exit 1
 trap 'rm -f "$list"' EXIT
 {
   find "$CL/tests/cases" -name '*.clvr' ! -name 'err_*' || exit 1
-  find "$CL/lib/std" "$CL/lib/crypto" -name '*.clvr' || exit 1
+  # A nested package (e.g. std/src/sys) is not a public library module.
+  for lib in "$CL/lib/std" "$CL/lib/crypto"; do
+    find "$lib" -type d ! -path "$lib" -exec test -f '{}/clever.toml' \; -prune -o -name '*.clvr' -print || exit 1
+  done
   printf '%s\n' "$projects/clever-sat/sat/main.clvr" "$projects/clever-json/src/json.clvr" "$here/src/main.clvr"
 } > "$list"
 tr '\n' '\0' < "$list" | xargs -0 -n1 -P "${JOBS:-4}" sh -c '

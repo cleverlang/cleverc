@@ -231,6 +231,11 @@ files=""; out=""; orig=""; flags=""; links=""; levels="O3"; vbin=""; json=""; di
 while [ $# -gt 0 ]; do
   case "$1" in
     -o) out=$2; shift 2;;
+    --std|--prelude)
+      [ "$#" -ge 2 ] || { echo "cleverc: $1 needs a directory" >&2; exit 2; }
+      dir=$(absdir "$2")
+      stdopt="$stdopt $1 ${dir#/}"
+      shift 2;;
     --verify-with-lean) verify=1; shift;;
     --link) links="$links $2"; shift 2;;
     --opt) levels=$(printf '%s' "$2" | tr ',' ' '); shift 2;;

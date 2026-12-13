@@ -15,7 +15,8 @@ CLEVERC_CORE=${CLEVERC_CORE:-$here/out/dev/cleverc-core} "$here/bin/cleverc" lib
 decls() { grep -E '^[a-z].*\(' "$1" | sed 's/  */ /g' | sort; }
 decls "$OUT/clever_json.h" > "$OUT/decls.cleverc"; decls "$J/dist/clever_json.h" > "$OUT/decls.dist"
 if cmp -s "$OUT/decls.cleverc" "$OUT/decls.dist"; then echo "ABI: header declarations == dist/clever_json.h"; else echo "ABI: DIFFERENT"; diff "$OUT/decls.cleverc" "$OUT/decls.dist" | head; exit 1; fi
-(cd "$J" && "$CLEVER" c src/json.clvr -o "$OUT/lean/clever_json.c")
+(cd "$J" && "$CLEVER" c src/json.clvr -o "$OUT/lean/clever_json.c" &&
+  "$CLEVER" header src/json.clvr -o "$OUT/lean/clever_json.h")
 clang -O2 -w -I"$OUT" "$J/tests/c/cj.c" "$OUT/clever_json.c" -o "$OUT/cj-cleverc"
 clang -O2 -w -I"$OUT/lean" "$J/tests/c/cj.c" "$OUT/lean/clever_json.c" -o "$OUT/cj-lean"
 n=$(ls "$J"/tests/suite/*.json | wc -l | tr -d ' ')

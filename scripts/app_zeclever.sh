@@ -11,7 +11,10 @@ OUT=${OUT:-/tmp/cleverc-apps/zeclever}
 A=$OUT/tests; B=$OUT/lean/tests
 [ -x "$A" ] && [ -x "$B" ] || { echo "build $A (cleverc) and $B (Lean) first"; exit 2; }
 same=0; diff=0; n=0
-grep -o '^out/zeclever/tests.*' "$Z/README.md" | sort -u | grep -v 'live-peer\|\\$\|< out/' > "$OUT/cmds.txt"
+# The groth16-fields example continues with a pipe to cmp on the next line.
+# Strip the continuation before parsing its input path.
+grep -o '^out/zeclever/tests.*' "$Z/README.md" | grep -Ev 'live-peer|< out/' |
+  sed 's/[[:space:]]*\\$//' | sort -u > "$OUT/cmds.txt"
 while IFS= read -r line; do
   args=$(printf '%s' "$line" | sed 's|^out/zeclever/tests||; s|<.*||')
   inp=$(printf '%s' "$line" | sed -n 's|.*< *||p')
@@ -26,7 +29,7 @@ while IFS= read -r line; do
     (cd "$OUT/runb" && timeout 1200 "$B" $args < /dev/null > ../b.out 2>&1); eb=$?
   fi
   n=$((n + 1))
-  if [ $ea = $eb ] && cmp -s "$OUT/a.out" "$OUT/b.out"; then
+  if [ "$ea" = 0 ] && [ "$eb" = 0 ] && cmp -s "$OUT/a.out" "$OUT/b.out"; then
     same=$((same + 1)); echo "SAME (exit $ea, $(wc -l < "$OUT/a.out" | tr -d ' ') lines) $line"
   else
     diff=$((diff + 1)); echo "DIFF (exit $ea vs $eb) $line"; diff "$OUT/a.out" "$OUT/b.out" | head -5
@@ -44,6 +47,7 @@ while IFS= read -r line; do
   (cd "$OUT/runa" && timeout 1200 "$OUT/zeclever" $args < "$inp" > ../a.out 2>&1); ea=$?
   (cd "$OUT/runb" && timeout 1200 "$OUT/lean/zeclever" $args < "$inp" > ../b.out 2>&1); eb=$?
   cn=$((cn + 1))
-  if [ $ea = $eb ] && cmp -s "$OUT/a.out" "$OUT/b.out"; then cs=$((cs + 1)); echo "SAME (exit $ea) $line"; else echo "DIFF (exit $ea vs $eb) $line"; fi
+  if [ "$ea" = "$eb" ] && [ "$ea" -lt 124 ] && cmp -s "$OUT/a.out" "$OUT/b.out"; then cs=$((cs + 1)); echo "SAME (exit $ea) $line"; else echo "DIFF (exit $ea vs $eb) $line"; fi
 done < "$OUT/cli.txt"
 echo "zeclever CLI: $cs / $cn identical"
+[ "$n" -gt 0 ] && [ "$diff" = 0 ] && [ "$cn" -gt 0 ] && [ "$cs" = "$cn" ]
